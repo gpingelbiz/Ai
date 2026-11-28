@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "_note": "Licence gate for every reel release (scripts/licence-gate.mjs, run by release.mjs build on the final staging folder). Greg's rule: anything bundled in a client kit or the public Ai repo is MIT, Apache, BSD, ISC or MPL. Fonts, sounds and data files may also be OFL-1.1 or CC0-1.0 (free asset licences, not code). Anything else stops the release unless it is a named exception below that Greg approved. Unknown files and unreadable licences stop it too.",
+  "allowed": ["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "MPL-2.0"],
+  "assetAllowed": ["OFL-1.1", "CC0-1.0"],
+  "own": ["bin/", "src/", "scripts/", "kit/", "presets/", "runtime/", "examples/", "voice/", "licences/", "dist/helpers/", "dictionary.json", "install.sh", "package.json", "package-lock.json", "release.json"],
+  "npmMetadata": ["node_modules/.bin/", "node_modules/.package-lock.json"],
+  "dataPackages": {
+    "mdn-data": "CSS and web API data tables (JSON) used by css-tree; no code of its own"
+  },
+  "drop": {
+    "_note": "Greg 2026-11-28: drop sharp. HyperFrames lists it as optional and our editor never calls it; its libvips files are LGPL-3.0. renderEnv() also stops HyperFrames from downloading sharp at run time.",
+    "packages": ["sharp", "@img/sharp-*"]
+  },
+  "bundled": [
+    { "path": "assets/browser/chrome-headless-shell-mac-arm64/", "name": "Chrome for Testing headless shell (render browser)", "licence": "BSD-3-Clause AND LicenseRef-Chromium-Third-Party", "kind": "code", "note": "Google's binary from `hyperframes browser ensure`, shipped unchanged. Chromium is BSD-3-Clause; LICENSE.headless_shell lists its third-party parts, some under LGPL." },
+    { "path": "assets/fonts/Anton-Regular.ttf", "name": "Anton", "licence": "OFL-1.1", "kind": "font" },
+    { "path": "assets/fonts/CourierPrime-Bold.ttf", "name": "Courier Prime Bold", "licence": "OFL-1.1", "kind": "font" },
+    { "path": "assets/fonts/CourierPrime-Regular.ttf", "name": "Courier Prime", "licence": "OFL-1.1", "kind": "font" },
+    { "path": "assets/fonts/DMSerifDisplay-Regular.ttf", "name": "DM Serif Display", "licence": "OFL-1.1", "kind": "font" },
+    { "path": "assets/fonts/Inter.ttf", "name": "Inter", "licence": "OFL-1.1", "kind": "font" },
+    { "path": "assets/fonts/PermanentMarker-Regular.ttf", "name": "Permanent Marker", "licence": "Apache-2.0", "kind": "font" },
+    { "path": "assets/icons/", "name": "Lucide icons (subset)", "licence": "ISC", "kind": "code", "notice": "assets/icons/LICENSE" },
+    { "path": "assets/sfx/", "name": "Sound effects", "licence": "CC0-1.0", "kind": "media", "notice": "assets/sfx/NOTICE.md" },
+    { "path": "assets/vendor/gsap.min.js", "name": "GSAP 3", "licence": "LicenseRef-GSAP-Standard", "kind": "code" }
+  ],
+  "exceptions": [
+    { "path": "assets/browser/chrome-headless-shell-mac-arm64/", "licence": "BSD-3-Clause AND LicenseRef-Chromium-Third-Party", "approved": "Greg 2026-11-28", "reason": "The renderer cannot run without it. Shipped unchanged with Google's own licence file.", "notice": "assets/browser/chrome-headless-shell-mac-arm64/LICENSE.headless_shell" },
+    { "path": "assets/vendor/gsap.min.js", "licence": "LicenseRef-GSAP-Standard", "approved": "Greg 2026-11-28", "reason": "Every card animates with GSAP. Webflow's free licence allows commercial use and bans only no-code animation builders that compete with Webflow. Its copyright header must stay.", "keepsText": "gsap.com/standard-license" }
+  ],
+  "downloadedByClient": {
+    "_note": "Pinned in runtime/runtime.json. The client's Mac downloads these from the publisher at install time; Greg does not ship them. Listed so the release record says what a client ends up running.",
+    "node": { "licence": "MIT", "note": "Node.js; its LICENSE file lists bundled third-party parts" },
+    "ffmpeg": { "licence": "GPL-3.0-or-later", "note": "martin-riedl.de build (enable-gpl, libx264, libx265), downloaded from that publisher" },
+    "ffprobe": { "licence": "GPL-3.0-or-later", "note": "same build as ffmpeg" },
+    "uv": { "licence": "MIT OR Apache-2.0" },
+    "yt-dlp": { "licence": "Unlicense" },
+    "cloudflared": { "licence": "Apache-2.0" },
+    "python": { "licence": "PSF-2.0", "note": "python-build-standalone via uv; speech packages come from PyPI per runtime/requirements.lock" },
+    "whisper": { "licence": "MIT", "note": "mobiuslabsgmbh/faster-whisper-large-v3-turbo weights from Hugging Face (model card: MIT)" }
+  }
+}

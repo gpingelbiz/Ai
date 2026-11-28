@@ -14,6 +14,10 @@ export function renderEnv() {
   if (process.env.REEL_BROWSER_PATH) env.HYPERFRAMES_BROWSER_PATH = process.env.REEL_BROWSER_PATH;
   // Hardware GPU capture by default (the watcher sets it too); REEL_SW_RENDER=1 forces software.
   if (!process.env.PRODUCER_BROWSER_GPU_MODE) env.PRODUCER_BROWSER_GPU_MODE = process.env.REEL_SW_RENDER === "1" ? "software" : "hardware";
+  // Releases ship without sharp (its libvips is LGPL; licences/policy.json). HyperFrames would otherwise fetch it from
+  // npm the first time an optional feature wants it; our renders never need it.
+  const off = (process.env.HYPERFRAMES_NO_OPTIONAL_INSTALL || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (!off.includes("1") && !off.includes("sharp")) env.HYPERFRAMES_NO_OPTIONAL_INSTALL = [...off, "sharp"].join(",");
   return env;
 }
 

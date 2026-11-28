@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { PKG_ROOT } from "../src/util.mjs";
 import { fileHash, releaseID, verifyRelease, readReleaseManifest, sameRelease } from "../src/release.mjs";
 import { isMain } from "../src/util.mjs";
+import { readPolicy, dropPackages, licenceGate, SBOM_NAME, LICENCES_NAME } from "./licence-gate.mjs";
 
 const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 
@@ -42,7 +43,7 @@ export function allowedFile(name) {
   if (name.startsWith("examples/accept/")) return /\.(?:json|svg|png|jpg|txt)$/.test(name);
   if (name.startsWith("dist/helpers/darwin-arm64/")) return parts.length === 4;
   if (parts[0] === "assets") return ["fonts", "icons", "vendor", "sfx"].includes(parts[1]);
-  return ["bin", "src", "scripts", "kit", "presets", "runtime"].includes(parts[0]);
+  return ["bin", "src", "scripts", "kit", "presets", "runtime", "licences"].includes(parts[0]);
 }
 
 export function copyApp(app, dest) {
@@ -51,7 +52,7 @@ export function copyApp(app, dest) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       // Never traverse the checkout's dependencies (which may be a symlink to Greg's install).
-      if (!prefix && !["bin", "src", "scripts", "kit", "presets", "assets", "voice", "runtime", "examples", "dist", "package.json", "package-lock.json", "dictionary.json", "install.sh"].includes(entry.name)) continue;
+      if (!prefix && !["bin", "src", "scripts", "kit", "presets", "assets", "voice", "runtime", "licences", "examples", "dist", "package.json", "package-lock.json", "dictionary.json", "install.sh"].includes(entry.name)) continue;
       if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!prefix || ["dist/helpers", "examples/accept"].includes(name) || allowedFile(name + "/file")) visit(path.join(dir, entry.name), name);
@@ -108,7 +109,7 @@ export function bundleBrowser(stage, run = command) {
   fs.cpSync(path.dirname(chrome), path.join(stage, "assets", "browser", "chrome-headless-shell-mac-arm64"), { recursive: true, verbatimSymlinks: true });
 }
 
-export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date(), browser = bundleBrowser } = {}) {
+export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date(), browser = bundleBrowser, licences = licenceGate } = {}) {
   assertClean(app, run);
   id = validID(id || `${now.toISOString().slice(0, 10).replaceAll("-", ".")}.1`);
   const output = path.join(app, "dist", "release", id);
@@ -122,15 +123,23 @@ export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date
   try {
     const stage = path.join(temp, "reel-editor");
     copyApp(app, stage);
-    for (const file of ["install.sh", "package.json", "package-lock.json", "runtime/runtime.json", "dist/helpers/darwin-arm64/helpers.json"]) {
+    for (const file of ["install.sh", "package.json", "package-lock.json", "runtime/runtime.json", "licences/policy.json", "dist/helpers/darwin-arm64/helpers.json"]) {
       if (!fs.existsSync(path.join(stage, file))) throw new Error(`The release needs ${file}.`);
     }
     // pngjs is a devDependency used by the app's grid and slide checks, so keep full npm ci.
     run("npm", ["ci", "--no-audit", "--no-fund"], { cwd: stage });
     browser(stage, run);
     const runtime = JSON.parse(fs.readFileSync(path.join(stage, "runtime/runtime.json"), "utf8"));
+    // Licence gate on the exact folder that ships (Greg 2026-11-28): drop what policy.drop names, list the rest with
+    // Syft and stop on any licence outside the list. The report ships inside the release; the SBOM sits beside it.
+    const policy = readPolicy(stage);
+    const dropped = dropPackages(stage, policy);
+    const gateDir = path.join(temp, "licences");
+    fs.mkdirSync(gateDir);
+    const checked = licences({ stage, outDir: gateDir, policy, run, runtime });
+    fs.copyFileSync(path.join(gateDir, LICENCES_NAME), path.join(stage, "licences", LICENCES_NAME));
     const name = `reel-editor-${id}.tar.gz`;
-    const release = { schema: 1, id, commit, createdAt: now.toISOString(), runtime, artifact: { name, url: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/${name}` }, files: hashFiles(stage), tests };
+    const release = { schema: 1, id, commit, createdAt: now.toISOString(), runtime, artifact: { name, url: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/${name}` }, files: hashFiles(stage), tests, sbom: checked.sbom, licences: { ...checked.licences, dropped } };
     // The embedded manifest describes the files; only the sidecar can contain the finished archive's hash.
     json(path.join(stage, "release.json"), release);
     const archive = path.join(temp, name);
@@ -144,6 +153,7 @@ export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date
     fs.mkdirSync(ready);
     fs.renameSync(archive, path.join(ready, name));
     json(path.join(ready, "release.json"), release);
+    for (const file of [SBOM_NAME, LICENCES_NAME]) fs.copyFileSync(path.join(gateDir, file), path.join(ready, file));
     const pending = fs.mkdtempSync(path.join(path.dirname(output), `.${id}-`));
     try {
       fs.cpSync(ready, pending, { recursive: true });
@@ -152,6 +162,19 @@ export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date
     console.log(`${path.join(output, name)}\nsha256 ${release.artifact.sha256}\n${release.artifact.bytes} bytes`);
     return release;
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+}
+
+/** Releases built before the licence gate (2026-11-28) have no bill of materials and are never published or kitted again. */
+export function checkLicenceRecord(release, dir) {
+  const sbom = release.sbom, record = release.licences;
+  if (sbom?.name !== SBOM_NAME || !/^[a-f0-9]{64}$/.test(sbom.sha256 || "") || record?.name !== LICENCES_NAME || !/^[a-f0-9]{64}$/.test(record.sha256 || "")) {
+    throw new Error(`Release ${release.id} was built before the licence check, so it has no bill of materials. Build a new release.`);
+  }
+  for (const { name, sha256 } of [sbom, record]) {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file) || fileHash(file) !== sha256) throw new Error(`The release's ${name} is missing or changed. Build it again before sending it.`);
+  }
+  return [path.join(dir, sbom.name), path.join(dir, record.name)];
 }
 
 export function loadArtifact(app, id, { file = path.join(app, "dist", "release", id, "release.json") } = {}) {
@@ -167,14 +190,16 @@ export function loadArtifact(app, id, { file = path.join(app, "dist", "release",
 
 export function publishRelease({ app = PKG_ROOT, id, yes = false, run = command } = {}) {
   const { release, file, archive } = loadArtifact(app, id);
-  console.log(`Publish reel-${id} to gpingelbiz/Ai\nCommit: ${release.commit}\n${archive}\n${file}\nsha256 ${release.artifact.sha256}\n${release.artifact.bytes} bytes`);
+  const extras = checkLicenceRecord(release, path.dirname(file));
+  console.log(`Publish reel-${id} to gpingelbiz/Ai\nCommit: ${release.commit}\n${archive}\n${file}\n${extras.join("\n")}\nsha256 ${release.artifact.sha256}\n${release.artifact.bytes} bytes`);
   if (!yes) throw new Error("Nothing was published. Add --yes after reviewing the files above.");
-  run("gh", ["release", "create", `reel-${id}`, archive, file, "--repo", "gpingelbiz/Ai", "--target", release.commit, "--title", `Reel Editor ${id}`, "--notes", `Tested release ${id}. Unit tests: ${release.tests.unit}. Golden frames: ${release.tests.goldens}.`], { cwd: app });
+  run("gh", ["release", "create", `reel-${id}`, archive, file, ...extras, "--repo", "gpingelbiz/Ai", "--target", release.commit, "--title", `Reel Editor ${id}`, "--notes", `Tested release ${id}. Unit tests: ${release.tests.unit}. Golden frames: ${release.tests.goldens}.`], { cwd: app });
 }
 
 /** Only checked archives are unpacked; the kit builder itself comes from the selected release. */
 export function withReleaseApp({ app = PKG_ROOT, id, run = command, manifestFile }, use) {
   const { release, file, archive } = loadArtifact(app, id, { file: manifestFile });
+  checkLicenceRecord(release, path.dirname(file));
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "reel-kit-release-"));
   try {
     const listing = run("tar", ["-tzf", archive], { cwd: app, quiet: true });

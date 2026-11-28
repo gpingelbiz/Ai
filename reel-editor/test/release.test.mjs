@@ -12,6 +12,7 @@ import { requireBaselines, MOMENTS } from "../scripts/golden.mjs";
 import { hyperframesBin } from "../src/render.mjs";
 import { transcribe, whisperPin } from "../src/transcribe.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
+import { fakeSyft } from "./fixtures/fake-syft.mjs";
 
 const ID = "2026.11.08.1";
 const TAP = "# tests 7\n# pass 7\n# fail 0\n# skipped 0\n";
@@ -42,6 +43,7 @@ function repo(t, { code = false } = {}) {
     for (const name of ["Start Here.html", "Setup Guide.html"]) put(path.join(app, "kit", name), "<h1>Release guide</h1>\n<!-- studio -->\nMetricool\n<!-- /studio -->\n");
     fs.mkdirSync(path.join(app, "runtime"));
     fs.copyFileSync(path.join(PKG_ROOT, "runtime/runtime.json"), path.join(app, "runtime/runtime.json"));
+    put(path.join(app, "licences/policy.json"), fs.readFileSync(path.join(PKG_ROOT, "licences/policy.json")));
   }
   put(path.join(app, ".gitignore"), "dist/\nnode_modules/\n");
   exec("git", ["init", "--quiet"], { cwd: app });
@@ -65,20 +67,27 @@ function fakeTools(app, overrides = {}) {
       assert.notEqual(opts.cwd, app, "npm ci must never change the checkout");
       assert.ok(!args.includes("--omit=dev"), "pngjs is needed at runtime");
       put(path.join(opts.cwd, "node_modules/hyperframes/cli.mjs"), "fake-cli");
+      json(path.join(opts.cwd, "node_modules/hyperframes/package.json"), { name: "hyperframes", version: "0.0.0-test", license: "Apache-2.0" });
+      for (const [name, license] of overrides.packages || []) json(path.join(opts.cwd, "node_modules", name, "package.json"), { name, version: "1.0.0", license });
       fs.mkdirSync(path.join(opts.cwd, "node_modules/.bin"), { recursive: true });
       fs.symlinkSync("../hyperframes/cli.mjs", path.join(opts.cwd, "node_modules/.bin/hyperframes"));
       put(path.join(opts.cwd, "node_modules/.cache/SECRET"), "do not ship cache");
       return "";
     }
+    if (path.basename(cmd) === "syft") return overrides.syft ? overrides.syft(args) : fakeSyft(args);
     if (cmd === "gh") { assert.fail("tests must never invoke real gh"); }
     return exec(cmd, args, opts);
   };
   return { run, calls };
 }
+function fakeBrowser(stage) {
+  put(path.join(stage, "assets/browser/chrome-headless-shell-mac-arm64/chrome-headless-shell"), "fake chrome");
+  put(path.join(stage, "assets/browser/chrome-headless-shell-mac-arm64/LICENSE.headless_shell"), "fake notices");
+}
 function built(t, options) {
   const app = repo(t, options), tools = fakeTools(app);
   // A stand-in render browser, so tests never download Chrome.
-  const browser = (stage) => put(path.join(stage, "assets/browser/chrome-headless-shell-mac-arm64/chrome-headless-shell"), "fake chrome");
+  const browser = fakeBrowser;
   const release = buildRelease({ app, id: ID, run: tools.run, browser });
   return { app, release, ...tools };
 }
@@ -87,7 +96,7 @@ function built(t, options) {
 test("release allowlist excludes personal files, footage, music, caches and checkout dependencies", (t) => {
   const root = tmp(t), app = path.join(root, "checkout"), stage = path.join(root, "stage");
   const denied = [".env.local", ".git/config", "brands/greg.json", "presets/pingel-v2.json", "voice/greg.md", "examples/greg.mp4", "examples/content-studio/Photos/greg.jpg", "music/greg.mp3", "assets/music/greg.mp3", "node_modules/.cache/key", "node_modules/old/index.js", "dist/release/old.tar.gz", "runtime/keys.env", "src/.env.local"];
-  const allowed = ["src/main.mjs", "bin/reel.mjs", "scripts/helper.swift", "kit/Start Here.html", "presets/clean.json", "assets/vendor/gsap.min.js", "assets/fonts/Inter.ttf", "assets/sfx/slam.wav", "voice/default.md", "dictionary.json", "runtime/runtime.json", "runtime/requirements.lock", "examples/sample-words.json", "examples/accept/script.json", "dist/helpers/darwin-arm64/helper", "dist/helpers/darwin-arm64/helpers.json", "install.sh", "package.json", "package-lock.json"];
+  const allowed = ["src/main.mjs", "bin/reel.mjs", "scripts/helper.swift", "kit/Start Here.html", "presets/clean.json", "assets/vendor/gsap.min.js", "assets/fonts/Inter.ttf", "assets/sfx/slam.wav", "voice/default.md", "dictionary.json", "runtime/runtime.json", "runtime/requirements.lock", "licences/policy.json", "examples/sample-words.json", "examples/accept/script.json", "dist/helpers/darwin-arm64/helper", "dist/helpers/darwin-arm64/helpers.json", "install.sh", "package.json", "package-lock.json"];
   for (const file of denied) put(path.join(app, file), "SECRET_MARKER");
   for (const file of allowed) put(path.join(app, file), "public");
   put(path.join(root, "outside"), "SECRET_MARKER");
@@ -172,6 +181,42 @@ test("publish previews both files and requires --yes; stub gh receives exactly o
   const { archive } = loadArtifact(app, ID);
   fs.appendFileSync(archive, "changed");
   assert.throws(() => publishRelease({ app, id: ID, yes: true, run: () => assert.fail() }), /does not match/);
+});
+
+test("licence gate: an LGPL library stops the build; sharp is dropped; the SBOM and report sit beside release.json", (t) => {
+  const app = repo(t), { run } = fakeTools(app, { packages: [["lgpl-thing", "LGPL-3.0-or-later"]] });
+  assert.throws(() => buildRelease({ app, id: ID, run, browser: fakeBrowser }), /licence check stopped the release:\n- lgpl-thing 1\.0\.0 .*LGPL-3\.0-or-later/);
+  assert.equal(fs.existsSync(path.join(app, "dist/release", ID)), false, "no release is left behind");
+
+  const ok = repo(t), tools = fakeTools(ok, { packages: [["sharp", "Apache-2.0"], ["@img/sharp-libvips-darwin-arm64", "LGPL-3.0-or-later"], ["kept-dep", "MIT"]] });
+  const release = buildRelease({ app: ok, id: ID, run: tools.run, browser: fakeBrowser });
+  const dir = path.join(ok, "dist/release", ID);
+  assert.deepEqual(release.licences.dropped, ["node_modules/@img/sharp-libvips-darwin-arm64", "node_modules/sharp"]);
+  assert.ok(!Object.keys(release.files).some((f) => /sharp/.test(f)), "no sharp file ships");
+  assert.ok(release.files["node_modules/kept-dep/package.json"]);
+  assert.equal(release.sbom.sha256, fileHash(path.join(dir, "sbom.spdx.json")));
+  assert.equal(release.licences.sha256, fileHash(path.join(dir, "licences.json")));
+  assert.deepEqual(release.licences.exceptions, ["Chrome for Testing headless shell (render browser)"]);
+  assert.equal(release.files["licences/licences.json"], release.licences.sha256, "the report also ships inside the release");
+  const syftCall = tools.calls.find((c) => path.basename(c.cmd) === "syft");
+  assert.ok(syftCall.args.includes("--override-default-catalogers") && syftCall.args.includes("image"), "Syft lists installed packages, not the lockfile's every-platform list");
+  assert.ok(syftCall.args[1].startsWith("dir:") && !syftCall.args[1].includes(ok), "Syft scans the staged copy, never the checkout");
+});
+
+test("publish uploads the SBOM and report; releases without them, or with them changed, are never published or kitted", (t) => {
+  const { app, release } = built(t);
+  const dir = path.join(app, "dist/release", ID);
+  const sent = [];
+  publishRelease({ app, id: ID, yes: true, run: (cmd, args) => { sent.push(args); return ""; } });
+  assert.ok(sent[0].includes(path.join(dir, "sbom.spdx.json")) && sent[0].includes(path.join(dir, "licences.json")));
+  const registry = json(path.join(tmp(t), "kits.json"), []);
+  fs.appendFileSync(path.join(dir, "sbom.spdx.json"), " ");
+  assert.throws(() => publishRelease({ app, id: ID, yes: true, run: () => assert.fail("must not publish") }), /sbom\.spdx\.json is missing or changed/);
+  assert.throws(() => buildKits({ app, id: ID, clients: registry, run: () => assert.fail("must not unpack") }), /sbom\.spdx\.json is missing or changed/);
+  const old = { ...release }; delete old.sbom; delete old.licences;
+  json(path.join(dir, "release.json"), old);
+  assert.throws(() => publishRelease({ app, id: ID, yes: true, run: () => assert.fail("must not publish") }), /built before the licence check/);
+  assert.throws(() => buildKits({ app, id: ID, clients: registry, run: () => assert.fail("must not unpack") }), /built before the licence check/);
 });
 
 test("release reader and doctor show dev, verified, modified, missing and unsafe files", (t) => {
