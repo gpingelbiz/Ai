@@ -15,9 +15,10 @@ async function start() {
     process.exitCode = await acceptCommand(args.slice(1));
     return;
   }
-  // `elevenlabs onboard` writes this file; the offline editing check needs no keys.
+  // `elevenlabs onboard` writes this file; the offline editing check needs no keys. Release builds and kit-sync set
+  // REEL_NO_KEY_FILE=1 so no test or build step they start ever sees a provider key.
   const envFile = path.join(PKG_ROOT, ".env.local");
-  if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+  if (process.env.REEL_NO_KEY_FILE !== "1" && fs.existsSync(envFile)) process.loadEnvFile(envFile);
   const { main } = await import("../src/cli.mjs");
   await main(args);
 }
