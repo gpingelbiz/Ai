@@ -1,0 +1,13 @@
+# Gitleaks (MIT) config for the pre-commit hook on Greg's MacBook (secret scan of staged changes). Added 2026-11-28.
+# Default rules, plus one narrow exception: 64-hex sha256 file hashes inside release manifests and checksum lists
+# (gitleaks' generic-api-key rule reads "tokenizer.json": "<hash>" as a key).
+title = "Pingel kit secret scan"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "sha256 hashes in release manifests and checksum lists are not secrets"
+condition = "AND"
+paths = ['''(?:^|/|!)(?:[^/!]*release\.json|checksums\.sha256|helpers\.json|runtime\.json|kit\.json|package-lock\.json)$''']
+regexes = ['''^[a-f0-9]{64}$''']
