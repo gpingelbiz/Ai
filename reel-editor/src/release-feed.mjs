@@ -5,6 +5,7 @@ import { createGunzip } from "node:zlib";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
+import { FEED_KEYS, verifyFeed } from "./release-sign.mjs";
 
 export const STABLE_FEED = "https://github.com/gpingelbiz/Ai/releases/download/reel-stable/stable.json";
 export const releaseId = (id) => typeof id === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d+$/.test(id);
@@ -44,10 +45,25 @@ async function jsonBytes(url, fetcher) {
   return Buffer.concat(parts);
 }
 
-export async function stableRelease({ feed = STABLE_FEED, fetcher = globalThis.fetch } = {}) {
-  const stable = JSON.parse(await jsonBytes(feed, fetcher));
+/**
+ * The stable channel, checked against its Ed25519 signature (stable.json.sig) before anything in it is used.
+ * With `state`, the newest accepted revision is remembered there, so an older signed feed is refused later.
+ */
+export async function stableRelease({ feed = STABLE_FEED, fetcher = globalThis.fetch, state = null, feedKeys = FEED_KEYS, now = Date.now() } = {}) {
+  const bytes = await jsonBytes(feed, fetcher);
+  let sig;
+  try { sig = await jsonBytes(`${feed}.sig`, fetcher); } catch { throw new Error("The update information has no signature. Nothing was installed."); }
+  const seenFile = state ? path.join(state, "feed-revision.json") : null;
+  let seen = 0;
+  try { seen = seenFile ? Number(JSON.parse(fs.readFileSync(seenFile, "utf8")).revision) || 0 : 0; } catch { seen = 0; }
+  const stable = verifyFeed(bytes, sig, { keys: feedKeys, now, minRevision: seen });
   if (!releaseId(stable.id) || !validHash(stable.sha256)) throw new Error("The update information is incomplete.");
   location(stable.releaseJson);
+  if (seenFile && stable.revision > seen) {
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(`${seenFile}.tmp`, JSON.stringify({ revision: stable.revision, id: stable.id }) + "\n");
+    fs.renameSync(`${seenFile}.tmp`, seenFile);
+  }
   return stable;
 }
 

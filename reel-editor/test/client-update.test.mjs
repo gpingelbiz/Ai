@@ -4,7 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
+import { feedBytes, signatureFile } from "../src/release-sign.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { gzipSync } from "node:zlib";
@@ -15,6 +16,16 @@ import { checkRuntime, clientSmoke } from "../scripts/client-smoke.mjs";
 import { PKG_ROOT, writeJSON, readJSON } from "../src/util.mjs";
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
+// A throwaway signing key for these tests; the real one lives only in Greg's MacBook Keychain.
+const TEST_KEY = generateKeyPairSync("ed25519");
+const TEST_KEYS = { "test-key": TEST_KEY.publicKey.export({ type: "spki", format: "der" }).toString("base64") };
+let revisionCounter = 1000;
+/** Write a signed feed (stable.json + stable.json.sig) the way release.mjs stable-feed does. */
+function signedFeed(file, { id, releaseJson, sha256 }, { revision = ++revisionCounter, now = new Date(), key = TEST_KEY.privateKey, keyId = "test-key" } = {}) {
+  const bytes = feedBytes({ id, releaseJson, sha256, revision, now });
+  put(file, bytes); put(file instanceof URL ? new URL(file.href + ".sig") : file + ".sig", signatureFile(bytes, key, keyId));
+  return bytes;
+}
 const OLD = "2026.11.08.1", NEXT = "2026.11.08.2", NEWEST = "2026.11.08.3";
 const pinned = readJSON(path.join(PKG_ROOT, "runtime/runtime.json"));
 const put = (file, data) => { if (file instanceof URL) file = fileURLToPath(file); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, data); };
@@ -51,7 +62,7 @@ function setup(t, { changedRuntime = false, fail = "" } = {}) {
   const feed = path.join(home, "feed/stable.json");
   function promote(id = NEXT, spec = runtime) {
     const a = archive(id, spec);
-    json(feed, { id, releaseJson: url(a.manifestFile), sha256: sha(fs.readFileSync(a.manifestFile)) });
+    signedFeed(feed, { id, releaseJson: url(a.manifestFile), sha256: sha(fs.readFileSync(a.manifestFile)) });
     return a;
   }
   promote();
@@ -79,7 +90,7 @@ function setup(t, { changedRuntime = false, fail = "" } = {}) {
     if (args[0]?.endsWith("client-smoke.mjs") && fail === "smoke") throw new Error("smoke failed");
     return "";
   };
-  return { home, base, state, current, previous, dir, feed: url(feed), env, run, calls, notices, promote, installed,
+  return { home, base, state, current, previous, dir, feed: url(feed), feedKeys: TEST_KEYS, env, run, calls, notices, promote, installed,
     app: dir(OLD), notify: (...args) => notices.push(args), lockWaitMs: 0, inUse: () => false };
 }
 const active = (u) => path.basename(fs.readlinkSync(u.current));
@@ -109,7 +120,7 @@ test("release update verifies and stages offline, swaps links, preserves every c
 
 test("same and older release feeds do nothing, without even downloading the manifest", async (t) => {
   const u = setup(t); u.promote(OLD);
-  const stable = readJSON(new URL(u.feed)); stable.releaseJson = "file:///missing"; json(new URL(u.feed), stable);
+  const stable = readJSON(new URL(u.feed)); signedFeed(new URL(u.feed), { ...stable, releaseJson: "file:///missing" });
   assert.equal((await updateClient(u)).status, "unchanged"); assert.equal(u.calls.length, 0);
 });
 
@@ -216,7 +227,7 @@ for (const kill of ["extract", "bootstrap", "switched"]) test(`a real killed upd
       if (args[0]?.endsWith('bootstrap-runtime.sh') && process.env.TEST_KILL === 'bootstrap' || args.includes('doctor') && process.env.TEST_KILL === 'switched') process.kill(process.pid, 'SIGKILL');
       return '';
     }});
-  `], { env: { ...process.env, TEST_KILL: kill, TEST_OPTIONS: JSON.stringify({ home: u.home, app: u.app, state: u.state, env: u.env, feed: u.feed }) }, stdio: ["ignore", "pipe", "pipe"] });
+  `], { env: { ...process.env, TEST_KILL: kill, TEST_OPTIONS: JSON.stringify({ home: u.home, app: u.app, state: u.state, env: u.env, feed: u.feed, feedKeys: u.feedKeys }) }, stdio: ["ignore", "pipe", "pipe"] });
   const [code, signal] = await once(child, "exit");
   assert.equal(code, null); assert.equal(signal, "SIGKILL");
   if (kill === "switched") {
@@ -251,10 +262,11 @@ for (const what of ["manifest", "artifact", "files"]) test(`bad ${what} hash nev
 
 test("stub fetch checks feed, manifest digest, ids and HTTPS", async (t) => {
   const u = setup(t), a = u.promote(); const calls = [];
-  const stable = { id: NEXT, releaseJson: "https://releases.test/release.json", sha256: sha(fs.readFileSync(a.manifestFile)) };
-  const fetcher = async (url) => { calls.push(url); return new Response(url.endsWith("stable.json") ? JSON.stringify(stable) : fs.readFileSync(a.manifestFile)); };
-  const s = await stableRelease({ feed: "https://releases.test/stable.json", fetcher });
-  assert.equal((await releaseManifest(s, { fetcher })).manifest.id, NEXT); assert.equal(calls.length, 2);
+  const bytes = feedBytes({ id: NEXT, releaseJson: "https://releases.test/release.json", sha256: sha(fs.readFileSync(a.manifestFile)), revision: 7 });
+  const sig = signatureFile(bytes, TEST_KEY.privateKey, "test-key");
+  const fetcher = async (url) => { calls.push(url); return new Response(url.endsWith("stable.json") ? bytes : url.endsWith("stable.json.sig") ? sig : fs.readFileSync(a.manifestFile)); };
+  const s = await stableRelease({ feed: "https://releases.test/stable.json", fetcher, feedKeys: TEST_KEYS });
+  assert.equal((await releaseManifest(s, { fetcher })).manifest.id, NEXT); assert.equal(calls.length, 3);
   await assert.rejects(stableRelease({ feed: "http://unsafe.test", fetcher }), /not supported/);
   await assert.rejects(releaseManifest({ ...s, id: OLD }, { fetcher }), /two different/);
 });

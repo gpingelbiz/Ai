@@ -19,6 +19,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { STABLE_FEED, stableRelease, releaseManifest, releaseId } from "../src/release-feed.mjs";
+import { FEED_KEYS, feedBytes, signatureFile } from "../src/release-sign.mjs";
+import { signingKey } from "./signing-key.mjs";
 import { isMain } from "../src/util.mjs";
 
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -89,25 +91,27 @@ export function acceptIn({ home, root, id, run, log }) {
   return { ok, why: ok ? null : result?.error || result?.detail || `test reel failed (exit ${r.status})` };
 }
 
-/** Run the home's installed updater (old code) against a feed that names the candidate. */
-export function updateIn({ home, root, feedJson, run, log }) {
+/** Run the home's installed updater (old code) against a signed feed that names the candidate. */
+export function updateIn({ home, root, feed, run, log }) {
   const runner = path.join(root, "update-runner.mjs");
   fs.writeFileSync(runner, `import path from "node:path";
-const [home, feedJson] = process.argv.slice(2);
+const [home, feedB64, sigB64] = process.argv.slice(2);
+const feedBytes = Buffer.from(feedB64, "base64"), sigBytes = Buffer.from(sigB64, "base64");
 const current = path.join(home, ".local/share/reel-editor/current");
 const { updateRelease } = await import(path.join(current, "src/client-update.mjs"));
 const feed = "https://pilot.invalid/reel-stable/stable.json";
-const fetcher = (url, options) => url === feed ? Promise.resolve(new Response(feedJson, { status: 200, headers: { "content-type": "application/json" } })) : fetch(url, options);
+const fetcher = (url, options) => url === feed ? Promise.resolve(new Response(feedBytes)) : url === feed + ".sig" ? Promise.resolve(new Response(sigBytes)) : fetch(url, options);
 const result = await updateRelease({ app: current, state: path.join(home, ".reel", "maintenance"), home, feed, fetcher, notify: () => {}, wait: async () => {}, lockWaitMs: 0 });
 console.log("PILOT_RESULT " + JSON.stringify(result));
 `);
-  const r = run("/bin/bash", ["-c", '. "$HOME/.reel/env.sh" && node "$0" "$HOME" "$1"', runner, feedJson], { env: pilotEnv(home, root), cwd: home, log });
+  const r = run("/bin/bash", ["-c", '. "$HOME/.reel/env.sh" && node "$0" "$HOME" "$1" "$2"', runner, feed.bytes.toString("base64"), feed.sig.toString("base64")], { env: pilotEnv(home, root), cwd: home, log });
   let result = null;
   try { result = JSON.parse(r.out.split("\n").find((l) => l.startsWith("PILOT_RESULT ")).slice(13)); } catch { /* reported below */ }
   return { ok: r.status === 0 && result?.status === "updated", result, why: result ? `updater said ${result.status}${result.why ? ": " + result.why : ""}` : `updater stopped (exit ${r.status})` };
 }
 
-export async function runPilot({ candidate, kitZip, root = defaultRoot(), stableFeed = STABLE_FEED, fetcher = globalThis.fetch, run = exec, now = new Date() }) {
+export async function runPilot({ candidate, kitZip, root = defaultRoot(), stableFeed = STABLE_FEED, fetcher = globalThis.fetch, run = exec, now = new Date(),
+  feedKeys = FEED_KEYS, signer = () => signingKey("reel") }) {
   const bytes = fs.readFileSync(candidate), manifest = JSON.parse(bytes);
   const id = manifest.id, runtimeId = manifest.runtime?.id;
   if (!releaseId(id) || !runtimeId) throw new Error("The candidate release.json is not a release.");
@@ -129,7 +133,7 @@ export async function runPilot({ candidate, kitZip, root = defaultRoot(), stable
   if (!report.fresh.ok) return { ok: false, report, log };
 
   // 2. Update from the current stable release, using the stable release's own updater.
-  const stable = await stableRelease({ feed: stableFeed, fetcher });
+  const stable = await stableRelease({ feed: stableFeed, fetcher, feedKeys });
   if (stable.id === id) report.update = { ok: true, why: "candidate is already stable; nothing to update from" };
   else {
     const home = path.join(root, "homes", "update");
@@ -144,8 +148,10 @@ export async function runPilot({ candidate, kitZip, root = defaultRoot(), stable
       const base = kitInstall({ home, root, kit, manifestFile: file, id: stable.id, run, log });
       if (!base.ok) { report.update = { ok: false, why: `could not install stable ${stable.id} to update from: ${base.why}` }; write(); return { ok: false, report, log }; }
     }
-    const feedJson = JSON.stringify({ id, releaseJson: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/release.json`, sha256: sha(bytes) });
-    const updated = updateIn({ home, root, feedJson, run, log });
+    // Signed like the real channel: an editor that checks signatures must accept it, exactly as clients will.
+    const feed = feedBytes({ id, releaseJson: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/release.json`, sha256: sha(bytes), revision: Math.floor(now.getTime() / 1000), now });
+    const { key, keyId } = signer();
+    const updated = updateIn({ home, root, feed: { bytes: feed, sig: signatureFile(feed, key, keyId) }, run, log });
     report.update = { home, from: stable.id, ...updated };
     if (updated.ok) {
       const accepted = acceptIn({ home, root, id, run, log });

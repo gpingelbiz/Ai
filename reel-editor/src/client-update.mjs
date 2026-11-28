@@ -112,7 +112,7 @@ function releaseInUse(dir) {
 }
 
 export async function updateRelease({ app, state, home = os.homedir(), env = process.env, run = command,
-  notify = clientNotify, feed, fetcher, wait = sleep, lockWaitMs = 30 * 60 * 1000, inUse = releaseInUse } = {}) {
+  notify = clientNotify, feed, fetcher, feedKeys, wait = sleep, lockWaitMs = 30 * 60 * 1000, inUse = releaseInUse } = {}) {
   ensureDir(state);
   const base = path.join(home, ".local/share/reel-editor"), releases = ensureDir(path.join(base, "releases"));
   const current = path.join(base, "current"), previous = path.join(base, "previous");
@@ -215,7 +215,7 @@ export async function updateRelease({ app, state, home = os.homedir(), env = pro
       }
     }
     if (!tx) {
-      const from = activeId(), stable = await stableRelease({ feed, fetcher });
+      const from = activeId(), stable = await stableRelease({ feed, fetcher, state, feedKeys });
       if (!newerRelease(stable.id, from)) { log("Already up to date."); return { status: "unchanged" }; }
       const failed = read(failedFile);
       if (failed?.id && !newerRelease(stable.id, failed.id)) return { status: "failed-id", id: stable.id };
@@ -297,7 +297,7 @@ export async function updateClient(options) {
   if (exists(path.join(home, ".local/share/reel-editor/current")) && env.REEL_RELEASE !== "dev") return updateRelease({ ...options, home, env });
   if (env.REEL_CLIENT_MODE === "1" || env.REEL_CLIENT || exists(path.join(options.state, "client.json"))) {
     try {
-      const stable = await stableRelease({ feed: options.feed, fetcher: options.fetcher });
+      const stable = await stableRelease({ feed: options.feed, fetcher: options.fetcher, state: options.state, feedKeys: options.feedKeys });
       if (newerRelease(stable.id, env.REEL_RELEASE)) {
         ensureDir(options.state);
         const message = "A new installer is ready, ask Greg for your updated kit";
