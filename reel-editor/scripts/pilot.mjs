@@ -57,9 +57,9 @@ export function linkRuntime(home, root, runtimeId) {
   return true;
 }
 
-function unzipKit(zip, dest, run) {
+function unzipKit(zip, dest, run, log) {
   fs.mkdirSync(dest, { recursive: true });
-  const r = run("/usr/bin/ditto", ["-x", "-k", zip, dest], { env: process.env, cwd: dest });
+  const r = run("/usr/bin/ditto", ["-x", "-k", zip, dest], { env: process.env, cwd: dest, log });
   if (r.status !== 0) throw new Error("The starter kit could not be unzipped.");
   const kits = fs.readdirSync(dest).filter((n) => fs.existsSync(path.join(dest, n, "install.sh")));
   if (kits.length !== 1) throw new Error("The starter kit does not hold exactly one kit folder.");
@@ -123,7 +123,7 @@ export async function runPilot({ candidate, kitZip, root = defaultRoot(), stable
   const fresh = firstOfRuntime ? owner : path.join(root, "homes", `${id}-fresh`);
   if (!firstOfRuntime) { fs.rmSync(fresh, { recursive: true, force: true }); fs.mkdirSync(fresh, { recursive: true }); linkRuntime(fresh, root, runtimeId); }
   else fs.rmSync(path.join(owner, ".local/share/reel-editor/releases"), { recursive: true, force: true });
-  const kit = unzipKit(kitZip, path.join(fresh, "kit-" + stamp), run);
+  const kit = unzipKit(kitZip, path.join(fresh, "kit-" + stamp), run, log);
   report.fresh = { home: fresh, downloadedRuntime: firstOfRuntime, ...kitInstall({ home: fresh, root, kit, manifestFile: path.join(kit, "release.json"), id, run, log }) };
   write();
   if (!report.fresh.ok) return { ok: false, report, log };
