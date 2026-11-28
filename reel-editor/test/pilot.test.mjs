@@ -1,0 +1,145 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { runPilot, pilotEnv, linkRuntime } from "../scripts/pilot.mjs";
+
+const CANDIDATE = "2026.11.29.1", STABLE = "2026.11.28.1", RT = "rt-test";
+function tmp(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "reel-pilot-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+function put(file, value) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, value); return file; }
+const manifest = (id, runtime = RT) => ({ schema: 1, id, commit: "a".repeat(40), runtime: { id: runtime, tools: { node: { version: "24.22.3" } } }, files: { "src/x.mjs": "b".repeat(64) },
+  artifact: { name: `reel-editor-${id}.tar.gz`, url: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/reel-editor-${id}.tar.gz`, sha256: "c".repeat(64), bytes: 10 } });
+
+/** A starter kit zip holding install.sh and the candidate release.json, like brand-kit.mjs makes. */
+function kitZip(dir, id) {
+  const kit = path.join(dir, "zipsrc", "Your Brand Reels and Posts Kit");
+  put(path.join(kit, "install.sh"), "#!/bin/bash\n"); put(path.join(kit, "Brand/brand.json"), "{}");
+  put(path.join(kit, "release.json"), JSON.stringify(manifest(id)));
+  const zip = path.join(dir, "kit.zip");
+  assert.equal(spawnSync("/usr/bin/ditto", ["-c", "-k", "--keepParent", kit, zip]).status, 0);
+  return zip;
+}
+
+/** Plays the kit installer, the home's updater and reel accept. `fail` names a step to break. */
+function fakeTools({ fail = new Set(), calls = [] } = {}) {
+  return (cmd, args, opts) => {
+    calls.push({ cmd, args, env: opts.env, cwd: opts.cwd });
+    if (cmd === "/usr/bin/ditto") return { status: spawnSync(cmd, args).status, out: "" };
+    const home = opts.env.HOME;
+    if (args[0]?.endsWith("install.sh")) {
+      const m = JSON.parse(fs.readFileSync(args[args.indexOf("--release") + 1], "utf8"));
+      if (fail.has(`install ${m.id}`)) return { status: 1, out: "The release download does not match its check." };
+      const rt = path.join(home, ".local/share/reel-editor/runtime", m.runtime.id);
+      if (!fs.existsSync(rt)) put(path.join(rt, ".complete"), "{}"); // the first install of a runtime downloads it
+      const app = put(path.join(home, ".local/share/reel-editor/releases", m.id, "release.json"), JSON.stringify(m));
+      fs.rmSync(path.join(home, ".local/share/reel-editor/current"), { force: true });
+      fs.symlinkSync(path.dirname(app), path.join(home, ".local/share/reel-editor/current"));
+      put(path.join(home, ".reel/install-state.json"), JSON.stringify({ release: m.id, phases: { acceptance: true } }));
+      put(path.join(home, ".reel/env.sh"), "true\n");
+      return { status: 0, out: `Editing ready (release ${m.id})\n` };
+    }
+    if (args.some((a) => String(a).includes("update-runner.mjs"))) {
+      const feed = JSON.parse(args.at(-1));
+      if (fail.has("update")) return { status: 0, out: `PILOT_RESULT ${JSON.stringify({ status: "failed", why: "smoke test failed" })}\n` };
+      const base = path.join(home, ".local/share/reel-editor");
+      fs.mkdirSync(path.join(base, "releases", feed.id), { recursive: true });
+      fs.rmSync(path.join(base, "current"), { force: true });
+      fs.symlinkSync(path.join(base, "releases", feed.id), path.join(base, "current"));
+      return { status: 0, out: `PILOT_RESULT ${JSON.stringify({ status: "updated", before: STABLE, after: feed.id })}\n` };
+    }
+    if (args[1]?.includes("accept --json")) {
+      if (fail.has("accept")) return { status: 1, out: JSON.stringify({ ok: false, error: "Reading the speech on this Mac did not finish." }) + "\n" };
+      const active = path.basename(fs.realpathSync(path.join(home, ".local/share/reel-editor/current")));
+      return { status: 0, out: JSON.stringify({ ok: true, release: active }) + "\n" };
+    }
+    throw new Error(`unexpected command ${cmd} ${args.join(" ")}`);
+  };
+}
+function feedFetcher(stableId = STABLE) {
+  const stableBytes = JSON.stringify(manifest(stableId));
+  const hash = (s) => require_sha(s);
+  return async (url) => {
+    if (url.endsWith("reel-stable/stable.json")) return new Response(JSON.stringify({ id: stableId, releaseJson: `https://example.invalid/reel-${stableId}/release.json`, sha256: hash(stableBytes) }));
+    if (url.endsWith(`reel-${stableId}/release.json`)) return new Response(stableBytes);
+    return new Response("missing", { status: 404 });
+  };
+}
+import { createHash } from "node:crypto";
+function require_sha(s) { return createHash("sha256").update(s).digest("hex"); }
+
+function setup(t, id = CANDIDATE) {
+  const dir = tmp(t), root = path.join(dir, "pilot");
+  const candidate = put(path.join(dir, "dist", id, "release.json"), JSON.stringify(manifest(id)));
+  return { dir, root, candidate, zip: kitZip(dir, id) };
+}
+
+test("pilot passes only after a fresh kit install and an update from stable both make the test reel", async (t) => {
+  const s = setup(t), calls = [];
+  const { ok, report } = await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ calls }) });
+  assert.equal(ok, true, JSON.stringify(report));
+  assert.equal(report.fresh.downloadedRuntime, true, "the first pilot of a runtime downloads it into the home that keeps it");
+  assert.equal(report.update.from, STABLE);
+  const installs = calls.filter((c) => c.args[0]?.endsWith("install.sh"));
+  assert.equal(installs.length, 2, "the fresh kit install, then stable into the update home");
+  for (const c of installs) for (const flag of ["--brand", "--studio", "--release", "--yes", "--no-watch"]) assert.ok(c.args.includes(flag), flag);
+  for (const c of calls.filter((x) => x.cmd !== "/usr/bin/ditto")) {
+    assert.ok(c.env.PATH.startsWith(path.join(s.root, "bin") + ":"), "stub launchctl/open/osascript come first");
+    assert.ok(!c.env.HOME.startsWith(os.homedir() + "/") || c.env.HOME.startsWith(s.root), "never Greg's home");
+  }
+  for (const stub of ["launchctl", "open", "osascript"]) assert.ok(fs.statSync(path.join(s.root, "bin", stub)).mode & 0o111);
+  assert.equal(fs.readdirSync(path.join(s.root, "logs")).filter((f) => f.endsWith(".json")).length, 1, "a report is kept");
+});
+
+test("a later candidate links the kept runtime instead of downloading it again", async (t) => {
+  const s = setup(t);
+  await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools() });
+  const s2 = setup(t, "2026.11.30.1");
+  const { ok, report } = await runPilot({ candidate: s2.candidate, kitZip: s2.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools() });
+  assert.equal(ok, true);
+  assert.equal(report.fresh.downloadedRuntime, false);
+  const linked = path.join(report.fresh.home, ".local/share/reel-editor/runtime", RT);
+  assert.equal(fs.lstatSync(linked).isSymbolicLink(), true);
+  assert.equal(fs.realpathSync(linked), fs.realpathSync(path.join(s.root, "runtimes", RT, ".local/share/reel-editor/runtime", RT)));
+});
+
+test("a failed fresh install, update or test reel fails the pilot", async (t) => {
+  for (const [step, part] of [[`install ${CANDIDATE}`, "fresh"], ["update", "update"], ["accept", "update"], [`install ${STABLE}`, "update"]]) {
+    const s = setup(t);
+    const { ok, report } = await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ fail: new Set([step]) }) });
+    assert.equal(ok, false, step);
+    assert.equal(report[part].ok, false, step);
+    if (part === "fresh") assert.equal(report.update, null, "no update test after a failed fresh install");
+  }
+});
+
+test("an update home already on stable is reused; a candidate that is already stable skips the update", async (t) => {
+  const s = setup(t), calls = [];
+  await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ calls }) });
+  const home = path.join(s.root, "homes", "update");
+  // The update home now runs the candidate; when the candidate becomes stable, the next pilot keeps that home.
+  fs.rmSync(path.join(home, ".local/share/reel-editor/current"));
+  fs.symlinkSync(path.join(home, ".local/share/reel-editor/releases", STABLE), path.join(home, ".local/share/reel-editor/current"));
+  const again = [];
+  const s2 = setup(t, "2026.11.30.1");
+  await runPilot({ candidate: s2.candidate, kitZip: s2.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ calls: again }) });
+  assert.equal(again.filter((c) => c.args[0]?.endsWith("install.sh")).length, 1, "only the fresh install; stable was already in the update home");
+  const s3 = setup(t, CANDIDATE);
+  const r = await runPilot({ candidate: s3.candidate, kitZip: s3.zip, root: path.join(s3.dir, "other"), fetcher: feedFetcher(CANDIDATE), run: fakeTools() });
+  assert.equal(r.ok, true); assert.match(r.report.update.why, /already stable/);
+});
+
+test("pilot homes get no keys or settings from the build shell", () => {
+  const saved = process.env.ELEVENLABS_API_KEY;
+  process.env.ELEVENLABS_API_KEY = "fake-eleven-not-real-9";
+  try {
+    const env = pilotEnv("/tmp/home", "/tmp/root");
+    assert.deepEqual(Object.keys(env).sort(), ["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER"]);
+  } finally { if (saved === undefined) delete process.env.ELEVENLABS_API_KEY; else process.env.ELEVENLABS_API_KEY = saved; }
+  assert.equal(linkRuntime("/tmp/nowhere-home", "/tmp/nowhere-root", "rt-x"), false, "nothing to link when no complete runtime is kept");
+});

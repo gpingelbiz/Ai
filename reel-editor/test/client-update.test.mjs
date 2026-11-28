@@ -384,6 +384,25 @@ test("REEL_RELEASE=dev keeps git behavior even when a release pointer also exist
   assert.equal(pulled, true); assert.equal(active(u), OLD);
 });
 
+test("the pinned ffmpeg build's real banner passes the weekly smoke check; another number still fails", (t) => {
+  // The martin-riedl.de build prints its download site after the number. The old match read "8.1.2-https://..." as
+  // the version, so every client's weekly update failed here and rolled back (found by the pilot, 2026-11-28).
+  const u = setup(t), e = releaseEnvironment(readJSON(path.join(u.app, "release.json")), { home: u.home, env: {} });
+  const write = (suffix) => {
+    for (const name of ["node", "ffmpeg", "ffprobe"]) {
+      const file = path.join(e.REEL_RUNTIME, "bin", name);
+      const output = name === "node" ? `v${pinned.tools.node.version}` : `${name} version ${pinned.tools[name].version}${suffix(name)} Copyright (c) 2000-2026 the FFmpeg developers`;
+      put(file, `#!/bin/bash\nprintf '%s\\n' '${output}'\n`); fs.chmodSync(file, 0o755);
+    }
+  };
+  const python = path.join(e.REEL_RUNTIME, "venv/bin/python");
+  put(python, `#!/bin/bash\n[ "$HF_HUB_OFFLINE" = 1 ] || exit 1\nif [ "$1" = --version ]; then printf '%s\\n' 'Python ${pinned.python.version}'; else [ "$2" = 'import faster_whisper' ]; fi\n`); fs.chmodSync(python, 0o755);
+  write(() => "-https://www.martin-riedl.de");
+  checkRuntime({ app: u.app, env: e });
+  write((name) => (name === "ffmpeg" ? "0-https://www.martin-riedl.de" : ""));
+  assert.throws(() => checkRuntime({ app: u.app, env: e }), /different ffmpeg version/);
+});
+
 test("runtime checks use actual local fake executables with no inherited tool paths", (t) => {
   const u = setup(t), e = releaseEnvironment(readJSON(path.join(u.app, "release.json")), { home: u.home, env: {} });
   for (const name of ["node", "ffmpeg", "ffprobe"]) {

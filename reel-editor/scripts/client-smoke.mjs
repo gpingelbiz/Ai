@@ -22,7 +22,9 @@ export function checkRuntime({ app = PKG_ROOT, env = process.env, run = spawnSyn
   };
   for (const name of ["node", "ffmpeg", "ffprobe"]) {
     const out = exec(path.join(runtime, "bin", name), [name === "node" ? "--version" : "-version"]);
-    const version = name === "node" ? out.match(/^v(\S+)$/)?.[1] : out.match(new RegExp(`^${name} version (\\S+)`))?.[1];
+    // Compare the version number only: the pinned martin-riedl.de build prints "ffmpeg version 8.1.2-https://www.martin-riedl.de",
+    // and the old whole-word match failed every client's weekly update on that suffix (found by the pilot, 2026-11-28).
+    const version = name === "node" ? out.match(/^v(\S+)$/)?.[1] : out.match(new RegExp(`^${name} version (\\d+(?:\\.\\d+)*)(?![\\d.])`))?.[1];
     if (version !== spec.tools[name].version) throw new Error(`The editor has a different ${name} version from the tested one. Run your installer again.`);
   }
   const python = path.join(runtime, "venv/bin/python");
