@@ -4,7 +4,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { runPilot, pilotEnv, linkRuntime } from "../scripts/pilot.mjs";
+import { runPilot as realRunPilot, pilotEnv, linkRuntime } from "../scripts/pilot.mjs";
+import { generateKeyPairSync } from "node:crypto";
+import { feedBytes, signatureFile, verifyFeed } from "../src/release-sign.mjs";
+
+// A throwaway signing key; the real one lives only in Greg's MacBook Keychain.
+const KEY = generateKeyPairSync("ed25519");
+const KEYS = { "test-key": KEY.publicKey.export({ type: "spki", format: "der" }).toString("base64") };
+const runPilot = (options) => realRunPilot({ feedKeys: KEYS, signer: () => ({ key: KEY.privateKey, keyId: "test-key" }), ...options });
 
 const CANDIDATE = "2026.11.29.1", STABLE = "2026.11.28.1", RT = "rt-test";
 function tmp(t) {
@@ -45,7 +52,8 @@ function fakeTools({ fail = new Set(), calls = [] } = {}) {
       return { status: 0, out: `Editing ready (release ${m.id})\n` };
     }
     if (args.some((a) => String(a).includes("update-runner.mjs"))) {
-      const feed = JSON.parse(args.at(-1));
+      // The candidate feed reaches the updater signed; check it the way a signature-checking editor would.
+      const feed = verifyFeed(Buffer.from(args.at(-2), "base64"), Buffer.from(args.at(-1), "base64"), { keys: KEYS });
       if (fail.has("update")) return { status: 0, out: `PILOT_RESULT ${JSON.stringify({ status: "failed", why: "smoke test failed" })}\n` };
       const base = path.join(home, ".local/share/reel-editor");
       fs.mkdirSync(path.join(base, "releases", feed.id), { recursive: true });
@@ -64,8 +72,10 @@ function fakeTools({ fail = new Set(), calls = [] } = {}) {
 function feedFetcher(stableId = STABLE) {
   const stableBytes = JSON.stringify(manifest(stableId));
   const hash = (s) => require_sha(s);
+  const feed = feedBytes({ id: stableId, releaseJson: `https://example.invalid/reel-${stableId}/release.json`, sha256: hash(stableBytes), revision: 5 });
   return async (url) => {
-    if (url.endsWith("reel-stable/stable.json")) return new Response(JSON.stringify({ id: stableId, releaseJson: `https://example.invalid/reel-${stableId}/release.json`, sha256: hash(stableBytes) }));
+    if (url.endsWith("reel-stable/stable.json")) return new Response(feed);
+    if (url.endsWith("reel-stable/stable.json.sig")) return new Response(signatureFile(feed, KEY.privateKey, "test-key"));
     if (url.endsWith(`reel-${stableId}/release.json`)) return new Response(stableBytes);
     return new Response("missing", { status: 404 });
   };

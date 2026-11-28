@@ -8,6 +8,8 @@ import { PKG_ROOT } from "../src/util.mjs";
 import { fileHash, releaseID, verifyRelease, readReleaseManifest, sameRelease } from "../src/release.mjs";
 import { isMain } from "../src/util.mjs";
 import { readPolicy, dropPackages, licenceGate, SBOM_NAME, LICENCES_NAME } from "./licence-gate.mjs";
+import { FEED_KEYS, feedBytes, signatureFile, verifyFeed } from "../src/release-sign.mjs";
+import { signingKey } from "./signing-key.mjs";
 
 const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
 
@@ -228,21 +230,55 @@ export function buildKits({ app = PKG_ROOT, id, clients = path.join(os.homedir()
   });
 }
 
+/**
+ * Write stable.json + stable.json.sig for a built release (kit-sync uploads both to reel-stable). The result is
+ * checked against the pinned public key before it is written, so a wrong Keychain key cannot produce a bad feed.
+ */
+export function stableFeed({ app = PKG_ROOT, id, out, revision = Math.floor(Date.now() / 1000), now = new Date(), key = signingKey, keys = FEED_KEYS } = {}) {
+  validID(id);
+  const file = path.join(app, "dist", "release", id, "release.json");
+  if (!fs.existsSync(file)) throw new Error(`Release ${id} is not built on this Mac (${file}).`);
+  const bytes = feedBytes({ id, releaseJson: `https://github.com/gpingelbiz/Ai/releases/download/reel-${id}/release.json`, sha256: fileHash(file), revision, now });
+  const { key: privateKey, keyId } = key();
+  const sig = signatureFile(bytes, privateKey, keyId);
+  verifyFeed(bytes, sig, { keys, now: now.getTime() });
+  fs.mkdirSync(out, { recursive: true });
+  for (const [name, data] of [["stable.json", bytes], ["stable.json.sig", sig]]) {
+    fs.writeFileSync(path.join(out, `.${name}.tmp`), data);
+    fs.renameSync(path.join(out, `.${name}.tmp`), path.join(out, name));
+  }
+  console.log(`signed stable.json for ${id} (revision ${revision}, key ${keyId}) in ${out}`);
+  return { bytes, sig };
+}
+
 export function main(args = process.argv.slice(2)) {
   const [action, ...rest] = args;
+  // kit-sync: does the served feed verify (and name this id)? How many days since it was signed (or "unsigned")?
+  if (action === "verify-feed" && rest.length === 3) {
+    const [id, file, sigFile] = rest;
+    const feed = verifyFeed(fs.readFileSync(file), fs.readFileSync(sigFile));
+    if (feed.id !== id) throw new Error(`The served stable.json names ${feed.id}, not ${id}.`);
+    return console.log(`stable.json verifies: ${feed.id}, revision ${feed.revision}, expires ${feed.expires}`);
+  }
+  if (action === "feed-age" && rest.length === 2) {
+    try { const feed = verifyFeed(fs.readFileSync(rest[0]), fs.readFileSync(rest[1])); return console.log(Math.floor((Date.now() - Date.parse(feed.signedAt)) / 86400000)); }
+    catch { return console.log("unsigned"); }
+  }
   const options = new Map();
   let id;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === "--yes") options.set(arg, true);
-    else if (["--id", "--clients"].includes(arg) && rest[i + 1] && !rest[i + 1].startsWith("--")) options.set(arg, rest[++i]);
+    else if (["--id", "--clients", "--out"].includes(arg) && rest[i + 1] && !rest[i + 1].startsWith("--")) options.set(arg, rest[++i]);
     else if (!arg.startsWith("--") && !id) id = arg;
     else throw new Error(`Unknown or incomplete option: ${arg}`);
   }
   if (action === "build" && !id && [...options.keys()].every((k) => k === "--id")) return buildRelease({ id: options.get("--id") });
   if (action === "publish" && id && [...options.keys()].every((k) => k === "--yes")) return publishRelease({ id, yes: options.has("--yes") });
   if (action === "kits" && id && [...options.keys()].every((k) => k === "--clients")) return buildKits({ id, clients: options.get("--clients") });
-  throw new Error("Use: release.mjs build [--id 2026.11.08.1], publish <id> [--yes], or kits <id> [--clients registry.json].");
+  if (action === "stable-feed" && id && options.has("--out") && [...options.keys()].every((k) => k === "--out")) return stableFeed({ id, out: path.resolve(options.get("--out")) });
+
+  throw new Error("Use: release.mjs build [--id 2026.11.08.1], publish <id> [--yes], kits <id> [--clients registry.json], or stable-feed <id> --out <dir>.");
 }
 
 if (isMain(import.meta.url)) {
