@@ -76,6 +76,15 @@ export function sliceWords(words, start, end) {
 }
 
 /** The words of a clip made of kept ranges, in clip time (each range follows the one before it). */
+/**
+ * A lead trimmed of its first word ("First, the calendar...") now starts the sentence: its first word takes the
+ * capital (IMG_4766 C4, Nov 28: the master check read a lower-case "the" as a continuation). In place; returns words.
+ */
+export function capitalizeLead(words, clip) {
+  if (clip?.trimmed && /^[a-z]/.test(words[0]?.text || "")) words[0] = { ...words[0], text: words[0].text[0].toUpperCase() + words[0].text.slice(1) };
+  return words;
+}
+
 export function keepWords(words, keeps) {
   let offset = 0;
   const out = [];
@@ -170,6 +179,7 @@ export async function makeClips(input, opts = {}) {
       writeJSON(cutPath, cut);
     }
     const clipWords = multi ? keepWords(words, c.keeps) : sliceWords(words, c.start, c.end);
+    capitalizeLead(clipWords, c);
     // Wide footage (a podcast, an interview, a screen recording) becomes a portrait source that follows whoever is
     // talking, cuts on the turn and splits the screen when two people trade lines; a portrait clip is used as is.
     let editSrc = src;
@@ -244,7 +254,8 @@ async function pickShapes({ input, words, duration, count, voice, workDir }) {
   const r1 = firstJSON(await claudeText(momentsPrompt({ lines, energy, count, duration, voice, minLen: SHAPE_RULES.min, maxLen: SHAPE_RULES.max }), { timeoutMs: 600000 }));
   const moments = (r1.moments || []).filter((m) => lines.some((l) => l.id === m.anchor)).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, count * 3);
   if (!moments.length) throw new Error("Claude found no moments with a valid line label");
-  const regions = moments.map((m) => shapeRegion(lines, m.anchor));
+  // Each region carries its hook, so pass 2 opens on the line that says it.
+  const regions = moments.map((m) => { const r = shapeRegion(lines, m.anchor); return r && { ...r, hook: m.hook }; });
   const usable = regions.filter(Boolean);
   log(`clips: ${moments.length} moments; Claude is shaping each one (claim first, the body in order, the payoff inside)…`);
   const r2 = await askShapes(usable, async (prompt) => firstJSON(await claudeText(prompt, { timeoutMs: 600000 })), {
@@ -254,7 +265,7 @@ async function pickShapes({ input, words, duration, count, voice, workDir }) {
   const shapes = r2.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 }));
   const dropped = [];
   const clips = resolveShapes({ moments, regions, shapes, lines, words, count, dropped });
-  log(`clips: ${clips.length} shaped clip${clips.length === 1 ? "" : "s"} (${clips.filter((c) => c.lifted).length} with the claim moved first, ${clips.filter((c) => c.keeps.length > 1).length} from more than one range)${dropped.length ? `; dropped ${dropped.length}: ${dropped.map((d) => `"${d.hook}" (${d.why})`).join(", ")}` : ""}`);
+  log(`clips: ${clips.length} shaped clip${clips.length === 1 ? "" : "s"} (${clips.filter((c) => c.saysHook).length} opening on the line that says the hook, ${clips.filter((c) => c.lifted).length} with the claim moved first, ${clips.filter((c) => c.keeps.length > 1).length} from more than one range)${dropped.length ? `; dropped ${dropped.length}: ${dropped.map((d) => `"${d.hook}" (${d.why})`).join(", ")}` : ""}`);
   writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", moments, shapes, dropped, lines: lines.length });
   return clips;
 }

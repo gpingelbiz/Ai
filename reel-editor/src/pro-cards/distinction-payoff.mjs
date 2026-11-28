@@ -161,10 +161,12 @@ export const CARDS = {
       return { inner, timeline: writeIn(o, h, [".dp-left .dp-copy", ".dp-right .dp-copy"]) + "\n" +
         state(o, h, ".dp-left", "x:0", o.reveals[1]) + "\n" + state(o, h, ".dp-right", "x:0", o.reveals[1]) };
     },
+    // The venn has no panel ("bare"), so each circle carries its own dark fill: the old 18% gold right circle let a
+    // white hoodie show through and its bone words vanished (IMG_4766 N1, Nov 28: "a tan circle with cut-off text").
     css: `
       .pro-venn .dp-circle { position:absolute;top:12px;width:412px;height:376px;border-radius:50%;border:4px solid #343438;background:#0B0B0D;display:flex;align-items:center; }
       .pro-venn .dp-left { left:12px;padding-left:40px;transform:translateX(-12px); }
-      .pro-venn .dp-right { right:12px;padding-left:128px;border-color:#C8A24B;background:rgba(200,162,75,.18);transform:translateX(12px); }
+      .pro-venn .dp-right { right:12px;padding-left:128px;border-color:#C8A24B;background:rgba(11,11,13,.92);transform:translateX(12px); }
       .pro-venn .dp-copy { position:relative;width:232px;font:700 40px/50px "Inter",sans-serif;opacity:0; }`,
   },
   rule: {
