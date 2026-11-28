@@ -233,6 +233,28 @@ export const PRO_RULES = Object.freeze({ hookEnd: 2.4, tailClear: 3, minGap: 2.5
 const familyOf = (o) => (o.card ? CARDS[o.type]?.family : { correction: "distinction", compare: "distinction", steps: "procedure", stat: "proof", wordMark: "emphasis", label: "emphasis" }[o.type]) || o.type;
 const surfaceOf = (o) => (o.card ? CARDS[o.type]?.surface : o.surface) || "obsidian";
 
+/**
+ * A card holds PRO_RULES.hold past its last word, but not on into a new thought: once the next sentence starts it
+ * leaves PRO_HOLD.lag later, never sooner than PRO_HOLD.read after its words are in. IMG_4766 N8 (Nov 28): the
+ * crossed-out "Weak guys want the easy leads." stayed up 2 s into "After a win you don't ease up" and read as stuck.
+ * Only shortens; cards and the built-in types alike, never a word mark or a label.
+ */
+export const PRO_HOLD = Object.freeze({ read: 0.8, lag: 0.3 });
+const SENTENCE_END = /[.!?]["'”’)\]]*$/;
+export function fitHolds(overlays, words) {
+  return overlays.map((o) => {
+    if (o.type === "wordMark" || o.type === "label" || !Number.isFinite(o.complete) || !o.phrases?.length) return o;
+    const last = Math.max(...o.phrases.map((p) => (Number.isInteger(p.to) ? p.to : -1)));
+    if (last < 0) return o;
+    let k = last + 1;
+    while (k < words.length && !SENTENCE_END.test(String(words[k - 1].text).trim())) k++;
+    if (k >= words.length) return o;
+    const hold = Math.max(o.complete + PRO_HOLD.read, Math.min(o.end - PRO_MOTION.exit, words[k].start + PRO_HOLD.lag));
+    const end = r3(hold + PRO_MOTION.exit);
+    return end < o.end ? { ...o, end, duration: r3(end - o.start) } : o;
+  });
+}
+
 export function budgetProOverlays(candidates, { duration = 0, hookEnd = PRO_RULES.hookEnd } = {}) {
   const R = PRO_RULES;
   const kept = [];
@@ -297,7 +319,7 @@ export async function makeProGraphics({ workDir, words, groups = [], duration, h
     catch (e) { warn(`pro graphics: ${String(e.message).split("\n")[0]}; keeping grounded beats`); }
   }
   direction ||= [];
-  candidates = [...candidates, ...direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean)];
+  candidates = fitHolds([...candidates, ...direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean)], words);
   const overlays = budgetProOverlays(candidates, { duration, hookEnd: hook ? hook.start + hook.duration : 2.6 });
   writeJSON(file, { schema: 2, key, direction, overlays });
   return overlays;
