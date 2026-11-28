@@ -157,6 +157,9 @@ export async function askEdges(regions, ask, { size = 5, onFail = () => {} } = {
 const LEANS = new Set(["and", "but", "because", "which", "that", "this", "these", "those", "it", "they", "them", "he", "she", "also", "then", "or", "plus", "no", "yeah", "yes", "yep", "right", "exactly", "okay", "ok", "totally",
   // "It's the decision on a bad day..." / "That's the signal you're one stretch away" answer the line before (IMG_4766, Nov 28).
   "it's", "its", "that's", "thats"]);
+// Same words as reel-edges.mjs OPENING_FILLER / CLEAR_OPENER (kept apart: that file imports this one).
+const OPEN_FILLER = /^(so|like|um|uh)$/;
+const CLEAR_OPEN = /^(?:So\s+(?:I|we|you|he|she|they|here|what|how|when|if|there)\b|Like (?:it or not|I said)\b)/;
 const firstWord = (text) => String(text).trim().split(/\s+/)[0]?.toLowerCase().replace(/[^a-z']/g, "") || "";
 
 /** Code's gate on one clip: [{code, message}] problems with its edges (empty = clean). */
@@ -265,6 +268,9 @@ export function openerProblems(line, next = null) {
   if (LEANS.has(firstWord(text))) out.push({ code: "leans-back", message: `opens on "${text.split(/\s+/)[0]}", which leans on what came before` });
   // A pause can end a line mid-sentence; the next line then starts lower case ("moments, I'm gonna say, two moments...").
   else if (/^[a-z]/.test(text) && !/^i\b/.test(text)) out.push({ code: "leans-back", message: `opens mid-sentence on "${text.split(/\s+/)[0]}"` });
+  // The master check's clean-edges rule (reel-edges.mjs): "So", "Like", "Um" open as filler unless a clear opener
+  // follows ("So I...", "Like it or not"). Nov 28: three new clips of the Nov 18 training failed it on "Like," / "So".
+  else if (OPEN_FILLER.test(firstWord(text)) && !CLEAR_OPEN.test(text.replace(/^["'“‘([{]+/, ""))) out.push({ code: "leans-back", message: `opens on the filler "${text.split(/\s+/)[0]}"` });
   if (REFERS_BACK.test(text)) out.push({ code: "refers-back", message: `opens by referring back ("${text.match(REFERS_BACK)[0]}")` });
   if (readsChat(text)) out.push({ code: "reads-chat", message: `opens on the live room ("${(text.match(READS_CHAT) || text.match(NAME_HERE))[0].replace(/^[.!?]\s+/, "")}")` });
   // The middle of a list ("Third, you start with your body...") leans on the items before it.
@@ -344,7 +350,7 @@ export function saysHook(text, hook) {
 // A lead that starts on a list word or a link ("First, the calendar is a playbook") keeps its line without that word.
 // A conjunction ("And the results look the same") goes only from a line that says the hook or the setup it leans on:
 // elsewhere the rest still leans on what came before.
-const STRIP_LEAD = new Set(["first", "second", "third", "fourth", "fifth", "next", "now", "okay", "ok", "alright", "also", "plus", "then", "finally", "lastly"]);
+const STRIP_LEAD = new Set(["first", "second", "third", "fourth", "fifth", "next", "now", "okay", "ok", "alright", "also", "plus", "then", "finally", "lastly", "like", "um", "uh"]);
 const STRIP_JOIN = new Set(["and", "but", "because", "so"]);
 /** The line without its first word when that word is a list word (or, with `joins`, a conjunction), or null. Keeps at least 4 words. */
 export function trimLead(line, words, { joins = false } = {}) {
@@ -481,7 +487,9 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
       return { start: r3(Math.max(before ? before.end : 0, words[i0].start - padIn)), end: r3(Math.min(after ? after.start : Infinity, words[i1].end + padOut)), lines: run.map((k) => lines[k].id) };
     });
     const length = keeps.reduce((n, k) => n + (k.end - k.start), 0);
-    if (length < min) return { problem: `${r3(length)} s kept, under ${min} s` };
+    // A trimmed lead lost its list word or filler, so it may come in up to a second under the minimum ("Like, just
+    // kinda pause after it so it lands." made 35.0 s, trimmed 34.66 s).
+    if (length < min - (lead.trimmed ? 1 : 0)) return { problem: `${r3(length)} s kept, under ${min} s` };
     if (length > max + 2) return { problem: `${r3(length)} s kept, over ${max} s`, over: lifted };
     // Where the payoff lands in clip time.
     let t = 0, payoffTime = null;

@@ -155,3 +155,21 @@ test("a trimmed lead's first word takes the capital in the clip's words, an untr
   assert.equal(capitalizeLead(ws.map((w) => ({ ...w })), {})[0].text, "the");
   assert.equal(capitalizeLead([{ text: "If" }], { trimmed: "So" })[0].text, "If");
 });
+
+test("openers match the master check: 'Like,' / 'So' / 'Um' are filler unless a clear opener follows, and 'Like,' trims", () => {
+  assert.equal(openerProblems({ text: "Like, you have to pause after it." })[0].code, "leans-back");
+  assert.equal(openerProblems({ text: "So the trick is to take it out." })[0].code, "leans-back");
+  assert.deepEqual(openerProblems({ text: "So I told him to slow down." }), []);
+  assert.deepEqual(openerProblems({ text: "Like it or not, tonality sells." }), []);
+  const w4 = talk(["Like, you have to pause right after it lands."]);
+  const t = trimLead(sentenceLines(w4)[0], w4);
+  assert.equal(t.text, "You have to pause right after it lands.");
+});
+
+test("a trimmed lead may run up to a second under the minimum length", () => {
+  const shape = { lead: id("list"), from: id("list"), to: id("payoff"), drop: [], payoff: id("payoff"), ok: true };
+  const full = buildShape(shape, lines, words, { min: 1, max: 60 });
+  assert.equal(full.trimmed, "First,");
+  assert.equal(buildShape(shape, lines, words, { min: full.length + 0.5, max: 60 }).problem, undefined, "within a second");
+  assert.match(buildShape(shape, lines, words, { min: full.length + 1.5, max: 60 }).problem, /under/);
+});
