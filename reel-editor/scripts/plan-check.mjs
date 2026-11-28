@@ -7,12 +7,15 @@
 //   node scripts/plan-check.mjs --ref <ref>  baseline from another commit or branch
 //   node scripts/plan-check.mjs --only <case>[,<case>]   run some cases
 //   node scripts/plan-check.mjs --list       show the cases
+//   node scripts/plan-check.mjs --refresh    rebuild the fixture cases (~/Reels/plan-check-fixtures) on the baseline
+//       code with real services and no render. This is the ONLY mode that calls Claude or Codex (Codex stills, no
+//       Runway): run it when main changes a step upstream of B-roll for the pro look, then run the check as usual.
 // Safety: originals are only read (every file's size and mtime is compared before and after), every paid key is
 // removed, `claude`, `codex` and `curl` are replaced by stubs that fail and are recorded, fetch is blocked, and REEL_CACHE is a fresh clone per
 // run, so no saved state outside the temp folder changes. A saved result an edit cannot reuse fails the case loudly
 // instead of spending money.
 // Not covered: Runway moving B-roll (every saved Runway edit predates the current B-roll prompt, so re-running one
-// would ask Claude again) and the music mood pick (Claude's answer is not saved, so the track the edit used is given as the file).
+// would ask Claude again) and the music mood pick (the track the edit used is given as the file).
 // Normalized before comparing: the temp work folder path (replaced by $WORK) and the temp cache path ($CACHE).
 import fs from "node:fs";
 import os from "node:os";
@@ -30,8 +33,8 @@ const REAL_CACHE = process.env.REEL_CACHE || path.join(HOME, ".cache", "reel-edi
 
 // One case per path through an edit. `opts` is what runEdit gets besides `out` and `noRender`.
 export const CASES = [
-  { name: "glow", folder: "~/Reels/videos/clip-vsl-listen-glow", what: "glow look, Greg's default" },
-  { name: "glow-clip", folder: "~/Reels/videos/clip-fathom-two-objections-glow", what: "glow look on a clip" },
+  { name: "pro", folder: "~/Reels/plan-check-fixtures/pro-m08", what: "pro look, Greg's default since 11-20, with a Codex B-roll still", hook: true },
+  { name: "pro-long", folder: "~/Reels/plan-check-fixtures/pro-p6", what: "pro look on a longer clip, with a Codex B-roll still", hook: true },
   { name: "bold", folder: "~/Reels/videos/img-7526-broll-bold", what: "bold look with B-roll" },
   { name: "vsl", folder: "~/Reels/videos/greg-vsl-vsl", what: "Greg's VSL, 16:9" },
   { name: "stitch", folder: "~/Reels/videos/greg-3-places-stitch", what: "stitch from three takes", stitch: true },
@@ -135,6 +138,14 @@ function runCase(c, code, label) {
     if (res.status !== 0) throw new Error(`could not clone ${from}: ${String(res.stderr).trim()}`);
   };
   clone(r.folder, work);
+  // The B-roll steps key their saved result on the cleaned footage's full path, which is the work folder's. A real
+  // re-run uses the same folder; this copy lives elsewhere, so the copy's saved keys are pointed at the copy.
+  for (const f of ["broll/broll.json", "broll/runway.json"]) {
+    const file = path.join(work, f);
+    if (!fs.existsSync(file)) continue;
+    const saved = readJSON(file);
+    if (typeof saved.key === "string" && saved.key.includes(r.folder)) fs.writeFileSync(file, JSON.stringify({ ...saved, key: saved.key.split(r.folder).join(work) }, null, 2));
+  }
   const cacheFrom = r.env.REEL_CACHE || REAL_CACHE;
   if (fs.existsSync(cacheFrom)) clone(cacheFrom, cache); else fs.mkdirSync(cache);
   const preset = path.join(run, "preset.json");
@@ -208,6 +219,17 @@ async function main(argv) {
   if (!cases.length) throw new Error(`no such case: ${only}`);
   fs.mkdirSync(ROOT, { recursive: true });
   const { sha, app } = baselineCode(arg("--ref") || "origin/main");
+  if (argv.includes("--refresh")) {
+    for (const c of cases.filter((c) => c.folder.includes("/plan-check-fixtures/"))) {
+      const r = recipe(c), preset = path.join(ROOT, `refresh-${c.name}.json`);
+      fs.writeFileSync(preset, JSON.stringify(r.style));
+      const job = `const { runEdit } = await import(${JSON.stringify(pathToFileURL(path.join(app, "src", "pipeline.mjs")).href)}); await runEdit(${JSON.stringify(r.input)}, ${JSON.stringify({ ...r.opts, preset, out: r.folder, noRender: true })});`;
+      const res = spawnSync(process.execPath, ["--input-type=module", "-e", job], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 15 * 60 * 1000 });
+      if (res.status !== 0) throw new Error(`refresh ${c.name} failed: ${String(res.stderr || res.stdout).trim().slice(-400)}`);
+      console.log(`refreshed ${c.name} on ${sha.slice(0, 7)}`);
+    }
+    return;
+  }
   console.log(`plan check: baseline ${sha.slice(0, 7)} vs this tree (${APP})`);
   let failed = 0;
   for (const c of cases) {
