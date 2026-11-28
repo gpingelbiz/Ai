@@ -116,8 +116,8 @@ export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date
   if (fs.existsSync(output)) throw new Error(`Release ${id} already exists. Choose a new release number.`);
   const commit = run("git", ["rev-parse", "HEAD"], { cwd: app }).trim();
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error("Could not read the saved git build.");
-  // No provider key reaches the tests or goldens: bin/reel.mjs skips .env.local under REEL_NO_KEY_FILE=1.
-  const buildEnv = { ...process.env, REEL_NO_KEY_FILE: "1" };
+  // No provider key reaches the tests or goldens: bin/reel.mjs skips .env.local under REEL_SKIP_ENV_LOCAL=1.
+  const buildEnv = { ...process.env, REEL_SKIP_ENV_LOCAL: "1" };
   const tests = testCounts(run("npm", ["test"], { cwd: app, env: { ...buildEnv, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ""} --test-reporter=tap`.trim() } }), run(process.execPath, ["scripts/golden.mjs"], { cwd: app, env: buildEnv }));
   run("/bin/bash", ["scripts/build-helpers.sh"], { cwd: app });
   assertClean(app, run);

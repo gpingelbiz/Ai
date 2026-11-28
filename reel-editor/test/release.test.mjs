@@ -221,15 +221,18 @@ test("publish uploads the SBOM and report; releases without them, or with them c
 
 test("release builds never hand a provider key to tests or goldens (fake key only)", (t) => {
   const { calls } = built(t);
-  for (const step of [calls.find((c) => c.cmd === "npm" && c.args[0] === "test"), calls.find((c) => c.args[0] === "scripts/golden.mjs")]) assert.equal(step.env.REEL_NO_KEY_FILE, "1");
+  for (const step of [calls.find((c) => c.cmd === "npm" && c.args[0] === "test"), calls.find((c) => c.args[0] === "scripts/golden.mjs")]) assert.equal(step.env.REEL_SKIP_ENV_LOCAL, "1");
   const app = path.join(tmp(t), "app");
   copyApp(PKG_ROOT, app);
   fs.symlinkSync(path.join(PKG_ROOT, "node_modules"), path.join(app, "node_modules"));
   put(path.join(app, ".env.local"), "ELEVENLABS_API_KEY=fake-eleven-not-real-0001\n");
-  const env = { ...process.env }; delete env.ELEVENLABS_API_KEY; delete env.REEL_NO_KEY_FILE;
+  const env = { ...process.env }; delete env.ELEVENLABS_API_KEY; delete env.REEL_SKIP_ENV_LOCAL;
   const doctor = (extra) => exec(process.execPath, ["bin/reel.mjs", "doctor"], { cwd: app, env: { ...env, ...extra } });
   assert.match(doctor({}), /ELEVENLABS_API_KEY\s+set/, "a normal run still loads the key file");
-  assert.match(doctor({ REEL_NO_KEY_FILE: "1" }), /ELEVENLABS_API_KEY\s+not set/);
+  assert.match(doctor({ REEL_SKIP_ENV_LOCAL: "1" }), /ELEVENLABS_API_KEY\s+not set/);
+  // brollStep redacts the value of every variable named like a key, token, secret or password; a "1" there would
+  // blank every 1 in the b-roll logs (it did, as REEL_NO_KEY_FILE).
+  assert.doesNotMatch("REEL_SKIP_ENV_LOCAL", /key|token|secret|password/i);
 });
 
 test("release reader and doctor show dev, verified, modified, missing and unsafe files", (t) => {
