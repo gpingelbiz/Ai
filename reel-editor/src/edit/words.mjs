@@ -75,7 +75,9 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
   return { dictChanged, early, primaryEngine, reusedWords, sourceStat, words, wordsPath };
 }
 
-/** The saved transcript is for this exact file (path, and size and modified time when they were saved). */
+/** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
+ *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
+ *  would caption the new video with the old transcript. Transcripts saved before this check carry only a path. */
 export function sameSource(saved, input) {
   if (!saved?.source || path.resolve(saved.source) !== input) {
     if (saved?.source) log(`saved transcript is for ${saved.source}; transcribing this file fresh`);
