@@ -57,6 +57,7 @@ function fakeTools(app, overrides = {}) {
     calls.push({ cmd, args, ...opts });
     if (cmd === "npm" && args[0] === "test") return overrides.unit ?? TAP;
     if (cmd === process.execPath && args[0] === "scripts/golden.mjs") return overrides.goldens ?? GOLDENS;
+    if (cmd === process.execPath && args[0] === "scripts/golden-motion.mjs") return overrides.motion ?? "ok       length: 10.000 s\nmotion: same\n";
     if (cmd === "/bin/bash" && args[0] === "scripts/build-helpers.sh") {
       const helper = put(path.join(app, "dist/helpers/darwin-arm64/helper"), "prebuilt-helper");
       fs.chmodSync(helper, 0o755);
@@ -122,7 +123,7 @@ test("build produces the contracted sidecar, single-folder archive, file hashes 
   assert.equal(release.schema, 1); assert.equal(release.id, ID);
   assert.match(release.commit, /^[a-f0-9]{40}$/);
   assert.deepEqual(release.runtime, JSON.parse(fs.readFileSync(path.join(app, "runtime/runtime.json"))));
-  assert.deepEqual(release.tests, { unit: "7/7", goldens: "6/6" });
+  assert.deepEqual(release.tests, { unit: "7/7", goldens: "6/6", motion: "same" });
   assert.ok(release.files["node_modules/.bin/hyperframes"]);
   assert.ok(!Object.keys(release.files).some((p) => p.includes(".cache")));
   const { archive } = loadArtifact(app, ID);
@@ -141,9 +142,9 @@ test("build produces the contracted sidecar, single-folder archive, file hashes 
 });
 
 test("unit and golden failures cannot produce an artifact, including missing and newly written baselines", (t) => {
-  for (const overrides of [{ unit: "# tests 7\n# pass 6\n# fail 1\n" }, { goldens: GOLDENS.replace(/^same/, "written") }, { goldens: GOLDENS.split("\n").slice(1).join("\n") }]) {
+  for (const overrides of [{ unit: "# tests 7\n# pass 6\n# fail 1\n" }, { goldens: GOLDENS.replace(/^same/, "written") }, { goldens: GOLDENS.split("\n").slice(1).join("\n") }, { motion: "FAILED   footage moves\nmotion: FAILED\n" }]) {
     const app = repo(t), { run, calls } = fakeTools(app, overrides);
-    assert.throws(() => buildRelease({ app, id: ID, run }), /Every unit|six golden/);
+    assert.throws(() => buildRelease({ app, id: ID, run }), /Every unit|six golden|moving-footage/);
     assert.equal(fs.existsSync(path.join(app, "dist/release", ID)), false);
     assert.equal(calls.some((c) => c.cmd === "npm" && c.args[0] === "ci"), false);
   }
@@ -221,7 +222,7 @@ test("publish uploads the SBOM and report; releases without them, or with them c
 
 test("release builds never hand a provider key to tests or goldens (fake key only)", (t) => {
   const { calls } = built(t);
-  for (const step of [calls.find((c) => c.cmd === "npm" && c.args[0] === "test"), calls.find((c) => c.args[0] === "scripts/golden.mjs")]) assert.equal(step.env.REEL_SKIP_ENV_LOCAL, "1");
+  for (const step of [calls.find((c) => c.cmd === "npm" && c.args[0] === "test"), calls.find((c) => c.args[0] === "scripts/golden.mjs"), calls.find((c) => c.args[0] === "scripts/golden-motion.mjs")]) assert.equal(step.env.REEL_SKIP_ENV_LOCAL, "1");
   const app = path.join(tmp(t), "app");
   copyApp(PKG_ROOT, app);
   fs.symlinkSync(path.join(PKG_ROOT, "node_modules"), path.join(app, "node_modules"));
