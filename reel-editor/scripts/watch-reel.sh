@@ -363,6 +363,9 @@ if [ "$MODE" = youtube ]; then
   pretty=$(printf '%s' "$used_hook" | sed -E 's/\*//g; s/[?!]+ */ - /g; s#[/:"*<>|\\]##g; s/ +/ /g; s/^ +| +$//g; s/ -$//; s/\.+$//')
   cp "$work/renders/$name.mp4" "$folder/${failed_prefix}${pretty:-$name}.mp4"
   for f in description.txt titles.txt captions.srt pinned_comment.txt endscreen.json edit.v3.json youtube.txt; do [ -f "$work/youtube/$f" ] && cp -f "$work/youtube/$f" "$folder/$f"; done
+  # The three title + thumbnail pairs (checked at phone size) and their Studio handoff; plain frames only when there
+  # were no titles to pair.
+  for t in "$work"/youtube/packaging/packaging.txt "$work"/youtube/packaging/phone-check.png "$work"/youtube/packaging/Pair*.jpg; do [ -f "$t" ] && cp -f "$t" "$folder/$(basename "$t")"; done
   for t in "$work"/youtube/thumbnails/Thumbnail*.png; do [ -f "$t" ] && cp -f "$t" "$folder/$(basename "$t")"; done
   [ -s "$work/review.txt" ] && cp -f "$work/review.txt" "$folder/check these words.txt"
   [ -s "$work/music.txt" ] && cp -f "$work/music.txt" "$folder/music.txt"
