@@ -302,3 +302,29 @@ test("6. print in the footage that shares a caption's words is not a clipped cap
   const card = { id: "card-0", kind: "card", text: "THE FLOOR is a number", start: 5, end: 9, duration: 4, at: 6 };
   assert.equal(evaluateTextSamples([{ ...card, ocr: ocr([line("THE FLOOR", 0.2, 0.3, 0.5, 0.05), line("is a number", 0.9, 0.36, 0.098, 0.012)]) }]).verdict, "hold");
 });
+
+test("a lead that stops mid-sentence takes the rest of its sentence, and the question it answered goes with it", () => {
+  const tuesday = talk([
+    "Strong players take the hard deals on purpose every single week.",
+    "After a win you keep the process running the same way.",
+    "Nobody claps for Tuesday,",
+    "but Tuesday is where it's built.",
+    "Mundane habits are the moat around everything you want to build.",
+  ]);
+  const b = buildShape({ lead: "L003", from: "L001", to: "L005", drop: [], payoff: "L005" }, tuesday.lines, tuesday.words, { hook: "*Nobody claps for Tuesday*", regionIds: tuesday.lines.map((l) => l.id), anchor: "L003", min: 5, max: 90 });
+  assert.equal(b.lead, "Nobody claps for Tuesday, but Tuesday is where it's built.");
+  const text = said(tuesday.words, b);
+  assert.ok(text.startsWith("Nobody claps for Tuesday, but Tuesday is where it's built. Strong players"), text.slice(0, 90));
+  assert.equal(text.split("but Tuesday").length - 1, 1);
+
+  const threat = talk([
+    "Build a minimum effective day for your worst days this year.",
+    "It is the smallest version of your day that still counts.",
+    "Why does this matter?",
+    "The biggest threat to consistency is deciding the whole day is ruined.",
+    "A minimum effective day kills that thought every single time.",
+  ]);
+  const c = buildShape({ lead: "L004", from: "L001", to: "L005", drop: [], payoff: "L005" }, threat.lines, threat.words, { hook: "The *biggest threat to consistency*", regionIds: threat.lines.map((l) => l.id), anchor: "L004", min: 5, max: 90 });
+  assert.deepEqual(c.cut, [{ line: "L003", why: "the question the lead answers" }]);
+  assert.doesNotMatch(said(threat.words, c), /Why does this matter/);
+});

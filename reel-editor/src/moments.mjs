@@ -616,12 +616,20 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   // The lead keeps its direct continuation with it ("The heat you added at 31 wasn't wasted. It was the heat that made
   // 32 possible."): split, the second half lands somewhere else in the body. Not when that line is the landing.
   const paired = (lead) => {
-    if (!lead || lead.span) return lead;
-    const k = at(lead.id), n = k + 1;
-    if (k === pi || n < fi || n > ti || !kept(n) || n === pi || n === pi - 1) return lead;
-    const next = lines[n];
-    if (!PAIR_START.has(firstWord(next.text)) || next.end - next.start > 6 || next.end - lead.start > 12 || /\?["'”’)\]]*$/.test(String(next.text).trim())) return lead;
-    return { ...lead, text: `${lead.text} ${next.text}`, span: [k, n] };
+    if (!lead) return lead;
+    let [a, b] = lead.span || [at(lead.id), at(lead.id)];
+    let text = lead.text, grew = false;
+    // A lead that stops mid-sentence takes the rest of its sentence with it ("Nobody claps for Tuesday," was lifted
+    // without "but Tuesday is where it's built.", which then played 30 s later, Nov 29): up to two more lines.
+    for (let more = 0; more < 2 && lines[b + 1] && !END_MARK.test(String(lines[b].text).trim()) && !readsChat(lines[b + 1].text) && lines[b + 1].end - lead.start <= 14; more++) {
+      b++; text += ` ${lines[b].text}`; grew = true;
+    }
+    const n = b + 1, next = lines[n];
+    if (!lead.span && !grew && a !== pi && n >= fi && n <= ti && kept(n) && n !== pi && n !== pi - 1
+      && PAIR_START.has(firstWord(next.text)) && next.end - next.start <= 6 && next.end - lead.start <= 12 && !/\?["'”’)\]]*$/.test(String(next.text).trim())) {
+      b = n; text += ` ${next.text}`; grew = true;
+    }
+    return grew ? { ...lead, text, span: [a, b] } : lead;
   };
   // The leads to try, best first. 1) The line in the region that says the hook and can open (the anchor first, then
   // the nearest to the body), lifted to the front, when Claude's lead does not say it: the hook names a claim and the
@@ -692,6 +700,10 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     // The lead is not said again in the body: a line that repeats it (within four lines of it) goes with the code cuts.
     const skip = new Set(keepCuts ? [] : [...cut.keys()].filter((k) => !inLead(k)));
     if (!keepCuts) for (let k = Math.max(start, L0 - 4); k <= Math.min(end, L1 + 4); k++) if (!inLead(k) && k !== pi && lines.slice(L0, L1 + 1).some((l) => sameSaying(l.text, lines[k].text))) skip.add(k);
+    // The question the lead answered goes with it: "Why does this matter?" must not be left in front of some other
+    // line once "Because the biggest threat to consistency isn't a bad day." has moved to the front.
+    const asked = L0 - 1;
+    if (!keepCuts && lifted && asked >= start && asked !== pi && String(lines[asked].text).trim().split(/\s+/).length <= 8 && /\?["'”’)\]]*$/.test(String(lines[asked].text).trim())) skip.add(asked);
     const body = [];
     for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k)) && !skip.has(k)) body.push(k);
     // When the payoff is the lifted lead, the body must not end on a short line that leans on it ("One change, keep
@@ -748,7 +760,7 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     }
     if (payoffTime == null) return { problem: "the payoff line was not kept" };
     return { keeps: keeps.map(({ start, end }) => ({ start, end })), lifted, lead: lead.text, leadLine: lead.id, saysHook: !hook || saysHook(lead.text, hook), ...(lead.trimmed ? { trimmed: lead.trimmed } : {}), payoff: { line: lines[pi].text, time: payoffTime }, length: r3(length), dropped: [...dropIds],
-      ...(skip.size ? { cut: [...skip].sort((a, b) => a - b).map((k) => ({ line: lines[k].id, why: cut.get(k) || "repeats the lead" })) } : {}), ...(tailed ? { tail: lines[pi + 1].id } : {}) };
+      ...(skip.size ? { cut: [...skip].sort((a, b) => a - b).map((k) => ({ line: lines[k].id, why: cut.get(k) || (k === L0 - 1 ? "the question the lead answers" : "repeats the lead") })) } : {}), ...(tailed ? { tail: lines[pi + 1].id } : {}) };
   }
 }
 
