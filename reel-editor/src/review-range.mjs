@@ -5,11 +5,12 @@ import { readJSON, run, log, PKG_ROOT } from "./util.mjs";
 
 /**
  * Review one stretch of a finished edit: `reel review <workdir> --from 12 --to 20` (GitHub scan 2026-11-28, pick 1).
- * HyperFrames 0.9.86 (the pin) has `--start` / `--end` for MP4 at 24, 25, 30 or 60 fps, but that path still extracts
- * every frame of the film first: timed on this MacBook, 8 s of a 42 s reel took 20.9 s against 13.3 s for the whole
- * draft, and 10 s of the 8.5 min VSL failed (PLAN_TOO_LARGE, 4.4 GB of frames). Single-pass range rendering came in
- * 0.9.94. So on an older renderer the review renders the whole draft and cuts the stretch out; from 0.9.94 it renders
- * just the range. Either way the clip starts at 0 and carries that span's audio.
+ * HyperFrames 0.9.86 had `--start` / `--end` for MP4 at 24, 25, 30 or 60 fps, but that path still extracted every
+ * frame of the film first: timed on this MacBook, 8 s of a 42 s reel took 20.9 s against 13.3 s for the whole draft,
+ * and 10 s of the 8.5 min VSL failed (PLAN_TOO_LARGE, 4.4 GB of frames). Single-pass range rendering came in 0.9.94.
+ * So on an older renderer the review renders the whole draft and cuts the stretch out (14.9 s for that 42 s reel);
+ * from 0.9.94 it renders just the range. On the 0.9.104 pin (2026-11-28) the same 8 s takes 5.6 s and 10 s of the
+ * VSL takes 37.6 s. Either way the clip starts at 0 and carries that span's audio.
  */
 export const SINGLE_PASS_RANGE = "0.9.94";
 export const newerOrSame = (v, min) => {
