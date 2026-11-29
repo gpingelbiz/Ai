@@ -69,6 +69,7 @@ import { cutPlanStep } from "./edit/cut-plan.mjs";
 import { cleanFootageStep } from "./edit/clean-footage.mjs";
 import { captionsHookStep } from "./edit/captions-hook.mjs";
 import { cardsStep } from "./edit/cards.mjs";
+import { brollStep, planBrollPicks } from "./edit/broll.mjs";
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
  *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
@@ -87,7 +88,7 @@ function readProofData(file) {
  * time labels, chapters, cards, evidence), the bold restyle, composing and rendering, and the audio extras (music
  * mood, loudness, ffmpeg, voices and sound effects). runEdit's `deps` replaces any of them by name, so a test can run
  * a whole edit with stand-ins. Optional stand-ins with no default here: askHook (the written hook), makeBroll (the
- * B-roll engines; the engine choice stays in planBrollPicks), proDirection, frameBusy.
+ * B-roll engines; the engine choice stays in planBrollPicks, src/edit/broll.mjs), proDirection, frameBusy.
  */
 export const EDIT_SERVICES = Object.freeze({
   probe, transcribe, audioEnvelope, fixWords, hasAlignment, realignWords, toneMapToSdr, studioVoice, applyCuts,
@@ -157,26 +158,8 @@ export async function runEdit(input, opts = {}, deps = {}) {
 
   // 4b. Cards
   let { allCards, allGraphics, evidence, graphicsSchema, proGraphics, proOn, progress, sceneSchema, structure, tail, tightFrame, transientCards, vslPlan } = await cardsStep({ behindHead, behindPlan, canvas0, captionTop, cleanScenes, cleanWords, cta, detection, dict, duration, face, framing, hook, opts, preset, sceneFaces, scriptPath, shownGroups, svc, videoSrc, words, workDir, zoomedHead });
-  // Shared-frame layouts never sit under a card. The legacy full cutaway keeps the short-reel exception unchanged.
-  const sharedBrollLayout = ["window", "split", "mix", "full-split"].includes(preset.broll?.layout);
-  const codexCardClearance = preset.broll?.engine === "codex" && preset.broll?.cardClear != null && preset.broll?.animate !== true;
-  const cardWindows = [...transientCards, ...evidence];
-  // A-roll zooms already depend on the B-roll cuts. Reserve pro card windows before their spatial placement.
-  const busyBroll = codexCardClearance ? [...cardWindows, ...proGraphics.filter((g) => g.type !== "wordMark")]
-    : sharedBrollLayout || duration >= 20 ? cardWindows : evidence;
-  const brollArgs = { workDir, groups: shownGroups, duration, hook, cta, settings: preset.broll, force: !!opts.newBroll, busy: busyBroll, tail, footage: videoSrc, caption: { top: preset.captions.position - 0.6 * preset.captions.fontSizeFrac, height: 0.18, fontSizeFrac: preset.captions.fontSizeFrac, uppercase: preset.captions.uppercase } };
-  let broll = await planBrollPicks(brollArgs, svc);
-  // "full-split": one cutaway with clear time after it is held longer, to become a split once the face is known.
-  if (preset.broll?.layout === "full-split" && broll.length) broll = holdForSplit(broll, { duration, cta, busy: brollArgs.busy, tail, gap: preset.broll.gap ?? 4, hold: preset.broll.hold ?? 5, clipSeconds: preset.broll.videoSeconds ?? 5 });
-  if (cleanScenes) broll = broll.filter((b) => fitSceneWindow(b, cleanScenes));
-  // Cutout layout: the generated still or clip remains the moving background; a window-matched person matte stays
-  // registered over it. Each failed matte falls back to the established full-frame cutaway.
-  if (brollLayout(preset.broll?.layout) === "cutout") {
-    const cutoutBroll = await svc.makeCutoutBroll({ broll, layout: preset.broll.layout, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir });
-    broll = cutoutBroll.broll;
-    if (cutoutBroll.events.length) cutoutBroll.events.forEach((event) => log(event));
-    else log("cutout b-roll: no cutaways to matte");
-  }
+  // 4c. B-roll
+  let { broll } = await brollStep({ cleanScenes, cta, duration, evidence, hook, opts, preset, proGraphics, shownGroups, svc, tail, transientCards, videoSrc, workDir });
   let speakerPlan = null;
   if (preset.zooms.enabled && !boldEnabled(preset, { preset: preset.name, canvas: canvas0 })) {
     // onKey uses transcript punctuation: caption grouping strips sentence-ending periods from the display text.
@@ -966,17 +949,6 @@ export async function renderProject(workDir, opts = {}, deps = {}) {
   return output;
 }
 
-async function planBrollPicks(args, deps) {
-  const { settings, groups } = args;
-  if (!settings?.enabled || !groups.length) return [];
-  const planner = settings.engine === "runway" ? makeRunwayBroll : makeBroll;
-  let shots = await (deps.makeBroll || planner)(args);
-  if (!shots.length && settings.engine === "runway" && settings.runwayFallback === "codex") {
-    log("b-roll: Runway placed none; drawing Codex stills instead");
-    shots = await (deps.makeBroll || makeBroll)({ ...args, force: true, settings: { ...settings, engine: "codex", library: false, stock: [], stillFallback: true } });
-  }
-  return shots;
-}
 
 /** Retry only the missing lanes of a saved plan, including hand-edited build projects. */
 async function replanMaster(workDir, plan, ids, deps) {
