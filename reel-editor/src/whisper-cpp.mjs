@@ -12,6 +12,12 @@ import { run } from "./util.mjs";
  * OFF, and then word starts land 0.2 to 0.7 s off. So every run passes `-nfa -dtw large.v3.turbo`, and the run is
  * refused unless whisper.cpp's own log says `flash attn = 0` and `dtw = 1`.
  *
+ * Word times: starts are DTW token times moved 0.1 s earlier (they run a steady 0.1 s late), and every word is then
+ * fitted to the audio (trimEnds): an end moves back to where the word's sound stops, so pauses exist for the cutter,
+ * and after a pause a late start moves back to where the sound begins, so a cut never clips a first sound. On two
+ * real reels (2026-11-28) its cut plan matched Scribe's closely and no cut took part of a word
+ * (~/Reels/research/2026-11-28-whisper-metal/listen).
+ *
  * Pinned on Greg's two Macs only: whisper.cpp 1.9.6 (Homebrew formula `whisper.cpp`, pinned, on the Mini; a static
  * Metal build from tag v1.9.6 by scripts/build-whisper-cpp.sh on the MacBook) and the ggml large-v3-turbo model by
  * sha256. Client kits never use it (REEL_CLIENT_MODE=1 refuses), and any failure falls back to faster-whisper.
@@ -92,7 +98,7 @@ export function checkModes(log) {
 /**
  * whisper-cli JSON (-ml 1 -sow -ojf) to [{text,start,end,prob}]: each segment is a word; its start is the first real
  * token's DTW time (10 ms units) moved by startShift, and it ends where the next word starts (at most its segment
- * end), never under 50 ms long. Bracketed non-speech ([Music], (laughs)) is dropped.
+ * end), never under 50 ms long. Bracketed non-speech ([Music], (laughs)) is dropped. trimEnds then fits the ends.
  */
 export function cppWords(json, { startShift = WHISPER_CPP.startShift } = {}) {
   const words = [];
@@ -116,6 +122,60 @@ export function cppWords(json, { startShift = WHISPER_CPP.startShift } = {}) {
     w.end = Math.round(w.end * 1000) / 1000;
   }
   return words;
+}
+
+/** 10 ms loudness frames (dBFS) of 16 kHz 16-bit mono PCM WAV bytes. */
+export function pcmFrames(buf, { rate = 16000, step = 0.01, header = 44 } = {}) {
+  const n = Math.floor(rate * step), samples = Math.floor((buf.length - header) / 2), db = [];
+  for (let f = 0; f * n < samples; f++) {
+    let sum = 0, k = 0;
+    for (let i = f * n; i < Math.min(samples, (f + 1) * n); i++, k++) { const v = buf.readInt16LE(header + i * 2) / 32768; sum += v * v; }
+    db.push(k ? 10 * Math.log10(sum / k + 1e-12) : -120);
+  }
+  return { step, db };
+}
+
+/**
+ * DTW gives each word a good start but no real end: whisper-cli's segment end often runs on to the next word, so a
+ * pause disappears into the word before it and the cutter finds nothing to cut. So each word ends where its sound
+ * stops: the first point after it starts where the audio stays under the speech threshold for `quiet` seconds. The
+ * threshold is the speech level less `below` dB, the speech level being the median of each word's loudest frame in
+ * its first 0.2 s (DTW starts are reliable, so that is speech), and never under the room level plus 6 dB. A word is
+ * never cut under 80 ms, keeps a short tail, and its end only moves earlier.
+ */
+export function trimEnds(words, frames, { below = 24, overRoom = 6, quiet = 0.15, tail = 0.05, minDur = 0.08, back = 0.3, onsetQuiet = 0.06, onsetBelow = 18 } = {}) {
+  const { step, db } = frames;
+  if (!db.length || !words.length) return words;
+  const at = (t) => Math.min(db.length - 1, Math.max(0, Math.floor(t / step)));
+  const peaks = words.map((w) => Math.max(...db.slice(at(w.start), at(Math.min(w.end, w.start + 0.2)) + 1))).sort((a, b) => a - b);
+  const speech = peaks[Math.floor(peaks.length / 2)], room = [...db].sort((a, b) => a - b)[Math.floor(db.length * 0.1)];
+  const thr = Math.max(room + overRoom, speech - below), run = Math.max(1, Math.round(quiet / step));
+  const onThr = Math.max(thr, speech - onsetBelow);
+  const out = words.map((w) => {
+    const from = at(w.start + minDur), to = at(w.end);
+    let end = w.end;
+    for (let i = from; i <= to; i++) {
+      let k = 0;
+      while (k < run && i + k < db.length && db[i + k] < thr) k++;
+      if (k >= run) { end = i * step + tail; break; }
+    }
+    return { ...w, end: Math.round(Math.max(w.start + minDur, Math.min(w.end, end)) * 1000) / 1000 };
+  });
+  // After a pause a DTW start can still land late (0.1 to 0.2 s at times), and a cut would then clip the word's first
+  // sound. So when the `back` seconds before a word hold a quiet stretch (`onsetQuiet` long, under the speech level
+  // less `onsetBelow` dB), the word starts where the sound after that stretch begins, never inside the word before. In running speech (no quiet stretch) the start is left alone.
+  for (let n = 0; n < out.length; n++) {
+    const w = out[n], floor = Math.max(n ? out[n - 1].end : 0, w.start - back);
+    let onset = -1;
+    const q = Math.max(1, Math.round(onsetQuiet / step));
+    for (let i = at(w.start); i - q >= at(floor); i--) {
+      let quietBefore = true;
+      for (let k = 1; k <= q; k++) if (db[i - k] >= onThr) { quietBefore = false; break; }
+      if (db[i] >= onThr && quietBefore) { onset = i; break; }
+    }
+    if (onset >= 0) w.start = Math.round(Math.max(floor, Math.min(w.start, onset * step)) * 1000) / 1000;
+  }
+  return out;
 }
 
 /**
@@ -163,7 +223,8 @@ export async function whisperCppWords(input, { language = "en", prompt = "", env
     const modes = checkModes(r.err);
     const file = `${prefix}.json`;
     if (!fs.existsSync(file)) throw new Error("whisper-cli wrote no words");
-    const words = cppWords(JSON.parse(fs.readFileSync(file, "utf8")));
+    let words = cppWords(JSON.parse(fs.readFileSync(file, "utf8")));
+    words = trimEnds(words, pcmFrames(fs.readFileSync(wav)));
     if (!words.length) throw new Error("whisper-cli heard no words");
     return { words, meta: { engine: "whisper-cpp", version: WHISPER_CPP.version, model: `${WHISPER_CPP.model.file} (sha256 ${WHISPER_CPP.model.sha256.slice(0, 8)})`, ...modes, startShift: WHISPER_CPP.startShift, seconds: Math.round((Date.now() - t0) / 100) / 10 } };
   } finally {

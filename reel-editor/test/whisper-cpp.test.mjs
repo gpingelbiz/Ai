@@ -150,3 +150,49 @@ test("a whisper.cpp problem never stops a reel: it falls back to faster-whisper 
   assert.match(rec.fallbackFrom.why, /dtw = 0/);
   assert.ok(warned.some((m) => /whisper\.cpp could not run \(its log shows dtw = 0.*using faster-whisper/.test(m)));
 });
+
+import { trimEnds, pcmFrames } from "../src/whisper-cpp.mjs";
+
+// 10 ms frames: room at -60 dB, speech at -20 dB.
+const frames = (spans, seconds = 3) => {
+  const db = Array.from({ length: seconds * 100 }, () => -60);
+  for (const [a, b, level = -20] of spans) for (let i = Math.round(a * 100); i < Math.round(b * 100); i++) db[i] = level;
+  return { step: 0.01, db };
+};
+
+test("a word ends where its sound stops, so the pause after it comes back for the cutter", () => {
+  // "Fact." sounds 0.50 to 0.90 s, then 0.6 s of room; whisper-cli ran the word on to the next one at 1.50 s.
+  const words = [{ text: "That's", start: 0.1, end: 0.5 }, { text: "Fact.", start: 0.5, end: 1.5 }, { text: "Now", start: 1.5, end: 1.8 }];
+  const out = trimEnds(words, frames([[0.1, 0.9], [1.5, 1.8]]));
+  assert.equal(out[1].end, 0.95, "the sound stops at 0.90 s, plus a 50 ms tail");
+  assert.equal(out[0].end, 0.5, "a word followed straight by speech keeps its end");
+  assert.ok(out[2].start - out[1].end >= 0.5, "the pause is back");
+});
+
+test("an end only moves earlier, a word keeps at least 80 ms, and quiet under 150 ms is not a pause", () => {
+  const out = trimEnds([{ text: "so", start: 0.2, end: 0.5 }, { text: "um", start: 1, end: 1.4 }], frames([[0.2, 0.32], [0.4, 0.6], [1, 1.02]]));
+  assert.equal(out[0].end, 0.5, "the 80 ms dip inside the word is not a pause, and the end never moves later");
+  assert.equal(out[1].end, 1.13, "a word that is nearly all quiet keeps 80 ms plus its 50 ms tail");
+});
+
+test("after a pause a late start moves back to where the sound begins, but never in running speech", () => {
+  // The sound of "First," begins at 1.40 s; DTW put the word at 1.54 s.
+  const late = trimEnds([{ text: "happens.", start: 0.5, end: 0.9 }, { text: "First,", start: 1.54, end: 1.9 }], frames([[0.5, 0.9], [1.4, 1.9]]));
+  assert.equal(late[1].start, 1.4);
+  // Running speech: no quiet before "you", so its start stays.
+  const run = trimEnds([{ text: "find", start: 0.5, end: 0.8 }, { text: "you", start: 0.8, end: 1.1 }], frames([[0.5, 1.1]]));
+  assert.equal(run[1].start, 0.8);
+  // Never back into the word before, nor more than 0.3 s.
+  const far = trimEnds([{ text: "a", start: 0.2, end: 0.6 }, { text: "b", start: 1.5, end: 1.8 }], frames([[0.2, 0.6], [0.9, 1.8]]));
+  assert.ok(far[1].start >= 1.2);
+});
+
+test("loudness frames come from 16 kHz 16-bit mono PCM", () => {
+  const n = 1600; // 0.1 s
+  const buf = Buffer.alloc(44 + n * 2 * 2);
+  for (let i = n; i < 2 * n; i++) buf.writeInt16LE(i % 2 ? 16384 : -16384, 44 + i * 2); // second 0.1 s at half scale
+  const f = pcmFrames(buf);
+  assert.equal(f.db.length, 20);
+  assert.ok(f.db[0] < -100);
+  assert.ok(Math.abs(f.db[15] - -6.02) < 0.1, "half scale is about -6 dBFS");
+});

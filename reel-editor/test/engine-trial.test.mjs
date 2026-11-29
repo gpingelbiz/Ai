@@ -114,3 +114,32 @@ test("a whisper.cpp failure during the trial is recorded and changes nothing els
   assert.match(trial.engines["whisper-cpp"].error, /not installed/);
   assert.equal(trial.engines["faster-whisper"].wer, 0);
 });
+
+import { summarize, report } from "../scripts/engine-trial-report.mjs";
+import { WHISPER_CPP } from "../src/whisper-cpp.mjs";
+
+const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4 }, "faster-whisper": { wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30 } }, ...extra });
+
+test("the week's report: whisper.cpp holds up only with 5+ scored reels, no failures, and no worse words, cuts or captions", () => {
+  const good = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"].map((d) => trialRow(`${d}T10:00:00Z`, [0.05, 60, 50], [0.06, 200, 400]));
+  const s = summarize(good);
+  assert.equal(s.scored, 5);
+  assert.equal(s.holdsUp, true);
+  assert.match(report(s), /cut points: +whisper\.cpp 60 ms +faster-whisper 200 ms/);
+  assert.match(report(s), /Verdict: it holds up/);
+  assert.equal(summarize(good.slice(0, 4)).holdsUp, false, "too few reels");
+  assert.equal(summarize([...good, { schema: 1, at: "2026-12-04T10:00:00Z", mac: "Mini", engines: { "whisper-cpp": { error: "not installed" }, "faster-whisper": {} } }]).holdsUp, false, "a failure stops it");
+  assert.equal(summarize(good.map((r) => ({ ...r, engines: { ...r.engines, "whisper-cpp": { ...r.engines["whisper-cpp"], wer: 0.08 } } }))).holdsUp, false, "more words wrong stops it");
+  assert.equal(summarize(good, { since: "2026-12-01" }).scored, 3);
+});
+
+test("the MacBook build script pins the same whisper.cpp and model as the adapter", () => {
+  const sh = fs.readFileSync(new URL("../scripts/build-whisper-cpp.sh", import.meta.url), "utf8");
+  const v = (k) => sh.match(new RegExp(`^${k}=(\\S+)`, "m"))?.[1];
+  assert.equal(v("VERSION"), WHISPER_CPP.version);
+  assert.equal(v("TAG"), WHISPER_CPP.source.tag);
+  assert.equal(v("COMMIT"), WHISPER_CPP.source.commit);
+  assert.equal(v("MODEL_FILE"), WHISPER_CPP.model.file);
+  assert.equal(v("MODEL_SHA"), WHISPER_CPP.model.sha256);
+  assert.equal(v("MODEL_URL"), WHISPER_CPP.model.url);
+});
