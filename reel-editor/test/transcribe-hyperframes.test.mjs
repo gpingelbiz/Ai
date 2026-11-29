@@ -23,6 +23,7 @@ test("words come from the transcript file the summary names, with the engine and
   assert.equal(a[a.indexOf("--engine") + 1], "whisper", "never auto (Parakeet) or heygen (billed)");
   assert.equal(a[a.indexOf("--language") + 1], "en");
   assert.equal(a[a.indexOf("--model") + 1], "large-v3");
+  assert.ok(a.includes("--no-runtime-install"), "never installs whisper.cpp on its own");
   assert.ok(!fs.existsSync(calls[0].dir), "its temp folder is removed");
 });
 
@@ -38,6 +39,8 @@ test("a summary without words, or a failure, is an error", async () => {
   await assert.rejects(hyperframesWords(["hf"], "/x.mp4", { runImpl: fakeRun([], { write: false }) }), /wrote no words/);
   await assert.rejects(hyperframesWords(["hf"], "/x.mp4", { runImpl: fakeRun([], { print: () => JSON.stringify({ ok: false, error: "no model" }) }) }), /no model/);
   await assert.rejects(hyperframesWords(["hf"], "/x.mp4", { runImpl: async () => ({ out: "nothing" }) }), /no JSON summary/);
+  // What the pinned CLI prints, exit 1, when whisper.cpp is missing (this MacBook, 2026-11-28).
+  await assert.rejects(hyperframesWords(["hf"], "/x.mp4", { runImpl: async () => ({ out: '{"ok":false,"skipped":true,"reason":"whisper_unavailable"}\n', code: 1 }) }), /needs whisper\.cpp/);
 });
 
 test("model names map to the CLI's list", () => {

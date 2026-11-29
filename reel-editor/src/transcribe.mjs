@@ -146,12 +146,18 @@ export function hyperframesModel(model) {
 export async function hyperframesWords(bin, input, { model = "small", language = "en", runImpl = run } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reel-hf-transcribe-"));
   try {
-    const args = [...bin.slice(1), "transcribe", input, "-d", dir, "--json", "--engine", "whisper", "--model", hyperframesModel(model), "--language", language];
-    const { out: o } = await runImpl(bin[0], args, { capture: true });
+    // --no-runtime-install: the CLI otherwise installs whisper.cpp itself (through Homebrew) on first use; installing
+    // software on a Mac is Greg's call, so a missing runtime is reported instead (REEL_HF_RUNTIME_INSTALL=1 allows it).
+    const install = process.env.REEL_HF_RUNTIME_INSTALL === "1" ? [] : ["--no-runtime-install"];
+    const args = [...bin.slice(1), "transcribe", input, "-d", dir, "--json", "--engine", "whisper", "--model", hyperframesModel(model), "--language", language, ...install];
+    const { out: o, err, code } = await runImpl(bin[0], args, { capture: true, allowFail: true });
     const line = String(o).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("{")).at(-1);
-    if (!line) throw new Error("hyperframes transcribe printed no JSON summary");
+    if (!line) throw new Error(`hyperframes transcribe printed no JSON summary${code ? ` (exit ${code}${err ? `: ${String(err).trim().split("\n").at(-1)}` : ""})` : ""}`);
     const meta = JSON.parse(line);
-    if (meta.ok === false) throw new Error(`hyperframes transcribe failed: ${meta.error || meta.message || "no reason given"}`);
+    if (meta.ok === false) {
+      const why = meta.reason || meta.error || meta.message || "no reason given";
+      throw new Error(why === "whisper_unavailable" ? "the HyperFrames speech engine needs whisper.cpp, which is not installed on this Mac (REEL_HF_RUNTIME_INSTALL=1 lets the CLI install it)" : `hyperframes transcribe failed: ${why}`);
+    }
     const file = meta.transcriptPath ? path.resolve(dir, meta.transcriptPath) : path.join(dir, "transcript.json");
     if (!fs.existsSync(file)) throw new Error(`hyperframes transcribe wrote no words (${file})`);
     return normalizeWords(JSON.parse(fs.readFileSync(file, "utf8")));
