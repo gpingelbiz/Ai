@@ -142,5 +142,10 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
   return audio;
 }
 
-/** The audio extras step (prepareAudio by its older name, kept for callers and tests). */
-export const audioExtrasStep = prepareAudio;
+/**
+ * The audio extras step (prepareAudio is its older name, kept for callers and tests). A function declaration, not a
+ * const: pipeline.mjs lists it in EDIT_STEPS while this module may still be loading (it imports pipeline.mjs back).
+ */
+export function audioExtrasStep(args, svc) {
+  return prepareAudio(args, svc);
+}
