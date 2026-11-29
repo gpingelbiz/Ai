@@ -121,6 +121,12 @@ export function makeFeatures(plan, { gitSha, sceneSchema, cuts, createdAt = new 
   const firstWordAt = (plan.words || []).filter((w) => Number.isFinite(w.start)).map((w) => w.start);
   const wordEnds = (plan.words || []).filter((w) => Number.isFinite(w.end)).map((w) => w.end);
   const firstCaption = [...(plan.captions || [])].sort((a, b) => a.start - b.start)[0];
+  // Everything a viewer sees as a card, not just the classic graphics: pro overlays and evidence (screenshots, proof)
+  // live in their own arrays. Counting only plan.graphics missed them (found 2026-11-29; the postmortem needs them).
+  const span = (g) => { const start = +g.start || 0; const end = Number.isFinite(+g.end) && +g.end > start ? +g.end : start + (+g.duration || 0); return { start: r3(start), end: r3(end) }; };
+  const proSeen = (Array.isArray(plan.proGraphics) ? plan.proGraphics : []).map((g) => ({ type: g.type || g.root || "pro", ...span(g) }));
+  const evidenceSeen = (Array.isArray(plan.evidence) ? plan.evidence : []).map((e) => ({ type: e.layout || e.type || "evidence", ...span(e) }));
+  const anyStarts = [...featureGraphics, ...proSeen, ...evidenceSeen].map((g) => g.start);
   return {
     recordSchema: 1,
     record: {
@@ -159,14 +165,21 @@ export function makeFeatures(plan, { gitSha, sceneSchema, cuts, createdAt = new 
       promisedPhraseAt: promisedPhraseAt(plan),
     },
     frameZero: {
-      source: plan.coldOpen ? "cold-open" : "speaker",
+      // A proof-first variant opens on its proof image or clip (plan.opener), which used to be labelled "speaker".
+      source: plan.opener ? "proof-opener" : plan.coldOpen ? "cold-open" : "speaker",
+      ...(plan.opener ? { openerKind: plan.opener.kind || null } : {}),
       brollAsset: firstBroll,
       visibleWordCount: visibleAtZero(plan),
     },
     graphics: featureGraphics,
+    visible: { pro: proSeen, evidence: evidenceSeen },
     derived: {
       firstCardDelay: firstCard,
       cardCount: graphics.length,
+      proCardCount: proSeen.length,
+      evidenceCount: evidenceSeen.length,
+      allCardCount: featureGraphics.length + proSeen.length + evidenceSeen.length,
+      firstAnyCardDelay: anyStarts.length ? Math.min(...anyStarts) : null,
       occupancyPct: r3(cardOccupancy(graphics, duration) * 100),
       majorEventsPer10s: maxMajorEvents(plan, 10),
     },

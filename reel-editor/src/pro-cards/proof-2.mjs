@@ -37,6 +37,11 @@ function quantity(text) {
   return value !== null && Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER ? { value, unit } : null;
 }
 
+/** The line chart's start height (SVG y, 20 = the end's height, 128 = the axis): the start's share of the end, kept above the axis. */
+export function lineChartStartY(first, last) {
+  const share = last > 0 ? Math.max(0, Math.min(1, first / last)) : 0;
+  return Math.round(Math.min(116, Math.max(20, 128 - share * 108)) * 10) / 10;
+}
 const spoken = (maxChars, width, size, maxLines = 1, validate) => ({ kind: "spoken", maxChars, width, size, maxLines, ...(validate ? { validate } : {}) });
 const numeric = (text) => quantity(text) !== null;
 const count = (text) => { const q = quantity(text); return q?.unit === "number" && Number.isInteger(q.value); };
@@ -126,7 +131,10 @@ export const CARDS = {
       const a = o.slots.start[0], b = o.slots.end[0];
       const first = quantity(a.text), last = quantity(b.text);
       if (!first || !last || first.unit !== last.unit || last.value <= first.value) return { inner: "", timeline: "" };
-      const inner = `<div class="chart-values"><div class="chart-start p2-hidden">${h.copy(a)}</div><div class="chart-end p2-hidden">${h.copy(b)}</div></div><svg class="chart-plot" viewBox="0 0 656 140" aria-hidden="true"><path class="chart-axis" d="M12 8V128H644"/><path class="chart-line p2-draw" pathLength="1" d="M24 116L632 20"/><circle class="chart-first p2-hidden" cx="24" cy="116" r="7"/><circle class="chart-last p2-hidden" cx="632" cy="20" r="7"/></svg><div class="chart-labels"><div class="chart-start-label p2-label p2-hidden">${h.copy(o.slots.startLabel[0])}</div><div class="chart-end-label p2-label p2-hidden">${h.copy(o.slots.endLabel[0])}</div></div>`;
+      // The rise is drawn to scale on a zero-based axis: the end sits at the top, the start at its share of the end.
+      // It used to be the same line for every rise, so 90 to 100 looked like 10 to 100 (found 2026-11-29).
+      const y0 = lineChartStartY(first.value, last.value);
+      const inner = `<div class="chart-values"><div class="chart-start p2-hidden">${h.copy(a)}</div><div class="chart-end p2-hidden">${h.copy(b)}</div></div><svg class="chart-plot" viewBox="0 0 656 140" aria-hidden="true"><path class="chart-axis" d="M12 8V128H644"/><path class="chart-line p2-draw" pathLength="1" d="M24 ${y0}L632 20"/><circle class="chart-first p2-hidden" cx="24" cy="${y0}" r="7"/><circle class="chart-last p2-hidden" cx="632" cy="20" r="7"/></svg><div class="chart-labels"><div class="chart-start-label p2-label p2-hidden">${h.copy(o.slots.startLabel[0])}</div><div class="chart-end-label p2-label p2-hidden">${h.copy(o.slots.endLabel[0])}</div></div>`;
       return { inner, timeline: [write(h, ".chart-start", a.at), write(h, ".chart-first", a.at), write(h, ".chart-start-label", o.slots.startLabel[0].at), write(h, ".chart-end", b.at), state(h, ".chart-line", { strokeDashoffset: 1 }, { strokeDashoffset: 0 }, b.at), write(h, ".chart-last", b.at), write(h, ".chart-end-label", o.slots.endLabel[0].at)].join("\n") };
     },
     css: base("line-chart") + `

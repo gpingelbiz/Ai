@@ -463,7 +463,8 @@ export async function runPreflight(file, { plan = null, loudnessTarget = plan?.s
       if (clashes.length) items.push({ level: "fail", code: "overlap", message: `${clashes.length} overlap${clashes.length === 1 ? "" : "s"}: ${clashes.slice(0, 3).map((c) => `${c.a} covers ${c.b} at ${c.at.toFixed(1)}s`).join("; ")}` });
     }
     if (loud.i != null && Math.abs(loud.i - loudnessTarget) > loudnessTolerance) items.push({ level: "fail", code: "loudness", message: `loudness ${loud.i} LUFS (target ${loudnessTarget} ±${loudnessTolerance})` });
-    if (loud.tp != null && loud.tp > -0.5) items.push({ level: "fail", code: "peak", message: `true peak ${loud.tp} dBTP (keep at or under -1)` });
+    // The message always said -1; the check let peaks up to -0.5 through (found 2026-11-29). Delivery aims for -2.
+    if (loud.tp != null && loud.tp > -1) items.push({ level: "fail", code: "peak", message: `true peak ${loud.tp} dBTP (keep at or under -1)` });
     if (loud.lra != null && loud.lra > 14) items.push({ level: "warn", code: "range", message: `loudness range ${loud.lra} LU is wide (quiet lines will drop out on a phone)` });
     const quiet = await silences(file, { min: 1.5 });
     const open = quiet.find((s) => s.start < 0.05);

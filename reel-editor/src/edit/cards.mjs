@@ -30,7 +30,7 @@ export async function cardsStep({ behindHead, behindPlan, canvas0, captionTop, c
   if (!scriptPath && preset.youtube?.chapters && shownGroups.length) {
     structure = await svc.makeStructure({ workDir, groups: shownGroups, duration, handle: preset.carousel?.handle || "", voice: readVoice({ style: preset }), force: !!opts.newGraphics, endSafe });
     if (structure) {
-      if (hook && structure.promise && hook.auto) { Object.assign(hook, { text: structure.promise.replace(/\*/g, ""), auto: false }, hookWords(structure.promise, dict)); log(`hook: "${hook.text}" (the promise, from the structure)`); }
+      if (hook && structure.promise && (hook.auto || hook.written)) { Object.assign(hook, { text: structure.promise.replace(/\*/g, ""), auto: false, written: false }, hookWords(structure.promise, dict)); log(`hook: "${hook.text}" (the promise, from the structure)`); }
       structureCards = [
         ...structure.chapters.slice(1).map((c, i) => ({ type: "chapter", text: c.title, number: i + 2, eyebrow: "", start: r3(c.start), duration: 3.5 })),
         ...structure.rehooks.filter((h) => !structure.chapters.some((c) => Math.abs(c.start - h.start) < 8)).map((h) => ({ type: "headline", text: h.text, eyebrow: "", start: r3(h.start), duration: 4.5 })),

@@ -44,7 +44,7 @@ test("analytics features records the experiment, hook, frame zero, graphics, der
   assert.equal(got.graphics[1].informationRole, "orient");
   assert.ok(got.graphics[0].captionOverlap > 0);
   assert.ok(got.graphics[0].wordsPerSecondBudgetUsed > 0);
-  assert.deepEqual(got.derived, { firstCardDelay: 4, cardCount: 2, occupancyPct: 35, majorEventsPer10s: 4 });
+  assert.deepEqual(got.derived, { firstCardDelay: 4, cardCount: 2, proCardCount: 0, evidenceCount: 0, allCardCount: 2, firstAnyCardDelay: 4, occupancyPct: 35, majorEventsPer10s: 4 });
   assert.deepEqual(got.performance, {});
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reel-features-"));
@@ -58,7 +58,7 @@ test("analytics features keeps a stable empty shape for a reel without cards", (
   const got = makeFeatures({ video: { duration: 10 }, style: {}, graphics: [], broll: [], captions: [] }, { gitSha: null });
   assert.deepEqual(got.experiment.graphics, []);
   assert.deepEqual(got.graphics, []);
-  assert.deepEqual(got.derived, { firstCardDelay: null, cardCount: 0, occupancyPct: 0, majorEventsPer10s: 0 });
+  assert.deepEqual(got.derived, { firstCardDelay: null, cardCount: 0, proCardCount: 0, evidenceCount: 0, allCardCount: 0, firstAnyCardDelay: null, occupancyPct: 0, majorEventsPer10s: 0 });
   assert.deepEqual(got.performance, {});
   assert.equal(got.record.sourceDuration, null);
   assert.equal(got.record.finishedDuration, 10);
@@ -158,4 +158,18 @@ test("rebuilding features restores the already written caption ending", (t) => {
   const got = JSON.parse(fs.readFileSync(file, "utf8"));
   assert.equal(got.record.captionEnding, "Want the exact words? DM me DISCOUNT and I'll send them.");
   assert.deepEqual(got.record.captionAsks, ["dm"]);
+});
+
+test("features: a proof-first opening and the pro cards and evidence viewers saw (2026-11-29)", () => {
+  const got = makeFeatures({ video: { duration: 30 }, style: {}, graphics: [{ type: "headline", start: 9, duration: 3, text: "x" }], broll: [], captions: [],
+    opener: { src: "assets/proof-opener/source.png", kind: "image", duration: 1.5 },
+    proGraphics: [{ type: "correction", start: 4.92, end: 9.35, duration: 4.43 }, { type: "line-chart", start: 14, duration: 3 }],
+    evidence: [{ layout: "card", start: 2, duration: 2.5 }] }, { gitSha: null });
+  assert.equal(got.frameZero.source, "proof-opener");
+  assert.equal(got.frameZero.openerKind, "image");
+  assert.deepEqual(got.visible.pro, [{ type: "correction", start: 4.92, end: 9.35 }, { type: "line-chart", start: 14, end: 17 }]);
+  assert.deepEqual(got.visible.evidence, [{ type: "card", start: 2, end: 4.5 }]);
+  assert.equal(got.derived.cardCount, 1, "the classic count is unchanged for old readers");
+  assert.equal(got.derived.allCardCount, 4);
+  assert.equal(got.derived.firstAnyCardDelay, 2);
 });

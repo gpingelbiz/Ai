@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { normalizeStructure, descriptionText, srtText, v3Timeline, endScreenPlan, sentenceLines, structurePrompt } from "../src/chapters.mjs";
+import { normalizeStructure, descriptionText, srtText, srtProblems, validChapters, v3Timeline, endScreenPlan, sentenceLines, structurePrompt } from "../src/chapters.mjs";
 import { packageYouTube } from "../src/youtube.mjs";
 import { planCadence } from "../src/zooms.mjs";
 import { sceneCandidates, placeScenes, graphicsCSS } from "../src/graphics.mjs";
@@ -57,16 +57,45 @@ test("long form: cards and cadence stay out of the last 20 s, cadence is denser 
 test("packaging writes the description, titles, srt, end screen and v3 timeline", async () => {
   const wd = fs.mkdtempSync(path.join(os.tmpdir(), "yt-"));
   fs.writeFileSync(path.join(wd, "cuts.json"), JSON.stringify({ segments: [{ start: 0, end: 10 }, { start: 12, end: 20 }] }));
-  const plan = { name: "t", source: "/x/long.mov", video: { duration: 18, fps: 30 }, canvas: { width: 1920, height: 1080 }, hook: { text: "Own it first" }, captions: [{ start: 0, end: 1, text: "own it", words: [1, 2] }], graphics: [], broll: [], slams: [], zooms: [], style: { youtube: { endSafe: 20, booking: "" } }, structure: { promise: "", chapters: [{ start: 0, title: "A" }, { start: 6, title: "B" }, { start: 12, title: "C" }], rehooks: [], titles: ["T1", "T2"], description: "d", hashtags: ["#a"], pinned: "p?" } };
+  // 40 s, chapters 12-13-15 s long. The caption lines lost the opening line (it repeats the hook); the words have it.
+  const words = [["Own", 0], ["it", 0.3], ["first.", 0.6], ["Then", 2], ["ask", 2.3], ["why.", 2.6], ["Later", 30], ["on.", 30.4]].map(([text, start]) => ({ text, start, end: start + 0.3 }));
+  const plan = { name: "t", source: "/x/long.mov", video: { duration: 40, fps: 30 }, canvas: { width: 1920, height: 1080 }, hook: { text: "Own it first" }, words, lines: [{ start: 2, end: 2.9, text: "Then ask why.", words: [1, 2, 3] }], captions: [], graphics: [], broll: [], slams: [], zooms: [], style: { youtube: { endSafe: 20, booking: "" } }, structure: { promise: "", chapters: [{ start: 0, title: "A" }, { start: 12, title: "B" }, { start: 25, title: "C" }], rehooks: [], titles: ["T1", "T2"], description: "d", hashtags: ["#a"], pinned: "p?" } };
   const missing = path.join(wd, "nope.mp4");
   const pkg = await packageYouTube(wd, plan, missing);
   const read = (f) => fs.readFileSync(f, "utf8");
-  assert.match(read(pkg.files.description), /0:00 A\n0:06 B\n0:12 C/);
+  assert.match(read(pkg.files.description), /0:00 A\n0:12 B\n0:25 C/);
   assert.equal(read(pkg.files.titles), "1. T1\n2. T2\n");
-  assert.match(read(pkg.files.srt), /own it/);
+  assert.match(read(pkg.files.srt), /^1\n00:00:00,000 --> [^\n]+\nOwn it first\./, "the opening words are in the CC track even though the caption lines dropped them");
+  assert.deepEqual(srtProblems(read(pkg.files.srt), 40), []);
   assert.equal(read(pkg.files.pinned), "p?\n");
-  assert.equal(JSON.parse(read(pkg.files.endscreen)).start, 0, "an 18 s video: the end screen starts at 0 (the plan is still written)");
+  assert.equal(JSON.parse(read(pkg.files.endscreen)).start, 20, "a 40 s video: the end screen covers the last 20 s");
   assert.equal(JSON.parse(read(pkg.files.v3)).v[0].length, 2);
   assert.match(read(pkg.files.summary), /Chapters: 3/);
+  assert.match(read(pkg.files.summary), /Captions: every spoken word/);
   fs.rmSync(wd, { recursive: true, force: true });
+});
+
+test("packaging an 18 s cut: chapters under 10 s and the end screen are left out, with the reason (2026-11-29)", async () => {
+  const wd = fs.mkdtempSync(path.join(os.tmpdir(), "yt-"));
+  const plan = { name: "t", source: "/x/long.mov", video: { duration: 18, fps: 30 }, canvas: { width: 1920, height: 1080 }, hook: { text: "Own it first" }, captions: [{ start: 0, end: 1, text: "own it", words: [1, 2] }], graphics: [], broll: [], slams: [], zooms: [], style: { youtube: { endSafe: 20, booking: "" } }, structure: { promise: "", chapters: [{ start: 0, title: "A" }, { start: 6, title: "B" }, { start: 12, title: "C" }], rehooks: [], titles: ["T1"], description: "d", hashtags: [], pinned: "" } };
+  const pkg = await packageYouTube(wd, plan, path.join(wd, "nope.mp4"));
+  const read = (f) => fs.readFileSync(f, "utf8");
+  assert.doesNotMatch(read(pkg.files.description), /Chapters/);
+  assert.match(read(pkg.files.summary), /Chapters: none \(left out of the description: chapter 1 "A" is under 10 s\)/);
+  assert.match(read(pkg.files.summary), /Captions: CHECK: built from caption lines/, "an older plan without words says so");
+  assert.equal(JSON.parse(read(pkg.files.endscreen)).start, null);
+  assert.match(read(pkg.files.summary), /End screen: none \(YouTube needs a video of at least 25 s\)/);
+  fs.rmSync(wd, { recursive: true, force: true });
+});
+
+test("chapters: a first topic far in keeps its time and the opening gets its own chapter; the final-cut check (2026-11-29)", () => {
+  const sentences = Array.from({ length: 60 }, (_, i) => ({ i, start: i * 10, text: `sentence ${i}.` }));
+  const s = normalizeStructure({ promise: "Own it *first*", chapters: [{ sentence: 20, title: "What you own" }, { sentence: 30, title: "The ask" }, { sentence: 45, title: "The standard" }], titles: ["A"] }, sentences, 598);
+  assert.deepEqual(s.chapters.map((c) => [c.start, c.title]), [[0, "Own it first"], [200, "What you own"], [300, "The ask"], [450, "The standard"]], "the 3:20 topic is not moved onto 0:00");
+  assert.equal(normalizeStructure({ chapters: [{ sentence: 3, title: "Open" }, { sentence: 20, title: "B" }, { sentence: 40, title: "C" }] }, sentences, 598).chapters[0].title, "Open", "a first topic inside the opening gap is the opening");
+  assert.equal(validChapters([{ start: 0, title: "A" }, { start: 30, title: "B" }, { start: 50, title: "C" }], 55).reason, 'chapter 3 "C" is under 10 s');
+  assert.equal(validChapters([{ start: 5, title: "A" }, { start: 30, title: "B" }, { start: 50, title: "C" }], 90).reason, "the first chapter is not at 0:00");
+  assert.equal(validChapters([{ start: 0, title: "A" }, { start: 30, title: "B" }, { start: 50, title: "C" }], 90).chapters.length, 3);
+  assert.match(descriptionText({ description: "", chapters: [{ start: 0, title: "A" }, { start: 30, title: "B" }, { start: 50, title: "C" }], hashtags: [] }, { duration: 55 }), /^\n?$/, "a recut that breaks the rules prints no chapter block");
+  assert.deepEqual(srtProblems("1\n00:00:01,000 --> 00:00:00,500\nx\n\n2\n00:00:00,200 --> 00:00:00,900\n\n", 10), ["cue 1 ends before it starts", "cue 2 has no words", "cue 2 overlaps the one before"]);
 });
