@@ -106,7 +106,7 @@ test("shapes resolve best first, never with overlapping ranges; the prompts carr
   assert.ok(clips[0].keeps.length >= 1 && clips[0].payoff.line === S.payoff);
   assert.match(dropped[0].why, /overlaps/);
   const p = shapesPrompt(regions);
-  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /30 to 60 seconds/); assert.match(p, /chat/);
+  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /a reel under 30 seconds is simply not made/); assert.match(p, /runs past 60 seconds/); assert.match(p, /Do not estimate the length/); assert.match(p, /chat/);
   assert.match(momentsPrompt({ lines, count: 2, duration: 600, minLen: 35, maxLen: 60 }), /35-60 second reel/);
 });
 

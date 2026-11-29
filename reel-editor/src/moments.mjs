@@ -403,7 +403,10 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
     "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice, and a story or example told a second time (the same point retold with new words: keep the clearer telling and drop every line of the other).",
     "- retold: check the body for the same story, example or analogy told twice, even in other words or after an aside (the grocery example told once as \"you shop when you're full\" and again as \"if you're hungry... how much ends up in the cart\"). Give each telling as [first line, last line], the clearer telling FIRST: only that one is kept. Leave retold out when nothing is told twice.",
     "- payoff: the line where the promised lesson lands, and the last line of the reel: everything from the lead's proof up to it is kept, nothing after it. It must be kept (inside the body, not dropped). When the lead already states the lesson and its proof comes after it, the payoff is the line that lands that proof, not the lead again. If the lesson never lands in the region, set ok to false.",
-    `- The kept lines run ${min} to ${max} seconds in all. Never pad: a ${min} s reel that says one idea beats a longer one with other material. If this idea alone runs under ${min} s, set ok to false.`,
+    // Claude does not judge the length (IMG_4766, Nov 29: the same moment was refused as "about 28.7 s, just under 30"
+    // in one run and built at 37.6 s in four others, and ideas of 16 s came back stretched to 47 s to clear the floor).
+    // It gives the idea's own lines; code measures them and drops a reel under the minimum.
+    `- Never pad: keep only this one idea's own lines, however short that comes out. Do not estimate the length and do not add another point, story or recap to make it longer: the lines are measured afterwards, and a reel under ${min} seconds is simply not made. When the idea runs past ${max} seconds, keep its strongest proof and drop the rest. Set ok to false only when the lesson never lands or no line can open it.`,
     "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
     "",
     ...regions.map((r, i) => `=== Region ${i + 1} (anchor ${r.anchor}${r.hook ? `, hook "${String(r.hook).replace(/"/g, "'")}"` : ""})\n${r.text}`),
@@ -754,36 +757,26 @@ export function shapeClip(s, m, r, lines, words, rules = {}) {
 }
 
 /**
- * A second opinion on every moment the first shaping could build (IMG_4766, Nov 29: with the moments steady, the
- * clips that still changed run to run were ideas under 30 s that one shaping stretched and the next refused, "Play
- * the hand you're dealt" built at 34 s in one run and refused as 14 s of proof in three others). Each buildable
- * moment is shaped again; when that one refuses it, a third decides. Two refusals of three drop the moment. Of the
- * shapings that build, the shortest is used (the least padding). A failed ask is no vote. Returns the shapes to
- * resolve, with a refusal in place of each moment voted out.
+ * The shaping asked several times, settled per moment (IMG_4766, Nov 29). With the moments steady, the clips that
+ * still changed run to run were ideas near the 30 s floor: the same moment measured 31 s in two shapings and 17 s in
+ * a third, and "Play the hand you're dealt" (16 to 22 s of its own lines) came back stretched to 41 s one time in
+ * three. A moment is built only when more than half of the shapings that answered build into a clip, and then from
+ * the middle one by length (the shorter of two): never the most padded. A failed ask is no vote. Returns one shape per
+ * region: the chosen shaping, or `ok: false` with `why` for a moment voted out.
  */
-export async function confirmShapes({ moments, regions, shapes, lines, words, ask, rules = {}, onFail = () => {}, log = () => {} }) {
-  const first = (k) => (shapes || []).find((x) => Number(x.region) === k + 1);
-  const build = (s, k) => (s && s.ok !== false ? shapeClip(s, moments[k], regions[k], lines, words, rules).built : null);
-  const cand = regions.map((r, k) => (r && !build(first(k), k)?.problem && build(first(k), k) ? k : -1)).filter((k) => k >= 0);
-  if (!cand.length) return shapes;
-  const round = async (ks) => {
-    if (!ks.length) return new Map();
-    try { return new Map((await askShapes(ks.map((k) => regions[k]), ask, { onFail })).map((e) => [ks[Number(e.region) - 1], e])); }
-    catch (e) { onFail(e, 1, ks.length); return new Map(); }
-  };
-  const second = await round(cand);
-  const third = await round(cand.filter((k) => second.get(k)?.ok === false));
-  const out = (shapes || []).filter((x) => !cand.includes(Number(x.region) - 1));
-  let voted = 0, swapped = 0;
-  for (const k of cand) {
-    const all = [first(k), second.get(k), third.get(k)].filter(Boolean);
-    const no = all.filter((s) => s.ok === false);
-    if (no.length >= 2) { voted++; out.push({ region: k + 1, ok: false, note: `two of three shapings refused it (${no[0].note || "the idea does not fill the reel"})` }); continue; }
-    const best = all.filter((s) => s.ok !== false).map((s) => ({ s, b: build(s, k) })).filter((x) => x.b && !x.b.problem).sort((x, y) => x.b.length - y.b.length)[0];
-    if (best.s !== first(k)) swapped++;
-    out.push({ ...best.s, region: k + 1 });
-  }
-  log(`${cand.length} buildable moments shaped again: ${voted} voted out, ${swapped} use the shorter second shaping`);
+export const SHAPE_ASKS = 3;
+export function majorityShapes({ moments, regions, rounds, lines, words, rules = {} }) {
+  const out = [];
+  regions.forEach((r, k) => {
+    if (!r) return;
+    const answers = rounds.map((shapes) => (shapes || []).find((x) => Number(x.region) === k + 1)).filter(Boolean);
+    if (!answers.length) return;
+    const tried = answers.map((s) => ({ s, built: s.ok === false ? null : shapeClip(s, moments[k], r, lines, words, rules).built }));
+    const good = tried.filter((t) => t.built && !t.built.problem).sort((x, y) => x.built.length - y.built.length);
+    if (good.length * 2 > answers.length) return out.push({ ...good[Math.floor((good.length - 1) / 2)].s, region: k + 1, built: good.length, asked: answers.length });
+    const whys = tried.filter((t) => !(t.built && !t.built.problem)).map((t) => (t.built ? t.built.problem : `Claude: ${t.s.note || "the lesson never lands"}`));
+    out.push({ region: k + 1, ok: false, why: answers.length === 1 ? whys[0] : `${good.length} of ${answers.length} shapings made a clip (${[...new Set(whys)].join("; ")})` });
+  });
   return out;
 }
 
@@ -795,7 +788,7 @@ export function resolveShapes({ moments, regions, shapes, lines, words, count, d
     if (!r) return drop("no lines around the anchor");
     const s = (shapes || []).find((x) => Number(x.region) === k + 1);
     if (!s) return drop("no shape came back");
-    if (s.ok === false) return drop(`Claude: ${s.note || "the lesson never lands"}`);
+    if (s.ok === false) return drop(s.why || `Claude: ${s.note || "the lesson never lands"}`);
     const { hook, built } = shapeClip(s, m, r, lines, words, rules);
     if (built.problem) return drop(built.problem);
     const overlaps = out.some((o) => o.keeps.some((a) => built.keeps.some((b) => a.start < b.end && b.start < a.end)));

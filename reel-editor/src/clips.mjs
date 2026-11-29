@@ -11,7 +11,7 @@ import { log, warn, readJSON, writeJSON, ensureDir, run, r3, slug } from "./util
 import { reframeClip, describeLayout } from "./speakers.mjs";
 import { audioEnvelope } from "./cuts.mjs";
 import { snapClipWindows } from "./reel-edges.mjs";
-import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, confirmShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES } from "./moments.mjs";
+import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS } from "./moments.mjs";
 
 /**
  * One long video (a live, a training, a podcast) into several reels. The whole thing is transcribed once, headless
@@ -268,21 +268,20 @@ export async function pickShapes({ input, words, duration, count, voice, workDir
   const regions = moments.map((m) => { const r = shapeRegion(lines, m.anchor); return r && { ...r, hook: m.hook }; });
   const usable = regions.filter(Boolean);
   log(`clips: ${moments.length} moments; Claude is shaping each one (claim first, the body in order, the payoff inside)…`);
-  const r2 = await askShapes(usable, async (prompt) => firstJSON(await ask(prompt, { timeoutMs: 600000 })), {
-    onFail: (e, from, to) => warn(`clips: Claude gave no shapes for moments ${from}-${to} (${e.message}); those are dropped`),
-  });
+  // The shaping is asked several times at once too, and each moment is settled by its majority (majorityShapes).
+  const shapeAsks = Math.max(1, Math.min(5, Math.round(Number(process.env.REEL_CLIPS_SHAPE_PASSES) || SHAPE_ASKS)));
   const order = regions.map((r, k) => (r ? k : -1)).filter((k) => k >= 0);
-  const firstShapes = r2.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 }));
-  // Every moment that builds is shaped a second time (a third on a refusal): two refusals of three drop it.
-  const shapes = process.env.REEL_CLIPS_CONFIRM === "0" ? firstShapes : await confirmShapes({
-    moments, regions, shapes: firstShapes, lines, words, ask: async (prompt) => firstJSON(await ask(prompt, { timeoutMs: 600000 })),
-    onFail: (e) => warn(`clips: a second shaping ask failed (${String(e?.message || e).split("\n")[0]}); those moments keep their first shaping`),
-    log: (line) => log(`clips: ${line}`),
-  });
+  const tries = await Promise.allSettled(Array.from({ length: shapeAsks }, () => askShapes(usable, async (prompt) => firstJSON(await ask(prompt, { timeoutMs: 600000 })), {
+    onFail: (e, from, to) => warn(`clips: Claude gave no shapes for moments ${from}-${to} in one ask (${e.message})`),
+  })));
+  const rounds = tries.filter((t) => t.status === "fulfilled").map((t) => t.value.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 })));
+  if (!rounds.length) throw tries[0].reason;
+  const shapes = majorityShapes({ moments, regions, rounds, lines, words });
+  log(`clips: ${rounds.length} shapings of each moment: ${shapes.filter((x) => x.ok !== false).length} build in most of them, ${shapes.filter((x) => x.ok === false).length} do not`);
   const dropped = [];
   const clips = resolveShapes({ moments, regions, shapes, lines, words, count, dropped });
   log(`clips: ${clips.length} shaped clip${clips.length === 1 ? "" : "s"} (${clips.filter((c) => c.saysHook).length} opening on the line that says the hook, ${clips.filter((c) => c.lifted).length} with the claim moved first, ${clips.filter((c) => c.keeps.length > 1).length} from more than one range)${dropped.length ? `; dropped ${dropped.length}: ${dropped.map((d) => `"${d.hook}" (${d.why})`).join(", ")}` : ""}`);
-  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", asks: runs.map((r) => r.map((m) => ({ anchor: m.anchor, score: m.score }))), moments, shapes, dropped, lines: lines.length });
+  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", asks: runs.map((r) => r.map((m) => ({ anchor: m.anchor, score: m.score }))), moments, shapes, shapeAsks: rounds, dropped, lines: lines.length });
   return clips;
 }
 

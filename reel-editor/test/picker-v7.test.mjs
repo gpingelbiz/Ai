@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { mergeMoments, standsAloneProblem, openerProblems, loneSetup, sameSaying, falseStart, readsChat, buildShape, resolveShapes, confirmShapes, shapeRegion, shapesPrompt, momentsPrompt, retoldAfterMarker, SHAPE_RULES } from "../src/moments.mjs";
+import { mergeMoments, standsAloneProblem, openerProblems, loneSetup, sameSaying, falseStart, readsChat, buildShape, resolveShapes, majorityShapes, shapeRegion, shapesPrompt, momentsPrompt, retoldAfterMarker, SHAPE_RULES } from "../src/moments.mjs";
 import { keepWords, pickShapes } from "../src/clips.mjs";
 import { evaluateTextSamples } from "../src/textcheck.mjs";
 
@@ -74,7 +74,7 @@ test("1. the fallback reading is built only when the first cannot be; clips rank
   assert.equal(clips[0].votes, 3);
 });
 
-test("1. the picker asks for moments three times at once and records every ask", async (t) => {
+test("1. the picker asks for moments and for shapes three times at once and records every ask", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "picker-v7-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { words } = talk(Array.from({ length: 12 }, (_, k) => `Sentence number ${k + 1} says one clear thing about the work today.`));
@@ -88,11 +88,12 @@ test("1. the picker asks for moments three times at once and records every ask",
   assert.equal(momentAsks, 3);
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "clips-picker.json"), "utf8"));
   assert.equal(saved.asks.length, 3);
+  assert.equal(saved.shapeAsks.length, 3, "the shaping is asked three times too");
   assert.deepEqual(saved.moments.map((mo) => [mo.anchor, mo.votes]), [["L002", 2], ["L006", 1]]);
   assert.ok(Array.isArray(clips));
 });
 
-test("1. every buildable moment is shaped again: two refusals of three drop it, and the shortest shaping is used", async () => {
+test("1. each moment is shaped three times: built only when most shapings make a clip, from the middle one by length", () => {
   const { words, lines } = talk([
     "Volume beats skill in the first ninety days of selling.", "Four hundred calls teach more than one hundred perfect ones.", "Reps who dial more simply learn faster than everyone else.",
     "Your calendar is a playbook and never a loose suggestion.", "Anything missing from the calendar is only a wish.", "Block the first hour for prospecting before email opens.",
@@ -102,28 +103,25 @@ test("1. every buildable moment is shaped again: two refusals of three drop it, 
   const moments = ["L002", "L005", "L008", "L011"].map((anchor) => ({ anchor, hook: "", score: 80 }));
   const regions = moments.map((mo) => ({ ...shapeRegion(lines, mo.anchor), hook: mo.hook }));
   const shape = (region, from, to) => ({ region, lead: from, from, to, payoff: to, ok: true });
-  const first = [shape(1, "L001", "L003"), shape(2, "L004", "L006"), shape(3, "L007", "L009"), { region: 4, ok: false, note: "never lands" }];
-  // Asked again: moment 1 is refused twice; moment 2 is refused once, then shaped; moment 3 comes back shorter.
-  const rounds = [];
-  const ask = async (prompt) => {
-    const n = (prompt.match(/=== Region/g) || []).length;
-    rounds.push(n);
-    if (rounds.length === 1) return { shapes: [{ region: 1, ok: false, note: "only 14 s of proof" }, { region: 2, ok: false, note: "too thin" }, shape(3, "L007", "L008")] };
-    return { shapes: [{ region: 1, ok: false, note: "still thin" }, shape(2, "L004", "L006")] };
-  };
-  const lines2 = [];
-  const out = await confirmShapes({ moments, regions, shapes: first, lines, words, ask, rules: { min: 5, max: 90 }, log: (l) => lines2.push(l) });
-  assert.deepEqual(rounds, [3, 2], "only the buildable moments are asked again, then only the refused ones");
+  // Each line runs about 5 s; the floor here is 9 s, so one line is too short and two or three build.
+  const rounds = [
+    [shape(1, "L001", "L003"), shape(2, "L004", "L004"), shape(3, "L007", "L009"), shape(4, "L010", "L012")],
+    [shape(1, "L001", "L002"), shape(2, "L004", "L005"), shape(3, "L007", "L007"), { region: 4, ok: false, note: "never lands" }],
+    [shape(1, "L001", "L001"), shape(2, "L004", "L004"), shape(3, "L007", "L008")],
+  ];
+  const out = majorityShapes({ moments, regions, rounds, lines, words, rules: { min: 9, max: 90 } });
   const by = (n) => out.find((x) => x.region === n);
-  assert.equal(by(1).ok, false);
-  assert.match(by(1).note, /two of three shapings refused it \(only 14 s of proof\)/);
-  assert.equal(by(2).to, "L006");
-  assert.equal(by(3).to, "L008", "the shorter shaping");
-  assert.equal(by(4).ok, false);
-  assert.match(lines2[0], /3 buildable moments shaped again: 1 voted out, 1 use the shorter second shaping/);
-  // A failed second ask is no vote: the first shaping stands.
-  const kept = await confirmShapes({ moments, regions, shapes: first, lines, words, ask: async () => { throw new Error("offline"); }, rules: { min: 5, max: 90 } });
-  assert.deepEqual(kept.filter((x) => x.ok !== false).map((x) => x.region).sort(), [1, 2, 3]);
+  assert.equal(by(1).to, "L002", "two of three build: the shorter one");
+  assert.equal(by(2).ok, false, "one of three builds: not made");
+  assert.match(by(2).why, /1 of 3 shapings made a clip \(.*under 9 s/);
+  assert.equal(by(3).to, "L008", "two of three build");
+  assert.equal(by(4).ok, false, "one built, one refused, one ask without an answer: one of two is not most");
+  assert.match(by(4).why, /1 of 2 shapings made a clip \(Claude: never lands\)/);
+  assert.equal(majorityShapes({ moments, regions, rounds: [rounds[0], rounds[2], rounds[0]], lines, words, rules: { min: 9, max: 90 } }).find((x) => x.region === 1).to, "L003", "three build: the middle length");
+  // The refusal reaches the dropped list in plain words.
+  const dropped = [];
+  resolveShapes({ moments, regions, shapes: out, lines, words, count: 8, dropped, rules: { min: 9, max: 90 } });
+  assert.match(dropped.find((d) => d.anchor === "L005").why, /^1 of 3 shapings made a clip/);
 });
 
 test("2. a lifted lead stands alone: no answer, no recap fragment; plain claims pass", () => {
