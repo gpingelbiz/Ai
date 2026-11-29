@@ -223,6 +223,9 @@ export async function studioCommand(args) {
     const { studioHealth } = await import("./studio-health.mjs");
     const r = await studioHealth(values.studio);
     console.log(r.message);
+    // Reels and Posts kits have no maintenance health job, so their daily check-in rides on this one.
+    const { sendCheckin } = await import("./checkin.mjs");
+    await sendCheckin({ state: path.join(os.homedir(), ".reel", "maintenance") });
     if (r.issues.length) process.exitCode = 1;
     return;
   }

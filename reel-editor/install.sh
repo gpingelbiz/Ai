@@ -443,6 +443,7 @@ if [ "$LOOK" = brand ]; then
   ok "weekly fixes on: your settings and brand stay yours; local code edits pause updates"
   note "Updates are checked offline and rolled back if the check fails. Notes: ~/.reel/maintenance/updates.log"
   [ "$STUDIO" = 1 ] || note "Waiting reels are checked three times a day. Alerts appear on this Mac; notes: ~/.reel/maintenance/STATUS.txt"
+  note "Once a day this Mac tells Greg which release it runs and whether updates and checks passed (never your files or posts). See it: reel checkin   Turn it off: reel checkin off"
 fi
 
 if [ -n "$RELEASE" ]; then

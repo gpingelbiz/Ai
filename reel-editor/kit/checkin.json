@@ -1,0 +1,5 @@
+{
+  "note": "Daily kit check-in receiver (2026-11-29). Empty url = no kit sends anything. Greg sets a healthchecks.io-style ping address with {slug} where the kit name goes, for example https://hc-ping.com/<project ping key>/{slug}?create=1 . The next release carries it to every kit on its weekly update. Kits add failSuffix to the path when their last update did not go in.",
+  "url": "",
+  "failSuffix": "/fail"
+}

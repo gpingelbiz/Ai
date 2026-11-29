@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { updateClient } from "../src/client-update.mjs";
 import { studioHealth } from "../src/studio-health.mjs";
+import { recordUpdate, sendCheckin } from "../src/checkin.mjs";
 import { ensureDir, readJSON, writeJSON, PKG_ROOT } from "../src/util.mjs";
 import { isMain } from "../src/util.mjs";
 
@@ -56,8 +57,21 @@ async function main() {
   const state = option("--state") || path.join(os.homedir(), ".reel", "maintenance");
   if (job === "install") { installMaintenance({ app: option("--app") || PKG_ROOT, state, studio: args.includes("--studio"), watch: !args.includes("--no-watch") }); return; }
   const config = readJSON(path.join(state, "client.json"));
-  if (job === "update") { const result = await updateClient({ app: config.app, state }); if (result.status === "failed") process.exitCode = 1; return; }
-  if (job === "health") { const r = await studioHealth(state, { dropFolders: config.dropFolders }); if (r.issues.length) process.exitCode = 1; return; }
+  if (job === "update") {
+    const result = await updateClient({ app: config.app, state });
+    // Tell Greg how this week's update went (kit/checkin.json; the client can turn it off with reel checkin off).
+    try { recordUpdate(state, result); } catch {}
+    await sendCheckin({ state, trigger: "update", updateResult: result });
+    if (result.status === "failed") process.exitCode = 1;
+    return;
+  }
+  if (job === "health") {
+    const r = await studioHealth(state, { dropFolders: config.dropFolders });
+    await sendCheckin({ state });
+    if (r.issues.length) process.exitCode = 1;
+    return;
+  }
+  if (job === "checkin") { const r = await sendCheckin({ state }); console.log(r.sent ? "check-in sent" : `no check-in: ${r.why}`); return; }
   throw new Error("client-maintenance: install, update or health");
 }
 if (isMain(import.meta.url)) main().catch((e) => { console.error(e.message); process.exitCode = 1; });
