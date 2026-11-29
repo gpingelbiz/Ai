@@ -89,7 +89,14 @@ export function evaluateTextSamples(samples = [], { edgePx = 8, minShow = 0.3, h
       problems.push({ code: "text-flash", sample: sample.id, at: sample.at, message: `${sample.kind} text is on screen for ${sample.duration.toFixed(2)}s (minimum ${minShow.toFixed(2)}s)` });
     }
     const ocr = parseOcrJSON(sample.ocr);
-    const lines = relevantLines(sample, ocr);
+    let lines = relevantLines(sample, ocr);
+    // A caption or hook is drawn at one size. A matched line under half the height of the sample's tallest matched
+    // line is print in the footage that happens to share its words, not our text (IMG_4766 v6 N6, Nov 29: the sleeve
+    // print "IS A" at the frame edge, 20 px tall beside 81 px caption lines, held the reel as clipped caption text).
+    if (["caption", "hook"].includes(sample.kind) && lines.length > 1) {
+      const tallest = Math.max(...lines.map((line) => n(line.box?.h)));
+      lines = lines.filter((line) => n(line.box?.h) >= 0.5 * tallest);
+    }
     for (const line of lines) {
       const box = line.box;
       const clipped = box.x * ocr.width <= edgePx || box.y * ocr.height <= edgePx || (1 - box.x - box.w) * ocr.width <= edgePx || (1 - box.y - box.h) * ocr.height <= edgePx;
