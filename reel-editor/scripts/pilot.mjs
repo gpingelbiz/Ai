@@ -38,7 +38,8 @@ function exec(cmd, args, { env, cwd, log, timeout = 3 * 3600 * 1000 }) {
 /** A clean pilot home: stub tools first on PATH, nothing from Greg's shell, no keys. */
 export function pilotEnv(home, root) {
   return { HOME: home, USER: process.env.USER || "pilot", LOGNAME: process.env.USER || "pilot", LANG: "en_US.UTF-8",
-    TMPDIR: path.join(home, "tmp") + "/", PATH: `${path.join(root, "bin")}:/usr/bin:/bin:/usr/sbin:/sbin` };
+    TMPDIR: path.join(home, "tmp") + "/", PATH: `${path.join(root, "bin")}:/usr/bin:/bin:/usr/sbin:/sbin`,
+    REEL_CHECKIN: "0" }; // a pilot home is not a client: it must never appear on Greg's check-in list
 }
 
 export function prepare(root) {

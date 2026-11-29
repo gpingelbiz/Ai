@@ -1,5 +1,6 @@
-// Daily kit check-in (2026-11-29): only client kits send, only the listed fields, at most once a day plus right after
-// an update that installed or failed, never a file name or message text, and the client can turn it off.
+// Kit check-in (2026-11-29): only client kits send, only the listed fields, with each health check (at most one every
+// 3 hours) plus right after an update that installed or failed, never a file name or message text, never from a test
+// run or a pilot home, and the client can turn it off.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -8,7 +9,8 @@ import path from "node:path";
 import http from "node:http";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { checkinConfig, checkinPayload, checkinCommand, recordUpdate, receiverURL, sendCheckin, validReceiver } from "../src/checkin.mjs";
+import { checkinConfig, checkinPayload, checkinCommand, recordUpdate, receiverURL, sendCheckin, validReceiver, MIN_GAP_HOURS } from "../src/checkin.mjs";
+import { pilotEnv } from "../scripts/pilot.mjs";
 import { checkinReport, reportLine } from "../scripts/checkin-report.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
 
@@ -44,14 +46,20 @@ function fakeFetch(status = 200) {
 }
 
 const URL_T = "https://hc-ping.com/pingkey123/{slug}?create=1";
-const day1 = new Date(2026, 10, 30, 9, 23), day1late = new Date(2026, 10, 30, 18, 23), day2 = new Date(2026, 11, 1, 9, 23);
+const day1 = new Date(2026, 10, 30, 9, 23), day1soon = new Date(2026, 10, 30, 9, 53), day1late = new Date(2026, 10, 30, 18, 23), day2 = new Date(2026, 11, 1, 9, 23);
 
-test("the shipped kit/checkin.json is valid and off until Greg sets a receiver", () => {
+test("the shipped receiver is the Client kits ping address, and test runs never reach it", () => {
   const shipped = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "kit", "checkin.json"), "utf8"));
-  assert.equal(typeof shipped.url, "string");
   assert.equal(shipped.failSuffix, "/fail");
-  if (!shipped.url) assert.equal(checkinConfig({ state: kitHome().state, app: PKG_ROOT, env: {} }).on, false);
-  else assert.ok(validReceiver(shipped.url), "a set receiver must be https");
+  assert.match(shipped.url, /^https:\/\/hc-ping\.com\/[a-z0-9]{22}\/\{slug\}\?create=1$/);
+  assert.ok(validReceiver(shipped.url));
+  const { state } = kitHome();
+  assert.equal(checkinConfig({ state, app: PKG_ROOT, env: {} }).on, true);
+  assert.deepEqual(checkinConfig({ state, app: PKG_ROOT, env: { NODE_TEST_CONTEXT: "child-v8" } }), { on: false, why: "test run" });
+  assert.equal(checkinConfig({ state, app: PKG_ROOT, env: { NODE_TEST_CONTEXT: "child-v8", REEL_CHECKIN_URL: "http://127.0.0.1:9/{slug}" } }).on, true);
+  assert.equal(checkinConfig({ state, app: PKG_ROOT, env: { REEL_CHECKIN: "0" } }).on, false);
+  assert.equal(pilotEnv("/tmp/pilot-home", "/tmp/pilot-root").REEL_CHECKIN, "0", "a pilot home never checks in");
+  assert.match(JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).scripts.test, /^REEL_CHECKIN=0 /);
 });
 
 test("Greg's own Macs never check in, even with a receiver set", async () => {
@@ -73,7 +81,7 @@ test("no receiver, an http receiver or REEL_CHECKIN=0 sends nothing", async () =
   }
 });
 
-test("one check-in a day with only the listed fields; never a file name or message text", async () => {
+test("a check-in with each health check (not twice inside 3 hours) with only the listed fields; never a file name or message text", async () => {
   const { home, state } = kitHome();
   const a = app(URL_T), f = fakeFetch();
   const r1 = await sendCheckin({ state, home, app: a, env: {}, now: day1, fetcher: f.fetcher, release: "2026.11.29.2" });
@@ -93,13 +101,17 @@ test("one check-in a day with only the listed fields; never a file name or messa
   assert.equal(body.parts.posting.state, "not checked");
   const text = JSON.stringify(body);
   assert.doesNotMatch(text, /my-secret-video|waited over a day|Free space|#9E3D3D|Build The Woman/);
-  const r2 = await sendCheckin({ state, home, app: a, env: {}, now: day1late, fetcher: f.fetcher, release: "2026.11.29.2" });
+  assert.equal(MIN_GAP_HOURS, 3);
+  const r2 = await sendCheckin({ state, home, app: a, env: {}, now: day1soon, fetcher: f.fetcher, release: "2026.11.29.2" });
   assert.equal(r2.sent, false);
-  assert.match(r2.why, /already checked in today/);
-  const r3 = await sendCheckin({ state, home, app: a, env: {}, now: day2, fetcher: f.fetcher, release: "2026.11.29.2" });
-  assert.equal(r3.sent, true);
-  assert.equal(f.calls.length, 2, "the skipped same-day run never called the receiver");
-  assert.equal(f.calls[1].body.install, body.install, "the install id stays the same");
+  assert.match(r2.why, /checked in 30 min ago/);
+  assert.equal(f.calls.length, 1, "the run 30 minutes later never called the receiver");
+  for (const when of [new Date(2026, 10, 30, 13, 23), day1late, day2]) {
+    const r = await sendCheckin({ state, home, app: a, env: {}, now: when, fetcher: f.fetcher, release: "2026.11.29.2" });
+    assert.equal(r.sent, true, `the ${when.getHours()}:23 health check sends`);
+  }
+  assert.equal(f.calls.length, 4);
+  assert.ok(f.calls.every((c) => c.body.install === body.install), "the install id stays the same");
 });
 
 test("an update that fails goes out at once and marks the kit failing; locked or busy never hide it", async () => {
@@ -138,7 +150,7 @@ test("reel checkin off stops it, reel checkin shows exactly what it sends, on tu
   assert.match(off.why, /turned off on this Mac/);
   assert.equal(f.calls.length, 0);
   checkinCommand(["show"], { state, home, env: { REEL_CHECKIN_URL: URL_T }, out: (l) => lines.push(l) });
-  assert.ok(lines.some((l) => /Daily check-in: off/.test(l)));
+  assert.ok(lines.some((l) => /^Check-in: off/.test(l)));
   assert.ok(lines.some((l) => /"kit": "build-the-woman"/.test(l)), "show prints the payload");
   checkinCommand(["on"], { state, home, env: {}, out: (l) => lines.push(l) });
   const on = await sendCheckin({ state, home, app: a, env: {}, now: day1, fetcher: f.fetcher, release: "2026.11.29.2" });
@@ -182,7 +194,7 @@ test("the real maintenance script sends one check-in from a fresh kit home to a 
       let out = ""; child.stdout.on("data", (c) => { out += c; }); child.stderr.on("data", (c) => { out += c; });
       const [code] = await once(child, "close");
       assert.equal(code, 0, out);
-      assert.match(out, i === 0 ? /check-in sent/ : /already checked in today/);
+      assert.match(out, i === 0 ? /check-in sent/ : /no check-in: checked in 0 min ago/);
     }
   } finally { server.close(); }
   assert.equal(got.length, 1);

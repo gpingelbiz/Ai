@@ -1,6 +1,6 @@
-// Daily kit check-in (2026-11-29). Until now nothing on a client's Mac reported back to Greg: every client's weekly
-// update failed its own smoke check and rolled back for weeks (fixed in #197) and nobody knew. Once a day, and right
-// after a weekly update installs or fails, a client kit sends Greg one short status line: which kit, which release,
+// Kit check-in (2026-11-29). Until now nothing on a client's Mac reported back to Greg: every client's weekly
+// update failed its own smoke check and rolled back for weeks (fixed in #197) and nobody knew. With each health check
+// (three times a day, at most one every MIN_GAP_HOURS), and right after a weekly update installs or fails, a client kit sends Greg one short status line: which kit, which release,
 // how the last update went and whether each part of the kit needs attention. Never a file name, caption, message
 // text, key, account name or anything the client made. Off until Greg sets the receiver in kit/checkin.json; the
 // client can turn it off with `reel checkin off`.
@@ -12,6 +12,10 @@ import { PKG_ROOT } from "./util.mjs";
 import { currentRelease } from "./release.mjs";
 
 export const CHECKIN_VERSION = 1;
+// The receiver marks a kit down after 24 hours plus 1 hour without a check-in. Sending with each of the three daily
+// health checks keeps a Mac that is merely asleep at 9:23 from flapping down and up; a kit goes down only after a
+// whole day with no contact (2026-11-29: once a day would have emailed Greg whenever a client's Mac woke late).
+export const MIN_GAP_HOURS = 3;
 const PARTS = ["storage", "editing", "posting", "updates"];
 // Update results worth sending at once (the rest wait for the daily send).
 const UPDATE_NOW = new Set(["updated", "failed", "recovered", "failed-id", "dirty"]);
@@ -51,6 +55,8 @@ export function validReceiver(url) {
 /** Where check-ins go, or why they are off. The release's kit/checkin.json is Greg's switch for every kit at once. */
 export function checkinConfig({ state, app = PKG_ROOT, env = process.env } = {}) {
   if (env.REEL_CHECKIN === "0") return { on: false, why: "turned off for this run (REEL_CHECKIN=0)" };
+  // Test runs never reach the real receiver (fake kit homes would become real checks); a test passes its own URL.
+  if (env.NODE_TEST_CONTEXT && !env.REEL_CHECKIN_URL) return { on: false, why: "test run" };
   const local = read(checkinFiles(state).local, {});
   if (local?.off) return { on: false, why: "turned off on this Mac (reel checkin on turns it back on)" };
   const shipped = read(path.join(app, "kit", "checkin.json"), {}) || {};
@@ -132,11 +138,11 @@ export function recordUpdate(state, result, now = new Date()) {
 }
 
 /**
- * Send today's check-in if one is due. Never throws and never blocks the job that called it: a missed check-in is
- * only a gap on Greg's list. trigger "update" sends at once after an update that installed or failed; otherwise at
- * most one a day.
+ * Send a check-in if one is due. Never throws and never blocks the job that called it: a missed check-in is only a gap
+ * on Greg's list. trigger "update" sends at once after an update that installed or failed; otherwise at most one every
+ * MIN_GAP_HOURS.
  */
-export async function sendCheckin({ state, home = os.homedir(), app = PKG_ROOT, env = process.env, now = new Date(), trigger = "daily",
+export async function sendCheckin({ state, home = os.homedir(), app = PKG_ROOT, env = process.env, now = new Date(), trigger = "health",
   updateResult = null, fetcher = fetch, release } = {}) {
   const files = checkinFiles(state);
   const log = (line) => { try { fs.appendFileSync(files.log, `${now.toISOString()} ${line}\n`); } catch {} };
@@ -146,7 +152,8 @@ export async function sendCheckin({ state, home = os.homedir(), app = PKG_ROOT, 
     if (!config.on) return { sent: false, why: config.why };
     const last = read(files.sent, {}) || {};
     const urgent = trigger === "update" && UPDATE_NOW.has(updateResult?.status);
-    if (!urgent && last.day === localDay(now)) return { sent: false, why: "already checked in today" };
+    const since = last.at ? (now - new Date(last.at)) / 3600000 : Infinity;
+    if (!urgent && since >= 0 && since < MIN_GAP_HOURS) return { sent: false, why: `checked in ${Math.round(since * 60)} min ago` };
     const payload = checkinPayload({ state, home, now, env, release });
     const r = await fetcher(receiverURL(config, payload), {
       method: "POST", redirect: "error", signal: AbortSignal.timeout(15000),
@@ -168,13 +175,13 @@ export function checkinCommand(args, { state = path.join(os.homedir(), ".reel", 
   const sub = args[0] || "show";
   if (sub === "off" || sub === "on") {
     writeAtomic(files.local, sub === "off" ? { off: true, at: new Date().toISOString() } : { off: false, at: new Date().toISOString() });
-    out(sub === "off" ? "Daily check-in is off on this Mac. Nothing is sent. Type  reel checkin on  to turn it back on."
-      : "Daily check-in is on. Once a day this Mac sends Greg which kit and release it runs and whether updates and checks passed. No files, captions or account details.");
+    out(sub === "off" ? "Check-in is off on this Mac. Nothing is sent. Type  reel checkin on  to turn it back on."
+      : "Check-in is on. With each health check (three times a day) this Mac sends Greg which kit and release it runs and whether updates and checks passed. No files, captions or account details.");
     return 0;
   }
   if (sub !== "show") { out("usage: reel checkin [show|on|off]"); return 2; }
   const config = checkinConfig({ state, env });
-  out(`Daily check-in: ${config.on ? "on" : "off"}${config.on ? "" : ` (${config.why})`}`);
+  out(`Check-in: ${config.on ? "on" : "off"}${config.on ? "" : ` (${config.why})`}`);
   if (!isKitInstall(state)) { out("This Mac is not a client kit install, so it never checks in."); return 0; }
   const last = read(files.sent);
   out(last?.at ? `Last sent: ${last.at}` : "Last sent: never");
