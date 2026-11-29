@@ -80,9 +80,11 @@ test("a lead that refers back falls back to the first kept body line, or the sha
   assert.match(bad.problem, /no line can open it/);
 });
 
-test("at most three kept ranges: the smallest gaps close first, the lead stays its own range", () => {
+test("no more kept ranges than the limit: the smallest gaps close first, the lead stays its own range", () => {
   const shape = { lead: id("claim"), from: id("setup1"), to: id("after"), drop: [id("setup2"), id("setup4"), id("setup5")], payoff: id("payoff") };
-  const built = buildShape(shape, lines, words, { min: 10, max: 60 });
+  // The limit is 5 since Nov 29 (code takes lines out of the middle of a body); 3 still closes gaps the same way.
+  assert.equal(SHAPE_RULES.maxKeeps, 5);
+  const built = buildShape(shape, lines, words, { min: 10, max: 60, maxKeeps: 3 });
   assert.equal(built.problem, undefined, built.problem);
   assert.ok(built.keeps.length <= 3, JSON.stringify(built.keeps));
   const text = keepWords(words, built.keeps).map((w) => w.text).join(" ");
@@ -104,7 +106,7 @@ test("shapes resolve best first, never with overlapping ranges; the prompts carr
   assert.ok(clips[0].keeps.length >= 1 && clips[0].payoff.line === S.payoff);
   assert.match(dropped[0].why, /overlaps/);
   const p = shapesPrompt(regions);
-  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /30 to 60 seconds/); assert.match(p, /chat/);
+  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /should run 30 to 60 seconds/); assert.match(p, /Never pad/); assert.match(p, /still give its own lines and nothing else/); assert.match(p, /chat/);
   assert.match(momentsPrompt({ lines, count: 2, duration: 600, minLen: 35, maxLen: 60 }), /35-60 second reel/);
 });
 
@@ -120,7 +122,11 @@ test("kept ranges are cut with a seek per range and joined with 30/40 ms audio f
 test("an opener in the middle of a list refers back; the body ends on its payoff line", () => {
   assert.equal(openerProblems({ text: "Third, you start with your body before your phone." })[0].code, "refers-back");
   assert.deepEqual(openerProblems({ text: "Thirty two is where it shows." }), []);
+  // The body ends on the payoff, plus the one line after it that finishes it when Claude kept it in the body
+  // ("So keep adding heat..."); it never runs on into the next point ("Now let me show you the calendar block").
   const built = buildShape({ lead: id("claim"), from: id("setup1"), to: id("next"), payoff: id("payoff") }, lines, words, { min: 20, max: 60 });
   const text = keepWords(words, built.keeps).map((w) => w.text).join(" ");
-  assert.ok(text.endsWith("finally shows."), text.slice(-40));
+  assert.ok(text.endsWith("on the days nothing moves."), text.slice(-40));
+  const plain = buildShape({ lead: id("claim"), from: id("setup1"), to: id("next"), drop: [id("after")], payoff: id("payoff") }, lines, words, { min: 20, max: 60 });
+  assert.ok(keepWords(words, plain.keeps).map((w) => w.text).join(" ").endsWith("finally shows."));
 });

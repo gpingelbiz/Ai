@@ -77,6 +77,7 @@ export function momentsPrompt({ lines, energy = [], count, duration, voice = "",
     "You are a short-form editor mining one long talking-head recording for Instagram reels. Reply with JSON only; use no tools.",
     `The recording is ${Math.round(duration / 60)} minutes. Find up to ${count * 3} moments that would hold a cold viewer as a ${minLen}-${maxLen} second reel: a claim or value said plainly, one idea, its proof, and a payoff where the lesson lands, with specifics (numbers, names, real moments) and a line worth quoting. Prefer the speaker being direct; skip warm-ups, housekeeping, thanks, the talk's own recap, reading the chat or answering viewers, and anything that only makes sense after an earlier part of the talk. For a question-and-answer, the answer is the moment.`,
     "Each moment is named by its ANCHOR: the one line a viewer would quote. Point at lines by their label (L012); never write times.",
+    "The anchor is said first in the reel, so it must be a full claim that makes sense on its own to someone who heard nothing else: never the answer to a question asked nearby, an item from a list, a recap of what was just explained (\"One change and keep the floor.\"), or a line about someone not named in it.",
     "Lines marked [energy] were said louder or faster than usual: a hint, not a rule.",
     "Score 0-100 for how well it would hold a cold viewer, and write a hook: 4-8 words, true to what is said, the key phrase in *asterisks* taken word for word from the anchor line (the reel opens on the line that says it).",
     voice ? `\nVoice:\n${voice.trim()}` : "",
@@ -85,6 +86,59 @@ export function momentsPrompt({ lines, energy = [], count, duration, voice = "",
     "",
     'Reply: {"moments":[{"anchor":"L042","hook":"...","why":"one line","score":0-100}]}',
   ].join("\n");
+}
+
+/**
+ * Pass 1 asked several times, merged (IMG_4766 v6, Nov 29: one ask picked different moments run to run, and the three
+ * new ones were the three recuts). Anchors within `near` seconds of each other are one moment. A moment's votes are
+ * the asks that named a line within `voteNear` seconds of it, and moments rank by votes, then by their mean score over
+ * the asks that found them. Each
+ * keeps the anchor most asks named (then the higher score), and one other anchor as an alternate, tried only when the
+ * first cannot be built into a clip (the same passage read as "a bad day isn't a lost day" in one ask and "a floor
+ * under the floor" in another). Returns up to `limit` moments, the first `alternateFor` of them with their alternates,
+ * best first, deterministic.
+ */
+export const MOMENT_PASSES = 3;
+export function mergeMoments(runs, lines, { near = 25, voteNear = 45, limit = 24, alternates = 1, alternateFor = limit } = {}) {
+  const index = new Map(lines.map((l, k) => [l.id, k]));
+  const all = [];
+  runs.forEach((run, r) => {
+    const seen = new Set();
+    for (const m of run || []) {
+      const k = index.get(m?.anchor);
+      if (k == null || seen.has(m.anchor)) continue;
+      seen.add(m.anchor);
+      all.push({ anchor: m.anchor, k, t: lines[k].start, score: Math.max(0, Math.min(100, Number(m.score) || 0)), hook: String(m.hook || "").trim(), why: String(m.why || "").trim(), run: r });
+    }
+  });
+  all.sort((a, b) => b.score - a.score || a.k - b.k || a.run - b.run);
+  const groups = [];
+  for (const c of all) {
+    const g = groups.find((x) => Math.abs(x.t - c.t) <= near);
+    if (g) g.members.push(c); else groups.push({ t: c.t, members: [c] });
+  }
+  const mean = (xs) => xs.reduce((n, x) => n + x, 0) / xs.length;
+  const ranked = groups.map((g) => {
+    const runsIn = [...new Set(g.members.map((m) => m.run))];
+    // Each ask counts once, by its best score in the group.
+    const score = mean(runsIn.map((r) => Math.max(...g.members.filter((m) => m.run === r).map((m) => m.score))));
+    const byAnchor = [...new Set(g.members.map((m) => m.anchor))].map((anchor) => {
+      const ms = g.members.filter((m) => m.anchor === anchor);
+      return { anchor, k: ms[0].k, named: new Set(ms.map((m) => m.run)).size, score: mean(ms.map((m) => m.score)), best: ms[0] };
+    }).sort((a, b) => b.named - a.named || b.score - a.score || a.k - b.k);
+    // A long story is anchored on different lines by different asks (the ice block: "walk away right before it pays",
+    // "the heat wasn't wasted", "but something is"), so an ask votes for the moment when it named any line within
+    // `voteNear` seconds of it.
+    const votes = new Set(all.filter((c) => Math.abs(c.t - g.t) <= voteNear).map((c) => c.run)).size;
+    return { votes, score, k: byAnchor[0].k, byAnchor };
+  }).sort((a, b) => b.votes - a.votes || b.score - a.score || a.k - b.k).slice(0, limit);
+  const out = [];
+  ranked.forEach((g, rank) => {
+    g.byAnchor.slice(0, 1 + (rank < alternateFor ? alternates : 0)).forEach((a, n) => out.push({
+      anchor: a.anchor, hook: a.best.hook, why: a.best.why, score: Math.round(g.score), votes: g.votes, asks: runs.length, ...(n ? { alternateOf: g.byAnchor[0].anchor } : {}),
+    }));
+  });
+  return out;
 }
 
 /** The region around an anchor: openings (O labels) up to `before` s earlier, endings (E labels) that keep it in range. */
@@ -248,12 +302,14 @@ export function describeEdges(c) {
  */
 // min 30 (was 35, Nov 28): a 35 s floor made pass 2 pad short ideas with another point's setup (IMG_4766 v4 N8 played
 // 20 s of "31 degrees / let me walk you through" before its calendar point). Herk: as long as the idea needs.
-export const SHAPE_RULES = Object.freeze({ min: 30, max: 60, maxKeeps: 3, before: 60, after: 75, padIn: 0.08, padOut: 0.12 });
+// maxKeeps was 3 until Nov 29: taking a signpost, a retold story or a line said twice out of the middle of a body needs
+// more ranges, and with 3 the smallest gap closed again and brought those lines back (IMG_4766 v6 N8).
+export const SHAPE_RULES = Object.freeze({ min: 30, max: 60, maxKeeps: 5, before: 60, after: 75, padIn: 0.08, padOut: 0.12, storySlack: 4 });
 
 // An opener that leans on the talk around it: a cold viewer never saw "this whole segment" or "those lies".
 const REFERS_BACK = /\b(this whole (segment|section|talk|thing|training|call|video)|(that|what) i just (went through|said|showed|covered|mentioned|talked about)|as i (said|mentioned)|like i said|earlier|before the break|those (lies|three|four|five|things|steps|points)|the three lies|we (just )?(talked|went) (about|over|through)|remember (when|what) i|going back to|last (week|time) (i|we))\b/i;
 // The live room: reading the chat, answering viewers, asking for hands. Never a cold open, and left out of a body.
-const READS_CHAT = /\b(the chat|in the chat|chat says|comments?|drop (it|a|your|that)|type (it|a|your|that)|raise your hand|hands? up|let me (see|read)|i see (you|some|a lot)|someone (said|says|asked|wrote)|shout ?out|you guys are (saying|writing)|who'?s (here|on|with us)|good (morning|afternoon|evening),? (everyone|everybody|guys)|can you (hear|see) me)\b/i;
+const READS_CHAT = /\b(do you guys (see|know|get|feel|follow|understand|remember)|you guys (see|get|feel|follow|with me)|(does|did) (that|this) make sense|make(s)? sense\?|are you (guys )?with me|the chat|in the chat|chat says|comments?|drop (it|a|your|that)|type (it|a|your|that)|raise your hand|hands? up|let me (see|read)|i see (you|some|a lot)|someone (said|says|asked|wrote)|shout ?out|you guys are (saying|writing)|who'?s (here|on|with us)|good (morning|afternoon|evening),? (everyone|everybody|guys)|can you (hear|see) me)\b/i;
 
 // A viewer greeted by name ("Jess is in there.", "Mike's here"): case-sensitive, so the name must be capitalised, and
 // common sentence starts ("It is here", "This is on") are not names, and the greeting ends the clause ("Sarah is on
@@ -286,8 +342,25 @@ export function namesLater(text) {
 }
 
 // A short line that only announces the next part ("Start with a win.", "Here's the move.", "Let me explain.").
-const LONE_SETUP = /^(?:(?:so|okay|ok|alright|now),?\s+)?(?:start(?:ing)? with|let'?s start with|let me start with|first(?:,|\s+up|\s+off|\s+one)|here'?s the (?:move|thing|deal|point|key|secret|truth|first one)|here'?s what (?:i mean|happens|you do)|let me (?:explain|show you|tell you|give you)|let'?s (?:talk about|look at|go with)|number one)\b/i;
-export const loneSetup = (text) => { const t = String(text || "").trim(); return t.split(/\s+/).length <= 6 && LONE_SETUP.test(t); };
+const LONE_SETUP = /^(?:(?:so|okay|ok|alright|now),?\s+)?(?:start(?:ing)? with|let'?s start with|let me start with|first(?:,|\s+up|\s+off|\s+one)|here'?s the (?:move|thing|deal|point|key|secret|truth|first one|rule)|here'?s what (?:i mean|happens|you do)|let me (?:explain|show you|tell you|give you)|let'?s (?:talk about|look at|go with)|number one|(?:the|my) (?:rule|point|lesson|takeaway|move) is (?:this|simple))\b/i;
+// A longer signpost that still only points at what comes next ("Now, here's the part I want you to hear.").
+const LONG_SETUP = /\bhere'?s the part (?:i|that)\b|\bi want you to hear(?: this)?[.!]?$|^(?:so,? )?(?:the|my) (?:rule|point|lesson|takeaway) is this[.:]?$/i;
+export const loneSetup = (text) => {
+  const t = String(text || "").trim(), n = t.split(/\s+/).length;
+  return (n <= 6 && LONE_SETUP.test(t)) || (n <= 10 && LONG_SETUP.test(t));
+};
+
+// The opening must stand alone (IMG_4766 v6, Nov 29). An answer ("Maybe it's your first block of calls...", said after
+// "what are the three things that kept the chain alive?") or a recap fragment ("One change and keep the floor.") only
+// makes sense after the lines it leans on.
+const ANSWERS = /^(?:maybe|perhaps|probably),?\s+(?:it|it'?s|its|that|that'?s|they|they'?re)\b/i;
+const COUNT_FRAGMENT = /^(?:one|two|three|four|five|[1-5])\s+[a-z'-]+(?:,|\.|\s+and\b|\s+or\b)/i;
+export function standsAloneProblem(text) {
+  const t = String(text || "").trim().replace(/^["'“‘([{]+/, "");
+  if (ANSWERS.test(t)) return `opens on "${t.split(/\s+/).slice(0, 2).join(" ")}", the answer to a question the viewer has not heard`;
+  if (t.split(/\s+/).length <= 7 && COUNT_FRAGMENT.test(t)) return `opens on "${t.split(/\s+/).slice(0, 2).join(" ").replace(/[,.]$/, "")}", a recap or list item, not a full claim`;
+  return null;
+}
 
 /** Problems with a line as the clip's first words ([] = it can open a reel). `next` is the line after it. */
 export function openerProblems(line, next = null) {
@@ -303,6 +376,8 @@ export function openerProblems(line, next = null) {
   if (REFERS_BACK.test(text)) out.push({ code: "refers-back", message: `opens by referring back ("${text.match(REFERS_BACK)[0]}")` });
   const who = namesLater(text);
   if (who) out.push({ code: "names-later", message: `opens on "${who}", someone the viewer has not met yet` });
+  const alone = standsAloneProblem(text);
+  if (alone) out.push({ code: "not-alone", message: alone });
   if (readsChat(text)) out.push({ code: "reads-chat", message: `opens on the live room ("${(text.match(READS_CHAT) || text.match(NAME_HERE))[0].replace(/^[.!?]\s+/, "")}")` });
   // The middle of a list ("Third, you start with your body...") leans on the items before it.
   // "One is right after a win, the other is..." points at a list set up before it (IMG_4766, Nov 28).
@@ -328,16 +403,21 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
   return [
     "You are cutting Instagram reels for a cold viewer out of a long talking-head recording. Reply with JSON only; use no tools.",
     "For each region below, the line marked >> is the moment's anchor. Lines are labelled L###, with their length in seconds. Shape one reel:",
-    "- lead: the line the reel OPENS on: the line that says the region's hook (shown on screen at the start), usually the anchor. The claim or the value, a complete sentence a cold viewer understands in the first 3 seconds. It may be said later in the region: it is moved to the front and taken out of the body. Never a line that refers back to the talk (\"this whole segment\", \"earlier\", \"those lies\", \"like I said\"), never the live room (reading the chat, answering viewers, \"raise your hand\"), never a question to the audience.",
+    "- lead: the line the reel OPENS on: the line that says the region's hook (shown on screen at the start), usually the anchor. The claim or the value, a complete sentence a cold viewer understands in the first 3 seconds, on its own: never the answer to a question, a list item, or a recap of what was just said. It may be said later in the region: it is moved to the front and taken out of the body. Never a line that refers back to the talk (\"this whole segment\", \"earlier\", \"those lies\", \"like I said\"), never the live room (reading the chat, answering viewers, \"raise your hand\"), never a question to the audience.",
     "- from and to: the body, in the recording's order: only the lines that prove and land THIS claim (its example, story or steps). Start where this idea starts: never on setup for a different point, an earlier story or analogy about something else, or housekeeping (\"let me walk you through\", \"go Google...\"). Stop when the idea has landed; never run on into the next topic or the talk's recap.",
     "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice, and a story or example told a second time (the same point retold with new words: keep the clearer telling and drop every line of the other).",
-    "- payoff: the line where the promised lesson lands. It must be kept (inside the body, not dropped). If the lesson never lands in the region, set ok to false.",
-    `- The kept lines run ${min} to ${max} seconds in all. Never pad: a ${min} s reel that says one idea beats a longer one with other material. If this idea alone runs under ${min} s, set ok to false.`,
+    "- retold: check the body for the same story, example or analogy told twice, even in other words or after an aside (the grocery example told once as \"you shop when you're full\" and again as \"if you're hungry... how much ends up in the cart\"). Give each telling as [first line, last line], the clearer telling FIRST: only that one is kept. Leave retold out when nothing is told twice.",
+    "- payoff: the line where the promised lesson lands, and the last line of the reel: everything from the lead's proof up to it is kept, nothing after it. It must be kept (inside the body, not dropped). When the lead already states the lesson and its proof comes after it, the payoff is the line that lands that proof, not the lead again. If the lesson never lands in the region, set ok to false.",
+    // Claude aims at the length but does not rule on it (IMG_4766, Nov 29). Asked to refuse an idea under 30 s, it
+    // refused the best moment once as "about 28.7 s" (it measures 37.6 s). Told to ignore length altogether, it cut
+    // good moments down to 24 s. So it shapes for ${min} to ${max} s, never pads, and gives the lines either way: code
+    // measures them and drops a reel under the minimum.
+    `- The kept lines should run ${min} to ${max} seconds in all: the claim, its full proof (the example, story or steps that belong to it) and the landing. Never pad: do not add another point, another story or the talk's recap to reach the length; a ${min} s reel that says one idea beats a longer one with other material. When this idea alone looks shorter than ${min} s, still give its own lines and nothing else: the lines are measured afterwards, and a reel that is too short is simply not made. Set ok to false only when the lesson never lands or no line can open it.`,
     "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
     "",
     ...regions.map((r, i) => `=== Region ${i + 1} (anchor ${r.anchor}${r.hook ? `, hook "${String(r.hook).replace(/"/g, "'")}"` : ""})\n${r.text}`),
     "",
-    'Reply: {"shapes":[{"region":1,"lead":"L042","from":"L036","to":"L051","drop":["L040"],"payoff":"L050","ok":true,"note":"one line"}]} (add "hook" only when you rewrite it)',
+    'Reply: {"shapes":[{"region":1,"lead":"L042","from":"L036","to":"L051","drop":["L040"],"payoff":"L050","ok":true,"note":"one line"}]} (add "hook" only when you rewrite it, and "retold":[["L060","L063"],["L055","L058"]] only when a story is told twice)',
   ].join("\n");
 }
 
@@ -396,12 +476,69 @@ export function trimLead(line, words, { joins = false } = {}) {
   return { ...line, i0, start: r3(words[i0].start), text: text.charAt(0).toUpperCase() + text.slice(1), trimmed: String(w0.text) };
 }
 
+// The same thing said twice in other words: at least 3 shared content words, and 70% of the shorter line's.
+const SAY_STOP = new Set(["the", "a", "an", "and", "or", "but", "so", "if", "of", "to", "in", "on", "at", "for", "with", "as", "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "have", "has", "had", "that", "this", "these", "those", "it", "its", "you", "your", "we", "our", "they", "their", "he", "she", "his", "her", "me", "my", "i", "not", "no", "just", "like", "gonna", "really", "actually", "then", "than", "when", "what", "because", "can", "will", "would", "about", "right", "okay", "ok", "um", "uh"]);
+const sayTokens = (text) => [...new Set(String(text).toLowerCase().replace(/[’']/g, "").split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !SAY_STOP.has(w) && !/^(you|we|they|i|it|that|there|he|she|dont|cant|wont|isnt|arent|wasnt|doesnt|didnt)(ll|re|ve|d|m|s)?$/.test(w)))];
+export function sameSaying(a, b) {
+  const A = sayTokens(a), B = sayTokens(b);
+  if (A.length < 3 || B.length < 3) return false;
+  const shared = A.filter((x) => B.some((y) => sameWord(x, y))).length;
+  return shared >= 3 && shared / Math.min(A.length, B.length) >= 0.7;
+}
+/** A start abandoned and said again ("So the rule," before "the rule is this."): short, unfinished, all in the next line. */
+export function falseStart(line, next) {
+  const text = String(line?.text || "").trim();
+  if (!next || text.split(/\s+/).length > 4 || END_MARK.test(text)) return false;
+  const mine = sayTokens(text), theirs = sayTokens(next.text);
+  return mine.length > 0 && mine.every((x) => theirs.includes(x));
+}
+// A story started over for the room ("Like, you've all done this." and then the grocery example again): the lines
+// after such a line that still share words with the lines before it are the second telling. A backstop for the asks
+// where Claude lists no `retold` (1 ask in 7 on IMG_4766 N3).
+const RETELL = /^(?:(?:like|i mean|so|and|look),?\s+)*(?:you['’]?ve all|we['’]?ve all|you guys have all|everybody(?:'s| has)|everyone(?:'s| has)|in other words|put (?:it )?another way|let me say that again|think about it this way)\b/i;
+// Looser than sameWord: "grocery" / "groceries", "shop" / "shopping" (the same start, all but the last two letters).
+const sameStem = (a, b) => {
+  if (a === b) return true;
+  const n = Math.min(a.length, b.length);
+  if (n < 4) return false;
+  let c = 0;
+  while (c < n && a[c] === b[c]) c++;
+  return c >= Math.max(4, n - 2);
+};
+export function retoldAfterMarker(lines, from, to, usable = () => true) {
+  const out = [];
+  for (let m = from + 1; m <= to; m++) {
+    if (!usable(m) || !RETELL.test(String(lines[m].text).trim())) continue;
+    const first = [];
+    for (let k = m - 1; k >= from && first.length < 5; k--) if (usable(k)) first.push(...sayTokens(lines[k].text));
+    const shared = new Set();
+    let end = m, told = 0;
+    for (let k = m + 1; k <= Math.min(to, m + 6); k++) {
+      if (!usable(k)) break;
+      const mine = sayTokens(lines[k].text);
+      const hits = mine.filter((x) => first.some((y) => sameStem(x, y)));
+      if (hits.length) { hits.forEach((h) => shared.add(h)); told++; end = k; }
+      else if (String(lines[k].text).trim().split(/\s+/).length <= 3) end = k; // "A ton."
+      else break;
+    }
+    if (told >= 2 && shared.size >= 2) { out.push([m, end]); m = end; }
+  }
+  return out;
+}
+// A line that starts a story or example: the over-length trim may not take it (IMG_4766 v6 N4 lost "Think about a
+// block of ice sitting in a freezer." and the reel then warmed a room with no ice in it).
+const STORY_OPEN = /^(?:so,?\s+)?(?:think about|think of|imagine|picture (?:this|a|an|the)|let'?s say|say you|suppose|here'?s an example|for example)\b/i;
+// The line after the payoff that finishes it ("So at the end of the month... they've already planted the seeds.").
+const CONSEQUENCE = /^(?:so|because|that'?s why|which means|that means|and that'?s (?:why|how))\b/i;
+// A lead's direct continuation ("...wasn't wasted. It was the heat that made 32 possible.").
+const PAIR_START = new Set(["it", "it's", "its", "that's", "thats", "because", "which"]);
+
 /**
  * One shape into a clip: kept ranges in source seconds (the lead first, then the body), the payoff's place in clip
  * time, or { problem } when a hard rule fails. Cold-open guard: a lifted lead line is taken out of the body, so the
  * retake cutter never sees it twice and deletes the opening (H1/H2, Nov 27).
  */
-export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = SHAPE_RULES.max, maxKeeps = SHAPE_RULES.maxKeeps, padIn = SHAPE_RULES.padIn, padOut = SHAPE_RULES.padOut, hook = "", regionIds = null, anchor = null } = {}) {
+export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = SHAPE_RULES.max, maxKeeps = SHAPE_RULES.maxKeeps, storySlack = SHAPE_RULES.storySlack, padIn = SHAPE_RULES.padIn, padOut = SHAPE_RULES.padOut, hook = "", regionIds = null, anchor = null } = {}) {
   const at = (id) => lines.findIndex((l) => l.id === id);
   const fi = at(shape.from), ti = at(shape.to), li = at(shape.lead), pi = at(shape.payoff);
   if (fi < 0 || ti < fi) return { problem: `unknown body ${shape.from}-${shape.to}` };
@@ -424,10 +561,14 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   const withSetup = (k) => {
     const alone = opener(lines[k], null, true);
     if (alone) return alone;
+    // A recap or an answer stays one with the lines before it in front: only a line that leans back is joined.
+    if (standsAloneProblem(lines[k].text)) return null;
     for (let j = k - 1; j >= Math.max(0, k - 2); j--) {
       if (readsChat(lines[j].text) || lines[k].end - lines[j].start > 15) break;
       const o = opener(lines[j], lines[j + 1], true);
       if (!o) continue;
+      // Setup that comes right after a question is its answer, and the question is not in the opening.
+      if (j > 0 && /\?["'”’)\]]*$/.test(String(lines[j - 1].text).trim())) continue;
       const text = [o.text, ...lines.slice(j + 1, k + 1).map((l) => l.text)].join(" ");
       // The joined opening must not still point at someone nobody named (N6: the lines before "what he calls it in
       // his book" do not open, so the lead moves on to another line that says the hook).
@@ -438,6 +579,58 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   };
   if (pi < 0) return { problem: "no payoff line" };
   if (dropIds.has(lines[pi].id) || pi < fi || pi > ti) return { problem: `the payoff ${shape.payoff} is not inside the kept lines` };
+  // Lines code takes out of the body whatever Claude kept (IMG_4766 v6, Nov 29): a signpost anywhere ("Here's the
+  // move.", "So the rule, the rule is this."), a false start, a line said again within three lines (the earlier, less
+  // finished one goes), and every telling of a retold story but the one Claude lists first. Never the payoff. They
+  // come back only when the clip would otherwise run under the minimum.
+  const cut = new Map();
+  const kept = (k) => k >= fi && k <= ti && !dropIds.has(lines[k].id) && !cut.has(k);
+  for (let k = fi; k <= ti; k++) {
+    if (!kept(k) || k === pi) continue;
+    if (loneSetup(lines[k].text)) cut.set(k, "signpost");
+    else if (falseStart(lines[k], lines[k + 1])) cut.set(k, "false start");
+  }
+  for (let a = fi; a <= ti; a++) {
+    if (!kept(a)) continue;
+    for (let b = a + 1; b <= Math.min(ti, a + 3); b++) {
+      if (!kept(b) || !sameSaying(lines[a].text, lines[b].text)) continue;
+      const gone = a === pi ? b : a;
+      if (gone !== pi) cut.set(gone, "said twice");
+      break;
+    }
+  }
+  const tellings = (Array.isArray(shape.retold) ? shape.retold : []).map((t) => (Array.isArray(t) ? [at(t[0]), at(t[1])] : null))
+    .filter((t) => t && t[0] >= fi && t[1] <= ti && t[1] >= t[0] && t[1] - t[0] < 12);
+  if (tellings.length >= 2) {
+    const [keep, ...again] = tellings;
+    for (const [a, b] of again) {
+      if ((a <= keep[1] && b >= keep[0]) || (pi >= a && pi <= b)) continue; // overlaps the kept telling, or holds the payoff
+      for (let k = a; k <= b; k++) if (kept(k)) cut.set(k, "story told twice");
+    }
+  } else {
+    for (const [a, b] of retoldAfterMarker(lines, fi, ti, (k) => kept(k) || k === pi)) {
+      if (pi >= a && pi <= b) continue;
+      for (let k = a; k <= b; k++) if (kept(k)) cut.set(k, "story told twice");
+    }
+  }
+  // The lead keeps its direct continuation with it ("The heat you added at 31 wasn't wasted. It was the heat that made
+  // 32 possible."): split, the second half lands somewhere else in the body. Not when that line is the landing.
+  const paired = (lead) => {
+    if (!lead) return lead;
+    let [a, b] = lead.span || [at(lead.id), at(lead.id)];
+    let text = lead.text, grew = false;
+    // A lead that stops mid-sentence takes the rest of its sentence with it ("Nobody claps for Tuesday," was lifted
+    // without "but Tuesday is where it's built.", which then played 30 s later, Nov 29): up to two more lines.
+    for (let more = 0; more < 2 && lines[b + 1] && !END_MARK.test(String(lines[b].text).trim()) && !readsChat(lines[b + 1].text) && lines[b + 1].end - lead.start <= 14; more++) {
+      b++; text += ` ${lines[b].text}`; grew = true;
+    }
+    const n = b + 1, next = lines[n];
+    if (!lead.span && !grew && a !== pi && n >= fi && n <= ti && kept(n) && n !== pi && n !== pi - 1
+      && PAIR_START.has(firstWord(next.text)) && next.end - next.start <= 6 && next.end - lead.start <= 12 && !/\?["'”’)\]]*$/.test(String(next.text).trim())) {
+      b = n; text += ` ${next.text}`; grew = true;
+    }
+    return grew ? { ...lead, text, span: [a, b] } : lead;
+  };
   // The leads to try, best first. 1) The line in the region that says the hook and can open (the anchor first, then
   // the nearest to the body), lifted to the front, when Claude's lead does not say it: the hook names a claim and the
   // reel opens on the line that says it, even when that line is the payoff (the hand picks H5 and H6 do; the body
@@ -455,22 +648,32 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     const pool = (regionIds ? regionIds.map(at) : lines.map((_, k) => k).filter((k) => k >= fi && k <= ti))
       .filter((k) => k >= 0 && !readsChat(lines[k].text) && saysHook(lines[k].text, hook))
       .sort((x, y) => (y === ak) - (x === ak) || near(x) - near(y) || x - y);
-    for (const k of pool) { const o = withSetup(k); if (o) { tries.push({ lead: o, start: fi }); break; } }
+    for (const k of pool) { const o = withSetup(k); if (o) { tries.push({ lead: paired(o), start: fi }); break; } }
   }
-  if (own) tries.push({ lead: own, start: fi });
+  if (own) tries.push({ lead: paired(own), start: fi });
   let k0 = fi;
   while (k0 <= Math.min(ti, pi) && dropIds.has(lines[k0].id)) k0++;
   const stand = k0 <= Math.min(ti, pi) ? opener(lines[k0]) : null;
   if (stand && (!hook || saysHook(stand.text, hook)) && !tries.some((x) => x.lead.id === stand.id)) tries.push({ lead: stand, start: k0 });
   if (!tries.length) return { problem: `no line can open it (${why})` };
   let first = null;
+  // The code cuts come back when the clip would run under the minimum without them; the line after the payoff is
+  // given up when it makes the clip too long.
+  const fit = (lead, start, o = {}) => {
+    let a = assemble(lead, start, o);
+    if (a.problem && a.over && a.tail) a = assemble(lead, start, { ...o, tail: false });
+    if (a.problem && a.short && cut.size) { const b = assemble(lead, start, { ...o, keepCuts: true }); if (!b.problem) return b; }
+    return a;
+  };
   for (const { lead, start } of tries) {
-    let built = assemble(lead, start);
+    let built = fit(lead, start);
+    // A body that opens on its story ("Think about a block of ice...") may run a few seconds long before that line goes.
+    if (built.over && STORY_OPEN.test(lines[start].text)) { const roomy = fit(lead, start, { slack: storySlack }); if (!roomy.problem) built = roomy; }
     // With the claim lifted to the front, the setup lines at the start of the body can go when the clip runs long
     // (IMG_4766 N2: "The heat you added at 31 wasn't wasted." first made 68.5 s), down to a line that follows cleanly.
     for (let k = start + 1; built.over && k < pi; k++) {
       if (dropIds.has(lines[k].id) || (k >= (lead.span?.[0] ?? at(lead.id)) && k <= (lead.span?.[1] ?? at(lead.id))) || openerProblems(lines[k], lines[k + 1]).length) continue;
-      const shorter = assemble(lead, k);
+      const shorter = fit(lead, k);
       if (!shorter.over) built = shorter;
     }
     if (!built.problem) return built;
@@ -478,7 +681,7 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   }
   return first;
 
-  function assemble(lead, start, keepSetup = false, skipLine = null) {
+  function assemble(lead, start, { slack = 0, keepCuts = false, tail = true } = {}) {
     // The lead's lines: one, or a hook line with the setup it leans on.
     const [L0, L1] = lead.span || [at(lead.id), at(lead.id)];
     const inLead = (k) => k >= L0 && k <= L1;
@@ -486,17 +689,29 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     // The body ends on the payoff: the complete takeaway is the last thing said (two lines past it ran into the next
     // example on IMG_4766: "...what to practice. 'I feel like I'm not doing enough.' Feeling."). When the payoff is
     // the lifted lead, the body ends on the line before it.
-    const end = pi;
+    // One more line is kept after the payoff when it finishes it ("Top performer fills the pipeline where they're
+    // strong. So at the end of the month when they need two more deals, they've already planted the seeds."): inside
+    // Claude's body, a consequence, a full sentence, not a question or a signpost (v6 N3 ended one line early).
+    let end = pi;
+    const after = lines[pi + 1];
+    const tailed = tail && after && !inLead(pi) && pi + 1 <= ti && !dropIds.has(after.id) && !cut.has(pi + 1) && !inLead(pi + 1) && CONSEQUENCE.test(String(after.text).trim())
+      && END_MARK.test(String(after.text).trim()) && !/\?["'”’)\]]*$/.test(String(after.text).trim()) && !/\bhere'?s\b/i.test(after.text) && !loneSetup(after.text) && after.end - after.start <= 8;
+    if (tailed) end = pi + 1;
+    // The lead is not said again in the body: a line that repeats it (within four lines of it) goes with the code cuts.
+    const skip = new Set(keepCuts ? [] : [...cut.keys()].filter((k) => !inLead(k)));
+    if (!keepCuts) for (let k = Math.max(start, L0 - 4); k <= Math.min(end, L1 + 4); k++) if (!inLead(k) && k !== pi && lines.slice(L0, L1 + 1).some((l) => sameSaying(l.text, lines[k].text))) skip.add(k);
+    // The question the lead answered goes with it: "Why does this matter?" must not be left in front of some other
+    // line once "Because the biggest threat to consistency isn't a bad day." has moved to the front.
+    const asked = L0 - 1;
+    if (!keepCuts && lifted && asked >= start && asked !== pi && String(lines[asked].text).trim().split(/\s+/).length <= 8 && /\?["'”’)\]]*$/.test(String(lines[asked].text).trim())) skip.add(asked);
     const body = [];
-    for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k))) body.push(k);
-    // With the claim lifted to the front, a lone setup line right after it ("Start with a win." after "The best time to
-    // prospect... is immediately after a win.", IMG_4766 N3, Nov 29) only announces what was just said: it goes,
-    // unless the clip would then run under the minimum.
-    if (lifted && keepSetup !== true && body.length > 1 && body[0] !== pi && loneSetup(lines[body[0]].text)) {
-      const without = assemble(lead, start, true, body[0]);
-      if (!without.problem) return without;
+    for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k)) && !skip.has(k)) body.push(k);
+    // When the payoff is the lifted lead, the body must not end on a short line that leans on it ("One change, keep
+    // your floor. That's like one of the biggest things.", v6 N7).
+    while (lifted && inLead(pi) && body.length > 2) {
+      const last = String(lines[body.at(-1)].text).trim();
+      if (last.split(/\s+/).length <= 8 && (LEANS.has(firstWord(last)) || loneSetup(last))) body.pop(); else break;
     }
-    if (skipLine != null) body.splice(body.indexOf(skipLine), 1);
     // Runs of consecutive kept lines become ranges; the lead is its own range when lifted.
     const runs = [];
     if (lifted) runs.push(Array.from({ length: L1 - L0 + 1 }, (_, n) => L0 + n));
@@ -512,7 +727,7 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
       for (let r = lifted ? 2 : 1; r < runs.length; r++) {
         if (lifted && runs[r - 1].at(-1) < L0 && runs[r][0] > L1) continue;
         // Never bring the live room back to save a range.
-        if (lines.slice(runs[r - 1].at(-1) + 1, runs[r][0]).some((l) => readsChat(l.text))) continue;
+        if (lines.slice(runs[r - 1].at(-1) + 1, runs[r][0]).some((l, n) => readsChat(l.text) || skip.has(runs[r - 1].at(-1) + 1 + n))) continue;
         const g = lines[runs[r][0]].start - lines[runs[r - 1].at(-1)].end;
         if (g < gap) { gap = g; best = r; }
       }
@@ -534,8 +749,8 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     const length = keeps.reduce((n, k) => n + (k.end - k.start), 0);
     // A trimmed lead lost its list word or filler, so it may come in up to a second under the minimum ("Like, just
     // kinda pause after it so it lands." made 35.0 s, trimmed 34.66 s).
-    if (length < min - (lead.trimmed ? 1 : 0)) return { problem: `${r3(length)} s kept, under ${min} s` };
-    if (length > max + 2) return { problem: `${r3(length)} s kept, over ${max} s`, over: lifted };
+    if (length < min - (lead.trimmed ? 1 : 0)) return { problem: `${r3(length)} s kept, under ${min} s`, short: true };
+    if (length > max + 2 + slack) return { problem: `${r3(length)} s kept, over ${max} s`, over: lifted, tail: tailed };
     // Where the payoff lands in clip time.
     let t = 0, payoffTime = null;
     for (const k of keeps) {
@@ -544,11 +759,46 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
       t += k.end - k.start;
     }
     if (payoffTime == null) return { problem: "the payoff line was not kept" };
-    return { keeps: keeps.map(({ start, end }) => ({ start, end })), lifted, lead: lead.text, leadLine: lead.id, saysHook: !hook || saysHook(lead.text, hook), ...(lead.trimmed ? { trimmed: lead.trimmed } : {}), payoff: { line: lines[pi].text, time: payoffTime }, length: r3(length), dropped: [...dropIds] };
+    return { keeps: keeps.map(({ start, end }) => ({ start, end })), lifted, lead: lead.text, leadLine: lead.id, saysHook: !hook || saysHook(lead.text, hook), ...(lead.trimmed ? { trimmed: lead.trimmed } : {}), payoff: { line: lines[pi].text, time: payoffTime }, length: r3(length), dropped: [...dropIds],
+      ...(skip.size ? { cut: [...skip].sort((a, b) => a - b).map((k) => ({ line: lines[k].id, why: cut.get(k) || (k === L0 - 1 ? "the question the lead answers" : "repeats the lead") })) } : {}), ...(tailed ? { tail: lines[pi + 1].id } : {}) };
   }
 }
 
 /** Shapes into clips, best first, without overlapping kept ranges. */
+/** One shape built for its moment: the hook (Claude's rewrite when the region says it) and the clip or its problem. */
+export function shapeClip(s, m, r, lines, words, rules = {}) {
+  // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
+  // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
+  const rewrite = String(s.hook || "").trim();
+  const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
+  return { hook, built: buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor }) };
+}
+
+/**
+ * The shaping asked several times, settled per moment (IMG_4766, Nov 29). With the moments steady, the clips that
+ * still changed run to run were ideas near the 30 s floor: the same moment measured 31 s in two shapings and 17 s in
+ * a third, and "Play the hand you're dealt" (16 to 22 s of its own lines) came back stretched to 41 s one time in
+ * three. A moment is built only when more than half of the shapings that answered build into a clip, and then from
+ * the middle one by length (the shorter of two): never the most padded. A failed ask is no vote. Returns one shape per
+ * region: the chosen shaping, or `ok: false` with `why` for a moment voted out.
+ */
+export const SHAPE_ASKS = 3;
+export function majorityShapes({ moments, regions, rounds, lines, words, rules = {} }) {
+  const out = [];
+  regions.forEach((r, k) => {
+    if (!r) return;
+    // A reply without its labels (a batch that left out "payoff") is no answer, like a failed ask.
+    const answers = rounds.map((shapes) => (shapes || []).find((x) => Number(x.region) === k + 1)).filter((x) => x && (x.ok === false || (x.from && x.to && x.payoff)));
+    if (!answers.length) return;
+    const tried = answers.map((s) => ({ s, built: s.ok === false ? null : shapeClip(s, moments[k], r, lines, words, rules).built }));
+    const good = tried.filter((t) => t.built && !t.built.problem).sort((x, y) => x.built.length - y.built.length);
+    if (good.length * 2 > answers.length) return out.push({ ...good[Math.floor((good.length - 1) / 2)].s, region: k + 1, built: good.length, asked: answers.length });
+    const whys = tried.filter((t) => !(t.built && !t.built.problem)).map((t) => (t.built ? t.built.problem : `Claude: ${t.s.note || "the lesson never lands"}`));
+    out.push({ region: k + 1, ok: false, why: answers.length === 1 ? whys[0] : `${good.length} of ${answers.length} shapings made a clip (${[...new Set(whys)].join("; ")})` });
+  });
+  return out;
+}
+
 export function resolveShapes({ moments, regions, shapes, lines, words, count, dropped = [], rules = {} }) {
   const out = [];
   regions.forEach((r, k) => {
@@ -557,17 +807,14 @@ export function resolveShapes({ moments, regions, shapes, lines, words, count, d
     if (!r) return drop("no lines around the anchor");
     const s = (shapes || []).find((x) => Number(x.region) === k + 1);
     if (!s) return drop("no shape came back");
-    if (s.ok === false) return drop(`Claude: ${s.note || "the lesson never lands"}`);
-    // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
-    // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
-    const rewrite = String(s.hook || "").trim();
-    const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
-    const built = buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor });
+    if (s.ok === false) return drop(s.why || `Claude: ${s.note || "the lesson never lands"}`);
+    const { hook, built } = shapeClip(s, m, r, lines, words, rules);
     if (built.problem) return drop(built.problem);
     const overlaps = out.some((o) => o.keeps.some((a) => built.keeps.some((b) => a.start < b.end && b.start < a.end)));
     if (overlaps) return drop("overlaps a better clip");
     out.push({ start: r3(Math.min(...built.keeps.map((x) => x.start))), end: r3(Math.max(...built.keeps.map((x) => x.end))), keeps: built.keeps, lifted: built.lifted, payoff: built.payoff, length: built.length,
-      hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] });
+      hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), ...(m.votes ? { votes: m.votes, asks: m.asks } : {}), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] });
   });
-  return out.sort((a, b) => b.score - a.score).slice(0, count);
+  // Moments more asks agreed on come first; within the same agreement, the higher score.
+  return out.sort((a, b) => (b.votes || 0) - (a.votes || 0) || b.score - a.score).slice(0, count);
 }

@@ -176,7 +176,7 @@ test("a trimmed lead may run up to a second under the minimum length", () => {
   assert.match(buildShape(shape, lines, words, { min: full.length + 1.5, max: 60 }).problem, /under/);
 });
 
-test("pass 2 never pads: the body starts where the idea starts, 30 s is the floor, and a short idea is given up", async () => {
+test("pass 2 never pads: the body starts where the idea starts, 30 s is the floor (measured by code), and a short idea is given up", async () => {
   const { SHAPE_RULES } = await import("../src/moments.mjs");
   assert.equal(SHAPE_RULES.min, 30);
   const prompt = shapesPrompt([{ ...shapeRegion(lines, id("claim")), hook: "the heat you added was never *wasted*" }]);

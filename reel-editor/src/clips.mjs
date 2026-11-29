@@ -11,7 +11,7 @@ import { log, warn, readJSON, writeJSON, ensureDir, run, r3, slug } from "./util
 import { reframeClip, describeLayout } from "./speakers.mjs";
 import { audioEnvelope } from "./cuts.mjs";
 import { snapClipWindows } from "./reel-edges.mjs";
-import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, SHAPE_RULES } from "./moments.mjs";
+import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS } from "./moments.mjs";
 
 /**
  * One long video (a live, a training, a podcast) into several reels. The whole thing is transcribed once, headless
@@ -247,27 +247,41 @@ async function pickCleanEdges({ input, words, duration, count, voice, workDir })
  * (lead, body, lines to leave out, payoff) by line label; code builds up to three kept ranges, enforces the hard rules
  * (no opener that refers back or reads the chat, the payoff inside, 35-60 s) and drops what fails. Two Claude calls.
  */
-async function pickShapes({ input, words, duration, count, voice, workDir }) {
+export async function pickShapes({ input, words, duration, count, voice, workDir, deps = {} }) {
   const lines = sentenceLines(words);
   let energy = [];
   try { energy = lineEnergy(lines, await audioEnvelope(input)); } catch {}
   log(`clips: ${lines.length} lines, ${energy.filter((e) => e.tag).length} with raised energy; Claude is finding the moments…`);
-  const r1 = firstJSON(await claudeText(momentsPrompt({ lines, energy, count, duration, voice, minLen: SHAPE_RULES.min, maxLen: SHAPE_RULES.max }), { timeoutMs: 600000 }));
-  const moments = (r1.moments || []).filter((m) => lines.some((l) => l.id === m.anchor)).sort((a, b) => (b.score || 0) - (a.score || 0)).slice(0, count * 3);
+  // The moment pick is asked several times at once and merged: one ask picks different moments run to run.
+  const asks = Math.max(1, Math.min(5, Math.round(Number(process.env.REEL_CLIPS_PASSES) || MOMENT_PASSES)));
+  const prompt = momentsPrompt({ lines, energy, count, duration, voice, minLen: SHAPE_RULES.min, maxLen: SHAPE_RULES.max });
+  const ask = deps.claudeText || claudeText;
+  const settled = await Promise.allSettled(Array.from({ length: asks }, async () => firstJSON(await ask(prompt, { timeoutMs: 600000 })).moments || []));
+  const runs = settled.filter((r) => r.status === "fulfilled").map((r) => r.value);
+  for (const r of settled) if (r.status === "rejected") warn(`clips: one moment ask failed (${String(r.reason?.message || r.reason).split("\n")[0]})`);
+  if (!runs.length) throw settled[0].reason;
+  const moments = mergeMoments(runs, lines, { limit: count * 3, alternateFor: count * 2 });
   if (!moments.length) throw new Error("Claude found no moments with a valid line label");
+  const agreed = moments.filter((m) => !m.alternateOf && m.votes > 1).length;
+  log(`clips: ${runs.length} asks found ${moments.filter((m) => !m.alternateOf).length} moments, ${agreed} in more than one ask (${moments.filter((m) => m.alternateOf).length} with a second reading to fall back on)`);
   // Each region carries its hook, so pass 2 opens on the line that says it.
   const regions = moments.map((m) => { const r = shapeRegion(lines, m.anchor); return r && { ...r, hook: m.hook }; });
   const usable = regions.filter(Boolean);
   log(`clips: ${moments.length} moments; Claude is shaping each one (claim first, the body in order, the payoff inside)…`);
-  const r2 = await askShapes(usable, async (prompt) => firstJSON(await claudeText(prompt, { timeoutMs: 600000 })), {
-    onFail: (e, from, to) => warn(`clips: Claude gave no shapes for moments ${from}-${to} (${e.message}); those are dropped`),
-  });
+  // The shaping is asked several times at once too, and each moment is settled by its majority (majorityShapes).
+  const shapeAsks = Math.max(1, Math.min(5, Math.round(Number(process.env.REEL_CLIPS_SHAPE_PASSES) || SHAPE_ASKS)));
   const order = regions.map((r, k) => (r ? k : -1)).filter((k) => k >= 0);
-  const shapes = r2.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 }));
+  const tries = await Promise.allSettled(Array.from({ length: shapeAsks }, () => askShapes(usable, async (prompt) => firstJSON(await ask(prompt, { timeoutMs: 600000 })), {
+    onFail: (e, from, to) => warn(`clips: Claude gave no shapes for moments ${from}-${to} in one ask (${e.message})`),
+  })));
+  const rounds = tries.filter((t) => t.status === "fulfilled").map((t) => t.value.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 })));
+  if (!rounds.length) throw tries[0].reason;
+  const shapes = majorityShapes({ moments, regions, rounds, lines, words });
+  log(`clips: ${rounds.length} shapings of each moment: ${shapes.filter((x) => x.ok !== false).length} build in most of them, ${shapes.filter((x) => x.ok === false).length} do not`);
   const dropped = [];
   const clips = resolveShapes({ moments, regions, shapes, lines, words, count, dropped });
   log(`clips: ${clips.length} shaped clip${clips.length === 1 ? "" : "s"} (${clips.filter((c) => c.saysHook).length} opening on the line that says the hook, ${clips.filter((c) => c.lifted).length} with the claim moved first, ${clips.filter((c) => c.keeps.length > 1).length} from more than one range)${dropped.length ? `; dropped ${dropped.length}: ${dropped.map((d) => `"${d.hook}" (${d.why})`).join(", ")}` : ""}`);
-  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", moments, shapes, dropped, lines: lines.length });
+  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", asks: runs.map((r) => r.map((m) => ({ anchor: m.anchor, score: m.score }))), moments, shapes, shapeAsks: rounds, dropped, lines: lines.length });
   return clips;
 }
 
