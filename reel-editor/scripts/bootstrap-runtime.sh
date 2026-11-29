@@ -15,9 +15,15 @@ RT="$ROOT/runtime/$ID"
 WORK="$(mktemp -d "$ROOT/tmp/tools.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 plutil -extract runtime json -o "$WORK/runtime.json" "$MANIFEST"
+# The tools this folder holds, for comparing: HyperFrames ships inside the editor (its node_modules, which
+# runtime.mjs checks against runtime.json), not here, so a new HyperFrames pin with the same tools must not make a
+# finished tools folder look unfinished (2026-11-29: 0.9.104 kept rt-2026.11.23-1 and every reinstall stopped).
+# XML output sorts the keys, so the order a file was written in does not matter.
+tools_of() { cp "$1" "$2" && { plutil -remove hyperframes "$2" >/dev/null 2>&1 || true; } && plutil -convert xml1 "$2"; }
 
 # Check the actual installed bytes before running the downloaded Node on a resume.
-if [ -f "$RT/.tools-complete" ] && cmp -s "$WORK/runtime.json" "$RT/.runtime.json"; then
+if [ -f "$RT/.tools-complete" ] && [ -f "$RT/.runtime.json" ] && tools_of "$WORK/runtime.json" "$WORK/want.plist" &&
+   tools_of "$RT/.runtime.json" "$WORK/have.plist" && cmp -s "$WORK/want.plist" "$WORK/have.plist"; then
   for BIN in node npm npx; do
     [ "$(readlink "$RT/bin/$BIN")" = "../node/bin/$BIN" ] || fail "The installed tools links have changed. Ask for help repairing the tools."
   done
