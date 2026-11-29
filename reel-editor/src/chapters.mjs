@@ -56,7 +56,11 @@ export function normalizeStructure(raw, sentences, duration, { minChapter = 10, 
     .map((c) => ({ start: at(c.sentence), title: clean(c.title, 48) }))
     .filter((c) => Number.isFinite(c.start) && c.title)
     .sort((a, b) => a.start - b.start);
-  if (chapters.length) chapters[0].start = 0;
+  // YouTube needs the first chapter at 0:00. A first topic inside the opening gap is the opening and moves to 0:00;
+  // a first topic further in keeps its own time and the opening gets a chapter of its own (2026-11-29: forcing a
+  // later topic to 0:00 put its title on the opening).
+  if (chapters.length && chapters[0].start <= Math.max(minChapter, minGapChapters)) chapters[0].start = 0;
+  else if (chapters.length) chapters.unshift({ start: 0, title: clean(String(raw.promise || "").replace(/\*/g, ""), 48) || "Start here" });
   const kept = [];
   for (const c of chapters) {
     const prev = kept[kept.length - 1];
@@ -113,9 +117,10 @@ export function descriptionText(structure, { duration, booking = "" } = {}) {
   const lines = [];
   if (structure.description) lines.push(structure.description, "");
   if (booking) lines.push(booking, "");
-  if (structure.chapters.length >= 3) {
+  const chapters = validChapters(structure.chapters, duration).chapters;
+  if (chapters.length) {
     lines.push("Chapters");
-    for (const c of structure.chapters) lines.push(`${fmt(c.start)} ${c.title}`);
+    for (const c of chapters) lines.push(`${fmt(c.start)} ${c.title}`);
     lines.push("");
   }
   if (structure.hashtags.length) lines.push(structure.hashtags.join(" "));
@@ -139,6 +144,44 @@ export function srtText(groups) {
   }
   if (cur) cues.push(cur);
   return cues.map((c, i) => `${i + 1}\n${ts(c.start)} --> ${ts(c.end)}\n${c.text}\n`).join("\n") + "\n";
+}
+
+/**
+ * Caption groups for the CC track straight from the spoken words, punctuation kept (the burned-in caption grouper
+ * strips it): up to `per` words, a new group after a pause over `maxGap` s or a sentence end.
+ */
+export function srtGroups(words, { per = 4, maxGap = 0.7 } = {}) {
+  const groups = [];
+  let cur = null;
+  for (const w of words || []) {
+    const text = String(w?.text ?? "").trim();
+    if (!text || !Number.isFinite(+w.start)) continue;
+    const start = +w.start, end = Number.isFinite(+w.end) && +w.end > start ? +w.end : start + 0.3;
+    if (cur && (cur.words.length >= per || start - cur.end > maxGap || /[.?!]["”')]*$/.test(cur.words.at(-1)))) { groups.push(cur); cur = null; }
+    if (!cur) cur = { start, end, words: [] };
+    cur.words.push(text); cur.end = end;
+  }
+  if (cur) groups.push(cur);
+  return groups.map((g) => ({ start: r3(g.start), end: r3(g.end), text: g.words.join(" "), words: g.words }));
+}
+
+/** Problems YouTube or a viewer would hit in an SRT's cues: empty text, backwards or overlapping times, past the end. */
+export function srtProblems(srt, duration) {
+  const cues = String(srt).trim().split(/\n\s*\n/).filter(Boolean);
+  const sec = (t) => { const m = /(\d+):(\d+):(\d+),(\d+)/.exec(t); return m ? +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4] / 1000 : NaN; };
+  const out = [];
+  let prevEnd = -Infinity;
+  cues.forEach((cue, i) => {
+    const [, times = "", ...text] = cue.split("\n");
+    const [a, b] = times.split(" --> ").map(sec);
+    if (!text.join(" ").trim()) out.push(`cue ${i + 1} has no words`);
+    if (!(b > a)) out.push(`cue ${i + 1} ends before it starts`);
+    if (a < prevEnd - 0.001) out.push(`cue ${i + 1} overlaps the one before`);
+    if (Number.isFinite(duration) && b > duration + 0.5) out.push(`cue ${i + 1} runs past the end of the video`);
+    prevEnd = b;
+  });
+  if (!cues.length) out.push("no captions");
+  return out;
 }
 
 /** auto-editor's v3 timeline (Unlicense): the kept segments of the source, so Resolve or Premiere can take over. */
@@ -179,8 +222,30 @@ export async function thumbnailFrames(video, duration, outDir, { count = 3, pers
   return files;
 }
 
-/** End-screen plan: the last 20 s stay clean; one recommendation plus subscribe. */
+/**
+ * YouTube's chapter rules checked against the finished cut (saved, hand-edited or recut structures included): the first
+ * at 0:00, ascending, at least 3, each at least `min` seconds long, none starting past the end. Returns the chapters
+ * YouTube will accept, or none, and why.
+ */
+export function validChapters(chapters, duration, { min = 10 } = {}) {
+  const list = (Array.isArray(chapters) ? chapters : []).filter((c) => Number.isFinite(+c?.start) && String(c?.title || "").trim());
+  const why = (reason) => ({ chapters: [], reason });
+  if (list.length < 3) return why(list.length ? `only ${list.length} chapter${list.length === 1 ? "" : "s"} (YouTube needs 3)` : "no chapters");
+  if (+list[0].start !== 0) return why("the first chapter is not at 0:00");
+  for (let i = 0; i < list.length; i++) {
+    const end = i + 1 < list.length ? +list[i + 1].start : duration;
+    if (!Number.isFinite(end)) return why("the video length is unknown");
+    if (end - +list[i].start < min) return why(`chapter ${i + 1} "${list[i].title}" is under ${min} s`);
+  }
+  return { chapters: list, reason: "" };
+}
+
+/** YouTube shows end screens only on videos of at least 25 s. */
+export const END_SCREEN_MIN = 25;
+
+/** End-screen plan: the last 20 s stay clean; one recommendation plus subscribe. A video under 25 s gets none. */
 export function endScreenPlan(duration, { seconds = 20 } = {}) {
+  if (!(duration >= END_SCREEN_MIN)) return { start: null, end: r3(duration || 0), elements: [], note: `No end screen: YouTube needs a video of at least ${END_SCREEN_MIN} s.` };
   const start = r3(Math.max(0, duration - seconds));
   return { start, end: r3(duration), elements: [{ type: "video", source: "best_for_viewer", position: "right" }, { type: "subscribe", position: "left" }], note: "Set in YouTube Studio: End screen -> start at the time above. The video keeps the last 20 s free of overlays." };
 }

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
-import { CARDS as BATCH } from "../src/pro-cards/proof-2.mjs";
+import { CARDS as BATCH, lineChartStartY } from "../src/pro-cards/proof-2.mjs";
 import { CARDS } from "../src/pro-cards/index.mjs";
 import { groundCard, groundProOverlay, proSize, PRO_RECTS, PRO_MOTION, proPrompt } from "../src/pro.mjs";
 import { renderProOverlay, proCSS, proTimeline } from "../src/pro-render.mjs";
@@ -178,7 +178,7 @@ test("scoreboard waits for both scores, awards only the winner and leaves ties n
 test("line chart draws only its two earned endpoints and the gauge maps spoken percentages", () => {
   const chart = render("line-chart");
   assert.equal(matching(chart, ".chart-line")[0].args[3], chart.o.slots.end[0].at);
-  assert.match(chart.html, /d="M24 116L632 20"/);
+  assert.match(chart.html, /d="M24 74L632 20"/, "20% to 40%: the start sits at half the end's height (drawn to scale, 2026-11-29)");
   assert.equal((chart.html.match(/<circle/g) || []).length, 2);
   for (const [value, x2, y2] of [["0%", 60, 164], ["50%", 180, 44], ["100%", 300, 164], ["75%", 264.853, 79.147], ["seventy five percent", 264.853, 79.147]]) {
     const r = render("gauge", { value }), call = matching(r, ".gauge-needle")[0];
@@ -275,4 +275,11 @@ test("vendored GSAP gives identical proof states on forward, reverse and shuffle
   const frames = Array.from({ length: 420 }, (_, i) => i), forward = frames.map(snapshot);
   for (const frame of frames.toReversed()) assert.deepEqual(snapshot(frame), forward[frame], `reverse ${frame}`);
   for (let i = 0; i < frames.length; i++) { const frame = i * 137 % frames.length; assert.deepEqual(snapshot(frame), forward[frame], `shuffled ${frame}`); }
+});
+
+test("line-chart: a small rise looks small and a big rise looks big (2026-11-29)", () => {
+  assert.equal(lineChartStartY(90, 100), 30.8, "90 to 100 is nearly flat");
+  assert.equal(lineChartStartY(20, 40), 74);
+  assert.equal(lineChartStartY(10, 100), 116, "kept above the axis");
+  assert.ok(lineChartStartY(90, 100) < lineChartStartY(50, 100) && lineChartStartY(50, 100) < lineChartStartY(10, 100));
 });

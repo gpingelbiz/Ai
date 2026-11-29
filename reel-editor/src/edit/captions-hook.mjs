@@ -37,15 +37,20 @@ export async function captionsHookStep({ cleanMeta, cleanScenes, cleanWords, cut
   // No hook given (a clip that was already cut, a raw drop): the opening line when it is a complete thought, else a
   // hook written the way `reel clips` writes them. Cutting the first words at a count made "...is, who" (Nov 27).
   let hookText = opts.hook;
+  let hookWritten = false; // a hook Claude wrote, not one Greg gave: the long-form promise may replace it (cards.mjs)
   if (preset.hook.enabled && !hookText && !opts.noAutoHook) {
     const auto = await autoHookText(cleanWords, { maxWords: preset.hook.pro ? 12 : preset.hook.maxWords || 8, cache: path.join(workDir, "hook-written.json"), fsx: fs, voice: readVoice({ style: preset }),
       // Tests never reach Claude: they inject deps.askHook, and node --test sets NODE_TEST_CONTEXT.
       ask: svc.askHook || (!process.env.NODE_TEST_CONTEXT && hasClaude() ? async (prompt) => firstJSON(await claudeText(prompt, { timeoutMs: 120000 })) : null) });
-    if (auto) { hookText = auto.text; log(`hook: ${auto.source}: "${auto.text.replace(/\*/g, "")}"`); }
+    if (auto) { hookText = auto.text; hookWritten = true; log(`hook: ${auto.source}: "${auto.text.replace(/\*/g, "")}"`); }
   }
   let hook = preset.hook.enabled ? (preset.hook.pro
     ? planProHook(cleanWords, { text: hookText, duration: preset.hook.duration, reelDuration: duration, measure: loadProMeasure(fontFile(preset, "Anton-Regular.ttf"), { size: 108, weight: 400, tracking: 0 }) })
     : pickHook(cleanWords, { text: hookText, maxWords: preset.hook.maxWords, duration: hookSeconds(preset.hook.duration, duration) })) : null;
+  // pickHook marks only its own opening-line pick as auto; a written hook arrives as given text. Mark it `written` (not
+  // `auto`, which also hides captions that repeat the hook) so a YouTube edit's structure promise can replace it
+  // instead of being thrown away (found 2026-11-29).
+  if (hook && hookWritten) hook.written = true;
   if (hook && !preset.hook.pro) Object.assign(hook, hookWords(hook.text, dict));
   if (hook && cleanScenes) hook.duration = Math.min(hook.duration, cleanScenes[0].end - hook.start);
   let zooms = []; // planned after the cards and cutaways are known, so punch-ins never land under them

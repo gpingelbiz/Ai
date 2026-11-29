@@ -357,9 +357,11 @@ if [ "$MODE" = youtube ]; then
   mkdir -p "$DONE"
   folder="$(create_reel_folder "$DONE" "$REELS/videos" YouTube)"
   label="$(basename "$folder")"
+  # The master check notes, like every other delivery (the youtube branch skipped them until 2026-11-29).
+  failed_prefix="$(deliver_master "$work" "$folder")"
   used_hook=$(node -e 'try{const p=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));process.stdout.write((p.hook&&p.hook.text)||"")}catch(e){}' "$work/plan.json" 2>/dev/null || true)
   pretty=$(printf '%s' "$used_hook" | sed -E 's/\*//g; s/[?!]+ */ - /g; s#[/:"*<>|\\]##g; s/ +/ /g; s/^ +| +$//g; s/ -$//; s/\.+$//')
-  cp "$work/renders/$name.mp4" "$folder/${pretty:-$name}.mp4"
+  cp "$work/renders/$name.mp4" "$folder/${failed_prefix}${pretty:-$name}.mp4"
   for f in description.txt titles.txt captions.srt pinned_comment.txt endscreen.json edit.v3.json youtube.txt; do [ -f "$work/youtube/$f" ] && cp -f "$work/youtube/$f" "$folder/$f"; done
   for t in "$work"/youtube/thumbnails/Thumbnail*.png; do [ -f "$t" ] && cp -f "$t" "$folder/$(basename "$t")"; done
   [ -s "$work/review.txt" ] && cp -f "$work/review.txt" "$folder/check these words.txt"

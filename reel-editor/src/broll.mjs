@@ -317,9 +317,14 @@ export const STILL_PICKS_SCHEMA = {
   } } },
 };
 
+// The picture shape in words. A YouTube still asked for "a vertical 16:9 (1080x1920)" image (found 2026-11-29).
+export function stillShape(aspect = "9:16") {
+  return aspect === "9:16" ? "vertical 9:16 (1080x1920)" : aspect === "4:5" ? "portrait 4:5 (1080x1350)" : aspect === "16:9" ? "wide landscape 16:9 (1920x1080)" : aspect === "1:1" ? "square 1:1 (1080x1080)" : String(aspect);
+}
+
 function legacyStillInstructions({ aspect = "9:16", style = "", file, assignedFiles = false } = {}) {
   return [
-    `Use your image generation tool to draw each opening scene as a vertical ${aspect} (1080x1920) image. ${file ? `Save only ${file} in the current folder.` : assignedFiles ? "Save each image in the current folder using exactly the file name assigned in the picks below." : "Save broll-1.png, broll-2.png and so on in the current folder, in rank order."}`,
+    `Use your image generation tool to draw each opening scene as a ${stillShape(aspect)} image. ${file ? `Save only ${file} in the current folder.` : assignedFiles ? "Save each image in the current folder using exactly the file name assigned in the picks below." : "Save broll-1.png, broll-2.png and so on in the current folder, in rank order."}`,
     `Look for every image: ${STILL_STYLE}${style ? ` ${style}` : ""}`,
     "Draw the named subject big, with the complete action area above captions. No faces, lettering, numbers or logos. Never draw a weapon, hanging rope, neck contact or harm.",
     // Codex saves a generated image by copying it out of ~/.codex/generated_images, so it must be allowed that one command.

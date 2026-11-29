@@ -20,7 +20,7 @@ Four research passes on 2026-10-22 (editing craft, open-source tools, YouTube sp
 | Chapters | description timestamps, 00:00 first, >= 3, each >= 10 s, ascending | YouTube Help 9884579 |
 | End screen | last 5-20 s, video >= 25 s, <= 4 elements; one recommendation, not four | YouTube Help 6388789, AIR |
 | Delivery | MP4 fast-start, H.264 High, BT.709, 1080p 8 Mbps (12 at 50/60), 2160p 35-45 Mbps, AAC 48 kHz 384 kbps, -14 LUFS / -1 dBTP | YouTube Help 1722171 |
-| Thumbnail | 16:9, 1920x1080 or 3840x2160, < 2 MB; face ~1/3 of frame in 69% of breakouts, <= 4 words, high contrast, <= 3 elements | YouTube Help 72431, vidIQ 500-thumbnail study (June 2026), Paddy Galloway |
+| Thumbnail | 16:9, 1920x1080 or 3840x2160, up to 50 MB (YouTube Help 72431, read 2026-11-29; the old 2 MB limit is gone); face ~1/3 of frame in 69% of breakouts, <= 4 words, high contrast, <= 3 elements | YouTube Help 72431, vidIQ 500-thumbnail study (June 2026), Paddy Galloway |
 | Title / description | title <= 100 chars (key words first), description <= 5,000, 3 hashtags shown | YouTube Help 57404, 6390658 |
 | Upload API | videos.insert: own bucket of 100/day; thumbnails.set 50 units, captions.insert 400; publishAt only on private | developers.google.com/youtube/v3 |
 
