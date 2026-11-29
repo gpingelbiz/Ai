@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { probe } from "./probe.mjs";
 import { transcribe, applyCorrections } from "./transcribe.mjs";
-import { resolveEngine } from "./review.mjs";
+import { engineLabel, localEngineOf, resolveEngine } from "./review.mjs";
 import { claudeText, firstJSON, hasClaude } from "./claude.mjs";
 import { hyperframesBin } from "./render.mjs";
 import { loadPreset, loadDictionary } from "./presets.mjs";
@@ -124,9 +124,10 @@ export async function makeClips(input, opts = {}) {
     words = readJSON(wordsPath).words;
     log(`reusing ${wordsPath} (${words.length} words)`);
   } else {
-    const eng = resolveEngine(preset.transcribe.engine);
-    log(`transcribing with ${eng === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.model})`}…`);
-    words = await transcribe(input, { engine: preset.transcribe.engine, model: preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: wordsPath, hyperframesBin: hyperframesBin() });
+    const local = localEngineOf(preset);
+    const eng = resolveEngine(preset.transcribe.engine, process.env, local);
+    log(`transcribing with ${engineLabel(eng, preset.transcribe.model)}…`);
+    words = await transcribe(input, { engine: preset.transcribe.engine, localEngine: local, model: preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: wordsPath, hyperframesBin: hyperframesBin() });
     words = applyCorrections(words, dict.corrections);
     writeJSON(wordsPath, { source: input, words });
   }

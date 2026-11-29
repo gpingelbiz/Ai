@@ -5,7 +5,7 @@ import { hyperframesBin } from "../render.mjs";
 import { log, r3, readJSON, warn, writeJSON } from "../util.mjs";
 import path from "node:path";
 import { readJSONSafe } from "./shared.mjs";
-import { resolveEngine, secondEngine } from "../review.mjs";
+import { engineLabel, localEngineOf, resolveEngine, secondEngine } from "../review.mjs";
 import { sceneAt } from "../stitch-scenes.mjs";
 
 /**
@@ -34,15 +34,16 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
     log(`reusing ${wordsPath} (${words.length} words); pass --force to re-transcribe`);
   } else {
     if (!meta.hasAudio) throw new Error("source has no audio track, nothing to transcribe (pass --transcript to supply words)");
-    const eng = resolveEngine(preset.transcribe.engine);
-    log(`transcribing with ${eng === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.model})`}…`);
+    const local = localEngineOf(preset);
+    const eng = resolveEngine(preset.transcribe.engine, process.env, local);
+    log(`transcribing with ${engineLabel(eng, preset.transcribe.model)}…`);
     const prompt = (dict.terms || []).slice(0, 40).join(", ");
     // The second opinion and the audio level run alongside the first transcript: each decodes the input on its own.
     let other = null;
     if (preset.transcribe.verify && !opts.noVerify) {
-      other = secondEngine(eng);
+      other = secondEngine(eng, process.env, local);
       if (other) {
-        log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`} (alongside)…`);
+        log(`second opinion from ${engineLabel(other, preset.transcribe.verifyModel || preset.transcribe.model)} (alongside)…`);
         const t1 = Date.now();
         early.second = svc.transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt, out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() })
           .then((w) => { early.secondSeconds = secs(t1); return w; })
@@ -53,17 +54,20 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
     if (trialOn(preset, opts) && (eng === "faster-whisper" || other === "faster-whisper")) {
       log("engine trial: whisper.cpp hears it too, recorded only (alongside)…");
       early.shadow = startShadow(svc, input, { language: preset.transcribe.language, prompt, out: path.join(workDir, "words-whisper-cpp.json") });
+      // What the trial needs to cut the reel the way the edit would (src/edit/cut-plan.mjs).
+      early.trialCuts = { duration: meta.duration, cuts: { ...preset.cuts, ...(opts.clipSource ? { endHold: Math.max(preset.cuts?.endHold || 0, 0.5 + 1 / (meta.fps || 30)) } : {}) } };
     }
     const t0 = Date.now();
     words = await svc.transcribe(input, {
       engine: preset.transcribe.engine,
+      localEngine: local,
       model: preset.transcribe.model,
       language: preset.transcribe.language,
       prompt: (dict.terms || []).slice(0, 40).join(", "),
       out: wordsPath,
       hyperframesBin: hyperframesBin(),
     });
-    primaryEngine = readJSON(wordsPath).engine || resolveEngine(preset.transcribe.engine);
+    primaryEngine = readJSON(wordsPath).engine || eng;
     early.primaryRaw = words;
     early.primarySeconds = secs(t0);
     log(`${words.length} words`);

@@ -4,16 +4,23 @@
  *
  *   node scripts/engine-trial-report.mjs [trial.jsonl ...] [--since 2026-11-29] [--json]
  *
- * Reads ~/Reels/.engine-trial/trial.jsonl by default; pass the Mini's copy too (scp it first) for both Macs. For
- * every reel scored against the main transcript it compares whisper.cpp with faster-whisper on word error rate, cut
- * points and caption starts, and counts failures. The verdict follows the plan: whisper.cpp holds up when it never
- * failed to run, its median word error rate is no more than half a point above faster-whisper's, and its cut points
- * and caption starts are at least as close. Then it can become the default in Greg's presets (never client kits).
+ * Reads ~/Reels/.engine-trial/trial.jsonl by default; pass the Mini's copy too (scp it first) for both Macs. Rows
+ * scored against the main transcript (Scribe, so MacBook reels; the Mini has no ElevenLabs key) decide it.
+ *
+ * The pass bar, set 2026-11-28 from ~/Reels/research/2026-11-28-whisper-metal/RESULTS.md (PASS_BAR):
+ *   - enough data: at least 5 scored reels, else "thin";
+ *   - words: whisper.cpp's median word error rate the same or better (no more than 0.1 point above faster-whisper's);
+ *   - timing: its median cut-point and caption-start distances no larger than faster-whisper's;
+ *   - clipped words: none (a silence cut from its words taking part of a word that today's cut plan keeps);
+ *   - failures: whisper.cpp failed on under 5% of all trial reels, both Macs.
+ * "pass" means whisper.cpp becomes the local engine in Greg's presets only (pingel-brand `transcribe.localEngine`).
  */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isMain } from "../src/util.mjs";
+
+export const PASS_BAR = Object.freeze({ minScored: 5, werSlack: 0.001, maxClipped: 0, maxFailRate: 0.05 });
 
 const median = (xs) => {
   const s = xs.filter((x) => x != null && Number.isFinite(x)).sort((a, b) => a - b);
@@ -22,7 +29,7 @@ const median = (xs) => {
   return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
 };
 
-export function summarize(rows, { since = null } = {}) {
+export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
   const use = rows.filter((r) => r?.schema === 1 && (!since || r.at >= since));
   const scored = use.filter((r) => r.reference && r.engines?.["whisper-cpp"]?.wer != null && r.engines?.["faster-whisper"]?.wer != null);
   const failed = use.filter((r) => r.engines?.["whisper-cpp"]?.error);
@@ -30,11 +37,24 @@ export function summarize(rows, { since = null } = {}) {
     const e = r.engines[engine];
     return key === "wer" ? e.wer : key === "seconds" ? e.seconds : e[key]?.medianMs;
   });
-  const side = (engine) => ({ wer: median(pick(engine, "wer")), cutMs: median(pick(engine, "cutPoints")), captionMs: median(pick(engine, "captionStarts")), seconds: median(pick(engine, "seconds")) });
+  const clipped = (engine) => scored.reduce((n, r) => n + (r.engines[engine].clippedWords?.count ?? 0), 0);
+  const side = (engine) => ({ wer: median(pick(engine, "wer")), cutMs: median(pick(engine, "cutPoints")), captionMs: median(pick(engine, "captionStarts")), seconds: median(pick(engine, "seconds")), clippedWords: clipped(engine) });
   const cpp = side("whisper-cpp"), fw = side("faster-whisper");
   const macs = [...new Set(use.map((r) => r.mac))];
-  const holds = scored.length >= 5 && failed.length === 0 && cpp.wer <= fw.wer + 0.005 && cpp.cutMs <= fw.cutMs && cpp.captionMs <= fw.captionMs;
-  return { reels: use.length, scored: scored.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), macs, whisperCpp: cpp, fasterWhisper: fw, holdsUp: holds, from: use[0]?.at || null, to: use.at(-1)?.at || null };
+  const failRate = use.length ? failed.length / use.length : 0;
+  const unclipped = scored.filter((r) => !r.engines["whisper-cpp"].clippedWords).length;
+  const misses = [];
+  if (scored.length < bar.minScored) misses.push(`only ${scored.length} scored reel${scored.length === 1 ? "" : "s"} (at least ${bar.minScored} needed)`);
+  else {
+    if (!(cpp.wer <= fw.wer + bar.werSlack)) misses.push(`more words wrong (${(cpp.wer * 100).toFixed(1)}% vs ${(fw.wer * 100).toFixed(1)}%)`);
+    if (!(cpp.cutMs <= fw.cutMs)) misses.push(`cut points further off (${cpp.cutMs} vs ${fw.cutMs} ms)`);
+    if (!(cpp.captionMs <= fw.captionMs)) misses.push(`caption starts further off (${cpp.captionMs} vs ${fw.captionMs} ms)`);
+    if (cpp.clippedWords > bar.maxClipped) misses.push(`${cpp.clippedWords} clipped word${cpp.clippedWords === 1 ? "" : "s"}`);
+    if (unclipped) misses.push(`${unclipped} scored reel${unclipped === 1 ? "" : "s"} without a clipped-word count`);
+  }
+  if (failRate >= bar.maxFailRate && failed.length) misses.push(`whisper.cpp failed on ${failed.length} of ${use.length} reels`);
+  const verdict = scored.length < bar.minScored ? "thin" : misses.length ? "fail" : "pass";
+  return { verdict, misses, reels: use.length, scored: scored.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), failRate: Math.round(failRate * 1000) / 1000, macs, whisperCpp: cpp, fasterWhisper: fw, holdsUp: verdict === "pass", from: use[0]?.at || null, to: use.at(-1)?.at || null, bar };
 }
 
 export function report(s) {
@@ -44,9 +64,11 @@ export function report(s) {
     `  words off:      whisper.cpp ${pct(s.whisperCpp.wer)}   faster-whisper ${pct(s.fasterWhisper.wer)}`,
     `  cut points:     whisper.cpp ${s.whisperCpp.cutMs ?? "?"} ms   faster-whisper ${s.fasterWhisper.cutMs ?? "?"} ms (median distance)`,
     `  caption starts: whisper.cpp ${s.whisperCpp.captionMs ?? "?"} ms   faster-whisper ${s.fasterWhisper.captionMs ?? "?"} ms`,
+    `  clipped words:  whisper.cpp ${s.whisperCpp.clippedWords}   faster-whisper ${s.fasterWhisper.clippedWords}`,
     `  time:           whisper.cpp ${s.whisperCpp.seconds ?? "?"} s   faster-whisper ${s.fasterWhisper.seconds ?? "?"} s (median per reel)`,
-    `  whisper.cpp failed to run: ${s.failed.length}${s.failed.length ? ` (${s.failed.map((f) => `${f.at.slice(0, 10)} ${f.mac}: ${f.why}`).join("; ")})` : ""}`,
-    s.holdsUp ? "  Verdict: it holds up. Make whisper.cpp the default local engine in Greg's presets only." : `  Verdict: not yet${s.scored < 5 ? ` (only ${s.scored} scored reel${s.scored === 1 ? "" : "s"}; at least 5 needed)` : ""}. Keep faster-whisper.`,
+    `  whisper.cpp failed to run: ${s.failed.length} of ${s.reels}${s.failed.length ? ` (${s.failed.map((f) => `${f.at.slice(0, 10)} ${f.mac}: ${f.why}`).join("; ")})` : ""}`,
+    s.verdict === "pass" ? "  Verdict: pass. Make whisper.cpp the local engine in Greg's presets only."
+      : `  Verdict: ${s.verdict}. Keep faster-whisper: ${s.misses.join("; ")}.`,
   ];
   return lines.join("\n");
 }
