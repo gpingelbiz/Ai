@@ -5,6 +5,7 @@ import { hyperframesBin } from "../render.mjs";
 import { log, warn } from "../util.mjs";
 import path from "node:path";
 import { readJSONSafe } from "./shared.mjs";
+import { recordTrial } from "../engine-trial.mjs";
 
 /**
  * Second opinion: a different transcription engine hears the same audio, and where the two disagree goes on the
@@ -38,5 +39,23 @@ export async function secondOpinionStep({ dict, early, input, opts, preset, prim
     if (second) second = applyCorrections(second, dict.corrections);
     review = { items: compareTranscripts(words, second, { minProb: preset.transcribe.minProb ?? 0.5 }), primaryEngine, secondEngineName: second ? other || "saved" : null };
   }
+  if (early.shadow) await finishTrial({ early, input, primaryEngine, workDir });
   return { review };
+}
+
+/**
+ * The whisper.cpp week: score whisper.cpp and faster-whisper against the main transcript (when faster-whisper was the
+ * second opinion) and record both. faster-whisper's words stay the ones the edit uses. Never throws.
+ */
+export async function finishTrial({ early, input, primaryEngine, workDir }) {
+  try {
+    const shadow = await early.shadow;
+    const localIsSecond = primaryEngine !== "faster-whisper";
+    const localWords = localIsSecond ? await early.second : early.primaryRaw;
+    const local = { engine: "faster-whisper", words: localWords || null, seconds: localIsSecond ? early.secondSeconds ?? null : early.primarySeconds ?? null };
+    const reference = localIsSecond && early.primaryRaw?.length ? { engine: primaryEngine, words: early.primaryRaw } : null;
+    recordTrial({ workDir, source: input, reference, local, shadow, log, warn });
+  } catch (e) {
+    warn(`engine trial not recorded: ${String(e.message).split("\n")[0]}`);
+  }
 }

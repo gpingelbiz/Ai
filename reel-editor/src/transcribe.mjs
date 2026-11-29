@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { run, writeJSON, r3, PKG_ROOT } from "./util.mjs";
 import { hyperframesBin as localHyperframes } from "./render.mjs";
+import { WHISPER_CPP, whisperCppWords } from "./whisper-cpp.mjs";
 
 const PY_SCRIPT = path.join(PKG_ROOT, "scripts", "transcribe_words.py");
 
@@ -103,7 +104,8 @@ export function applyCorrections(words, corrections = []) {
 
 /**
  * Transcribe to word timestamps.
- * engine: faster-whisper (local python, default) | elevenlabs (Scribe API) | hyperframes (whisper.cpp via the CLI)
+ * engine: faster-whisper (local python, default) | whisper-cpp (pinned whisper-cli on Metal, Greg's Macs, falls back to
+ * faster-whisper) | elevenlabs (Scribe API) | hyperframes (whisper.cpp via the HyperFrames CLI)
  */
 /**
  * Run the local transcriber and take its result as soon as it is written: on 2026-11-25 faster-whisper wrote its
@@ -166,7 +168,7 @@ export async function hyperframesWords(bin, input, { model = "small", language =
   }
 }
 
-export async function transcribe(input, { engine = "auto", model = "large-v3-turbo", language = "en", prompt = "", out, hyperframesBin, watch = false, timeoutMs = 300000 } = {}) {
+export async function transcribe(input, { engine = "auto", model = "large-v3-turbo", language = "en", prompt = "", out, hyperframesBin, watch = false, timeoutMs = 300000 } = {}, deps = {}) {
   const { resolveEngine } = await import("./review.mjs");
   const wanted = engine;
   engine = resolveEngine(engine);
@@ -178,7 +180,20 @@ export async function transcribe(input, { engine = "auto", model = "large-v3-tur
       engine = "faster-whisper";
     }
   }
-  let words;
+  let words, extra = {};
+  if (engine === "whisper-cpp") {
+    // Greg's local engine (2026-11-28). It never stops a reel: anything wrong falls back to faster-whisper, said why.
+    try {
+      const r = await (deps.whisperCpp || whisperCppWords)(input, { language, prompt });
+      words = normalizeWords(r.words);
+      extra = { whisperCpp: r.meta };
+    } catch (e) {
+      const why = String(e.message).split("\n")[0];
+      console.warn(`[reel] warning: whisper.cpp could not run (${why}); using faster-whisper`);
+      engine = "faster-whisper";
+      extra = { fallbackFrom: { engine: "whisper-cpp", why } };
+    }
+  }
   if (engine === "faster-whisper") {
     const python = process.env.REEL_PYTHON || "python3";
     const pin = whisperPin();
@@ -194,9 +209,10 @@ export async function transcribe(input, { engine = "auto", model = "large-v3-tur
     const bin = hyperframesBin || localHyperframes();
     if (process.env.REEL_CLIENT_MODE === "1" && /^(?:npx|npm)(?:\.cmd)?$/.test(path.basename(bin[0]))) throw new Error("The speech tool must use this kit's installed renderer. Run your kit's installer again.");
     words = await hyperframesWords(bin, input, { model, language });
-  } else {
+  } else if (engine !== "whisper-cpp") {
     throw new Error(`unknown transcription engine: ${engine}`);
   }
-  if (out) writeJSON(out, { engine, model, words });
+  if (engine === "whisper-cpp") model = WHISPER_CPP.model.file;
+  if (out) writeJSON(out, { engine, model, words, ...extra });
   return words;
 }
