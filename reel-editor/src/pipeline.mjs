@@ -65,6 +65,7 @@ import { wordsStep } from "./edit/words.mjs";
 import { readJSONSafe } from "./edit/shared.mjs";
 import { secondOpinionStep } from "./edit/second-opinion.mjs";
 import { wordFixStep } from "./edit/word-fix.mjs";
+import { cutPlanStep } from "./edit/cut-plan.mjs";
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
  *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
@@ -141,40 +142,9 @@ export async function runEdit(input, opts = {}, deps = {}) {
   // 1c. Word fix
   ({ words } = await wordFixStep({ dict, dictChanged, input, opts, preset, primaryEngine, reusedWords, review, sourceStat, svc, words, wordsPath, workDir }));
 
-  if (sourceScenes) words = words.filter((w) => !sceneAt(sourceScenes, w.start)?.silent);
-
   // 2. Cut plan
-  // A clip that is mostly not talking (a walk-up, a vlog shot, a room) has nothing to cut around: cutting the
-  // "silence" would leave only its few words ("Greg? Yeah" out of a 20 s walk-up came back as a 1 s reel).
-  const endingOverride = resolveEndingOverride(opts, words, readJSONSafe(path.join(workDir, "cuts.json")));
-  const quiet = mostlyNotTalking(words, meta.duration);
-  if (quiet && !opts.noCuts && endingOverride == null) log(`cuts: only ${words.length} word${words.length === 1 ? "" : "s"} spoken in ${r3(meta.duration)} s, keeping every frame (no talking to cut around)`);
-  const cutsOn = endingOverride != null || (!opts.noCuts && !quiet && words.length > 0 && (preset.cuts.silence !== "off" || preset.cuts.badTakes || preset.cuts.fillers));
-  let cuts = sourceScenes && cutsOn ? planSceneCuts(words, meta.duration, sourceScenes, { ...preset.cuts, ...(endingOverride != null ? { signOff: false } : {}) }) : cutsOn
-    ? planCuts(words, meta.duration, { ...preset.cuts, endAt: endingOverride, ...(opts.clipSource ? { endHold: Math.max(preset.cuts.endHold || 0, 0.5 + 1 / (meta.fps || 30)) } : {}) })
-    : { segments: [{ start: 0, end: r3(meta.duration) }], removed: [], originalDuration: r3(meta.duration), keptDuration: r3(meta.duration), words };
-  if (cutsOn && meta.hasAudio && preset.cuts.audioGuard !== false) {
-    const guarded = guardSilenceCuts(cuts, await early.envelope, meta.duration);
-    cuts = guarded.cuts;
-    if (guarded.restored) log(`audio check: kept sound in ${guarded.restored} cut${guarded.restored === 1 ? "" : "s"} the transcript timing would have clipped`);
-    if (guarded.noisy) warn("audio check: the room is noisy (fan, AC, traffic?), so most silence cuts were kept; the reel will run longer. A quieter room or --silence off avoids this");
-  }
-  // The master gate found dead air (a no-word stretch over 2 s): this edit cuts it (runEdit's gate retry below).
-  if (cutsOn && opts.cutGaps?.length) {
-    cuts = removeRanges(cuts, opts.cutGaps, "dead-air");
-    log(`cuts: ${opts.cutGaps.length} no-word stretch${opts.cutGaps.length === 1 ? "" : "es"} the master gate found taken out`);
-  }
-  if (sourceScenes && endingOverride != null) cuts = endSceneCuts(cuts, sourceScenes, endingOverride, meta.duration);
-  if (cutsOn) {
-    // Frame-aligned edges keep video and audio cutting at the same instants (no lip-sync drift over many cuts).
-    cuts.segments = snapSegments(cuts.segments, meta.fps || preset.render.fps || 30, meta.duration);
-    cuts.keptDuration = r3(cuts.segments.reduce((a, s) => a + (s.end - s.start), 0));
-  }
-  const cleanScenes = sourceScenes ? remapStitchScenes(endingOverride != null ? sourceScenes.filter((s) => s.start < cuts.segments.at(-1).end) : sourceScenes, cuts.segments) : null;
-  writeJSON(path.join(workDir, "cuts.json"), cuts);
-  const byReason = {};
-  for (const r of cuts.removed) byReason[r.reason] = (byReason[r.reason] || 0) + 1;
-  log(`cuts: ${cuts.removed.length} removed (${Object.entries(byReason).map(([k, v]) => `${v} ${k}`).join(", ") || "none"}), ${r3(meta.duration)}s → ${cuts.keptDuration}s`);
+  let cleanScenes, cuts, cutsOn, endingOverride;
+  ({ cleanScenes, cuts, cutsOn, endingOverride, words } = await cutPlanStep({ early, meta, opts, preset, sourceScenes, words, workDir }));
 
   // 3. Clean footage
   const cleanPath = path.join(workDir, "clean.mp4");
