@@ -63,6 +63,7 @@ import { loadProMeasure, splitProPhrases, markProKeywords, placeProCaptions } fr
 import { readMusicHistory, pickProTrack, recordProMusic, proMoodChoice, proMusicGain, proDuckingLane, limitProSfx, measureProLoudness, normalizeProDelivery } from "./pro-audio.mjs";
 import { wordsStep } from "./edit/words.mjs";
 import { readJSONSafe } from "./edit/shared.mjs";
+import { secondOpinionStep } from "./edit/second-opinion.mjs";
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
  *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
@@ -132,32 +133,8 @@ export async function runEdit(input, opts = {}, deps = {}) {
   // 1. Words
   let { dictChanged, early, primaryEngine, reusedWords, sourceStat, words, wordsPath } = await wordsStep({ dict, input, meta, opts, preset, sourceScenes, svc, workDir });
 
-  // 1b. Second opinion: a different engine hears the same audio; disagreements go into review.txt.
-  let review = null;
-  if (preset.transcribe.verify && !opts.transcript && !opts.noVerify && words.length) {
-    const other = secondEngine(primaryEngine || "faster-whisper");
-    const secondPath = path.join(workDir, "words-second.json");
-    let second = null;
-    if (early.second) second = await early.second;
-    else if (fs.existsSync(secondPath) && !opts.force && reusedWords) second = readJSONSafe(secondPath)?.words || null;
-    else if (other) {
-      log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`}…`);
-      try {
-        second = await svc.transcribe(input, {
-          engine: other,
-          model: preset.transcribe.verifyModel || preset.transcribe.model,
-          language: preset.transcribe.language,
-          prompt: (dict.terms || []).slice(0, 40).join(", "),
-          out: secondPath,
-          hyperframesBin: hyperframesBin(),
-        });
-      } catch (e) {
-        warn(`second opinion failed: ${String(e.message).split("\n")[0]}`);
-      }
-    }
-    if (second) second = applyCorrections(second, dict.corrections);
-    review = { items: compareTranscripts(words, second, { minProb: preset.transcribe.minProb ?? 0.5 }), primaryEngine, secondEngineName: second ? other || "saved" : null };
-  }
+  // 1b. Second opinion
+  let { review } = await secondOpinionStep({ dict, early, input, opts, preset, primaryEngine, reusedWords, svc, words, workDir });
   if (!words.length) warn("transcript is empty: no captions, no cuts");
 
   // 1c. Caption word fix (Claude, text only, against the dictionary) and forced alignment (ElevenLabs), so a fixed
