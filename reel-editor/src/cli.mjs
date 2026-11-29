@@ -53,7 +53,7 @@ Usage
   reel restyle <workdir> [--icons <dir>] [--out <dir>] [--repick] [--no-render]  the finished reel again in the glow look, in <workdir>-glow
   reel restyle <workdir> --look bold [--repick] [--no-render]  Greg's bold look, in <workdir>-bold
   reel render <workdir> [-o out.mp4] render the project in <workdir> again
-  reel transcribe <video> [-o words.json] [--engine auto|faster-whisper|elevenlabs|hyperframes] [--model large-v3-turbo]
+  reel transcribe <video> [-o words.json] [--engine auto|faster-whisper|whisper-cpp|elevenlabs|hyperframes] [--model large-v3-turbo]
   reel batch <folder> [options]     edit every video in a folder that has no render yet
   reel youtube <long video> [edit options]  the whole video for YouTube: cuts, chapters with title cards, re-hooks,
                                     sparse cards and b-roll, 112% punch-ins, end-screen-safe ending, and the package
@@ -109,6 +109,7 @@ Options (edit / batch)
   --scenes <file>          scene boundaries for a stitched master (30 fps JSON)
   --transcript <file>      skip ASR and use this words json / srt
   --engine <e>             auto (default: ElevenLabs Scribe when ELEVENLABS_API_KEY is set, else Whisper) | faster-whisper | elevenlabs | hyperframes
+                           | whisper-cpp (Greg's Macs: pinned whisper.cpp 1.9.6 on Metal, word timing mode; falls back to faster-whisper)
   --model <m>              whisper model: large-v3-turbo (default), small (fast, mis-hears more), large-v3
   --end-at <seconds>      trim at a finished timeline time using saved cuts.json
   --end-after "<phrase>"  trim after the last matching spoken phrase

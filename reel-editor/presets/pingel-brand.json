@@ -9,7 +9,9 @@
     "bg": "#0B0B0D"
   },
   "transcribe": {
-    "verify": true
+    "verify": true,
+    "_shadowEngine": "Greg 2026-11-28 \"Ok do it\": whisper.cpp hears every reel alongside faster-whisper for a week and is only recorded (engine-trial.json, ~/Reels/.engine-trial/trial.jsonl); client kits never run it",
+    "shadowEngine": "whisper-cpp"
   },
   "captions": {
     "enabled": true,

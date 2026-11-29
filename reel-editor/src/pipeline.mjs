@@ -5,6 +5,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { probe } from "./probe.mjs";
 import { transcribe } from "./transcribe.mjs";
+import { whisperCppWords } from "./whisper-cpp.mjs";
 import { applyCuts, audioEnvelope } from "./cuts.mjs";
 import { studioVoice } from "./studio.mjs";
 import { fixWords } from "./correct.mjs";
@@ -77,7 +78,7 @@ export const EDIT_SERVICES = Object.freeze({
   detectMirrored, detectFaces, makeCutout, makeCutoutBroll, makePopoutSlams, makePremise, makeTimeLabels, makeStructure,
   makeProGraphics, makeGraphics, makeEvidence, restyleBold, restyleGlow, composeProject, renderProject,
   scoreCoverFrames, makeCover, makeFrameCover,
-  chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline,
+  chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline, whisperCpp: whisperCppWords,
 });
 
 /** The services one edit uses: the real ones, with any of `deps` in their place. */

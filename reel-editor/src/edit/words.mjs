@@ -36,14 +36,25 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
     if (!meta.hasAudio) throw new Error("source has no audio track, nothing to transcribe (pass --transcript to supply words)");
     const eng = resolveEngine(preset.transcribe.engine);
     log(`transcribing with ${eng === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.model})`}…`);
+    const prompt = (dict.terms || []).slice(0, 40).join(", ");
     // The second opinion and the audio level run alongside the first transcript: each decodes the input on its own.
+    let other = null;
     if (preset.transcribe.verify && !opts.noVerify) {
-      const other = secondEngine(eng);
+      other = secondEngine(eng);
       if (other) {
         log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`} (alongside)…`);
-        early.second = svc.transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() }).catch((e) => { warn(`second opinion failed: ${String(e.message).split("\n")[0]}`); return null; });
+        const t1 = Date.now();
+        early.second = svc.transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt, out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() })
+          .then((w) => { early.secondSeconds = secs(t1); return w; })
+          .catch((e) => { warn(`second opinion failed: ${String(e.message).split("\n")[0]}`); return null; });
       }
     }
+    // The whisper.cpp week: it hears the same audio whenever faster-whisper does, and is only recorded (engine-trial.mjs).
+    if (trialOn(preset, opts) && (eng === "faster-whisper" || other === "faster-whisper")) {
+      log("engine trial: whisper.cpp hears it too, recorded only (alongside)…");
+      early.shadow = startShadow(svc, input, { language: preset.transcribe.language, prompt, out: path.join(workDir, "words-whisper-cpp.json") });
+    }
+    const t0 = Date.now();
     words = await svc.transcribe(input, {
       engine: preset.transcribe.engine,
       model: preset.transcribe.model,
@@ -53,6 +64,8 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
       hyperframesBin: hyperframesBin(),
     });
     primaryEngine = readJSON(wordsPath).engine || resolveEngine(preset.transcribe.engine);
+    early.primaryRaw = words;
+    early.primarySeconds = secs(t0);
     log(`${words.length} words`);
   }
   if (sourceScenes) words = words.filter((w) => !sceneAt(sourceScenes, w.start)?.silent);
@@ -73,6 +86,30 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
   try { const st = fs.statSync(input); sourceStat = { size: st.size, mtimeMs: Math.round(st.mtimeMs) }; } catch {}
   writeJSON(wordsPath, { source: input, sourceStat, engine: primaryEngine, words });
   return { dictChanged, early, primaryEngine, reusedWords, sourceStat, words, wordsPath };
+}
+
+const secs = (t) => Math.round((Date.now() - t) / 100) / 10;
+
+/**
+ * The whisper.cpp week runs only on a preset that asks for it, never in a client kit, and REEL_ENGINE_TRIAL=0 stops
+ * it. Inside the test runner it is off unless a test sets REEL_ENGINE_TRIAL=1, so test edits never land in the week.
+ */
+export function trialOn(preset, opts = {}, env = process.env) {
+  if (env.REEL_ENGINE_TRIAL === "0" || env.REEL_CLIENT_MODE === "1" || opts.noVerify) return false;
+  if (env.NODE_TEST_CONTEXT && env.REEL_ENGINE_TRIAL !== "1") return false;
+  return preset.transcribe?.shadowEngine === "whisper-cpp";
+}
+
+/** whisper.cpp alongside, as a promise that always resolves: its words (also saved to `out`) or the reason it failed. */
+export function startShadow(svc, input, { language, prompt, out }) {
+  const t = Date.now();
+  return Promise.resolve()
+    .then(() => svc.whisperCpp(input, { language, prompt }))
+    .then((r) => {
+      try { writeJSON(out, { engine: "whisper-cpp", model: r.meta?.model, ...r.meta, words: r.words }); } catch {}
+      return { engine: "whisper-cpp", words: r.words, meta: r.meta, seconds: r.meta?.seconds ?? secs(t) };
+    })
+    .catch((e) => ({ engine: "whisper-cpp", error: String(e.message).split("\n")[0], seconds: secs(t) }));
 }
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
