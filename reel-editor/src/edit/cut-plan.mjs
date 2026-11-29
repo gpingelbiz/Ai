@@ -1,5 +1,5 @@
 import { endSceneCuts, planSceneCuts, remapStitchScenes, sceneAt } from "../stitch-scenes.mjs";
-import { guardSilenceCuts, mostlyNotTalking, planCuts, removeRanges, snapSegments } from "../cuts.mjs";
+import { fitWordsToSound, guardSilenceCuts, mostlyNotTalking, planCuts, removeRanges, snapSegments } from "../cuts.mjs";
 import { log, r3, warn, writeJSON } from "../util.mjs";
 import path from "node:path";
 import { readJSONSafe } from "./shared.mjs";
@@ -7,8 +7,8 @@ import { resolveEndingOverride } from "../ending.mjs";
 
 /**
  * Cut plan: which parts of the recording to keep. Silences, bad takes and fillers come out by the preset's rules
- * (stitch scenes by their own plan), the audio level keeps sound the word timings would have clipped, gaps the
- * master gate found come out, an ending override (--end-at and the like) trims the end, and every edge snaps to a
+ * (stitch scenes by their own plan), a word timed over a pause is fitted to its sound, the audio level keeps sound
+ * the word timings would have clipped, gaps the master gate found come out, an ending override (--end-at and the like) trims the end, and every edge snaps to a
  * frame. A clip that is mostly not talking keeps every frame. Writes cuts.json. Returns the cuts, whether cutting
  * is on, the ending override, the stitch scenes on the cut timeline, and the words (silent stitch scenes dropped).
  */
@@ -21,6 +21,15 @@ export async function cutPlanStep({ early, meta, opts, preset, sourceScenes, wor
   const quiet = mostlyNotTalking(words, meta.duration);
   if (quiet && !opts.noCuts && endingOverride == null) log(`cuts: only ${words.length} word${words.length === 1 ? "" : "s"} spoken in ${r3(meta.duration)} s, keeping every frame (no talking to cut around)`);
   const cutsOn = endingOverride != null || (!opts.noCuts && !quiet && words.length > 0 && (preset.cuts.silence !== "off" || preset.cuts.badTakes || preset.cuts.fillers));
+  // A pause hidden inside one word's timing becomes a gap the silence rules can see (fitWordsToSound).
+  if (cutsOn && meta.hasAudio && preset.cuts.audioGuard !== false && preset.cuts.silence !== "off") {
+    const fit = fitWordsToSound(words, await early.envelope);
+    if (fit.fitted.length) {
+      words = fit.words;
+      const most = fit.fitted.reduce((a, f) => Math.max(a, (f.from[1] - f.from[0]) - (f.to[1] - f.to[0])), 0);
+      log(`audio check: ${fit.fitted.length} word${fit.fitted.length === 1 ? " was" : "s were"} timed over a pause (up to ${r3(most)} s, "${fit.fitted[0].text}" at ${r3(fit.fitted[0].from[0])} s); fitted to the sound, so the pause is cut like any other`);
+    }
+  }
   let cuts = sourceScenes && cutsOn ? planSceneCuts(words, meta.duration, sourceScenes, { ...preset.cuts, ...(endingOverride != null ? { signOff: false } : {}) }) : cutsOn
     ? planCuts(words, meta.duration, { ...preset.cuts, endAt: endingOverride, ...(opts.clipSource ? { endHold: Math.max(preset.cuts.endHold || 0, 0.5 + 1 / (meta.fps || 30)) } : {}) })
     : { segments: [{ start: 0, end: r3(meta.duration) }], removed: [], originalDuration: r3(meta.duration), keptDuration: r3(meta.duration), words };

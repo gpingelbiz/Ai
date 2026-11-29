@@ -264,7 +264,8 @@ test("5. the lead keeps its continuation, the story keeps its opening line, and 
   assert.equal(b.tail, "L010");
   assert.ok(text.endsWith("So keep adding heat on the days when nothing moves."));
   // A little over the maximum: the story's opening line stays (up to 4 s of slack), and the consequence goes first.
-  const over = buildShape(shape, lines, words, { ...opts, max: b.length - 5 });
+  // The maximum is judged on the playing length (pauses cut) since v8.
+  const over = buildShape(shape, lines, words, { ...opts, max: b.playing - 5 });
   assert.ok(!over.problem, over.problem);
   assert.match(said(words, over), /Think about a block of ice/);
   assert.equal(over.tail, undefined);

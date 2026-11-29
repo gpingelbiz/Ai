@@ -70,6 +70,14 @@ export function repeatedMotif(pick, recent = [], { window = 12, limit = 2 } = {}
   }
   return null;
 }
+/** Subjects the recent reels have used up: a pick showing one of these is refused (repeatedMotif), so Codex is told. */
+export function wornMotifs(recent = [], { window = 12, limit = 2 } = {}) {
+  const last = uniqueScenes(recent).slice(-window);
+  return Object.entries(BROLL_MOTIFS).filter(([, re]) => last.filter((s) => re.test(s)).length >= limit).map(([name]) => name);
+}
+const MOTIF_WORDS = { notebook: "a notebook, notepad, journal, checklist or legal pad", laptop: "a laptop, computer screen or monitor", headset: "a headset or headphones", phone: "a phone", pen: "a pen or pencil", car: "a car, a car key, a dealership or a parking lot", coffee: "coffee or a mug", calendar: "a calendar or planner" };
+// Other things to show, each with the motif it belongs to, so a used-up subject is never the suggestion.
+const OTHER_SUBJECTS = [["a car interior", "car"], ["a whiteboard"], ["a gym"], ["a door"], ["a calendar on a wall", "calendar"], ["keys"], ["a coffee counter", "coffee"], ["a city street"], ["a kitchen"], ["a stopwatch"]];
 export function rememberScenes(scenes, file = recentFile(), keep = 24, workDir) {
   const reel = workDir && path.resolve(workDir);
   const entries = recentEntries(file).filter((entry) => !reel || entry.reel !== reel);
@@ -353,7 +361,8 @@ function legacyPicksPrompt(options) {
 
 export function picksPrompt(options) {
   if (options.sourcesFirst) return legacyPicksPrompt(options);
-  const { candidates, transcript, hook, count, spacing = 6, duration = 1.5, minDuration = 1.2, maxDuration = 1.8, world, recent = [], minPicks = 0 } = options;
+  const { candidates, transcript, hook, count, spacing = 6, duration = 1.5, minDuration = 1.2, maxDuration = 1.8, world, recent = [], minPicks = 0, refusedBefore = [] } = options;
+  const worn = wornMotifs(recent);
   return `Choose photographic inserts for Greg Pingel's talking-head teaching reel. Read the full passage first. Plan only and reply with JSON. Use no tools and draw no images.
 
 ${minPicks ? `Return ${minPicks} to ${count} picks ranked strongest first, with at most two per 30 seconds. This reel is long enough that Greg wants at least one insert: find the single most concrete moment (an action, an object he names, a place, a result) even if it is modest, still never a cheesy symbol.` : `Return zero to ${count} picks ranked strongest first, with at most two per 30 seconds. Return {"picks":[]} if the lesson reads better with Greg on screen.`} Each shot must help the spoken line by showing evidence, one teachable action, or a visible consequence. Use ${duration}s by default (${minDuration}–${maxDuration}s). Leave ${spacing} seconds from one shot's END to the next START. Preserve reactions, admissions and the final instruction.
@@ -366,7 +375,7 @@ For each pick supply these fields:
 - camera: "room-24mm" for locations or wide rooms, or "detail-48mm" for desk, phone and hand details. light: one plausible source and its direction. signsOfUse: exactly two short, concrete signs of ordinary use.
 - endsAt and endsBefore: {line, wordIndex, text}, with zero-based indices and exact caption text. endsAt is the last payoff word, inclusive. endsBefore is the first unrelated word, exclusive.
 - duration: optional duration in seconds when the default needs adjusting. Omit file or set it to an empty string.
-${world ? `\nAdditional details about the speaker's world: ${world}\n` : ""}${recent.length ? `\nRecent scenes already posted. Do NOT repeat their main subject (if a notebook, checklist, laptop, headset or phone appears twice below, choose a different object, place or action, for example a car interior, a whiteboard, a gym, a door, a calendar on a wall, keys, a coffee counter, a city street):\n${uniqueScenes(recent).slice(-12).map((s) => `- ${s}`).join("\n")}\n` : ""}
+${world ? `\nAdditional details about the speaker's world: ${world}\n` : ""}${recent.length ? `\nRecent scenes already posted. Do NOT repeat their main subject (if a notebook, checklist, laptop, headset or phone appears twice below, choose a different object, place or action, for example ${OTHER_SUBJECTS.filter(([, m]) => !worn.includes(m)).map(([x]) => x).join(", ")}):\n${uniqueScenes(recent).slice(-12).map((s) => `- ${s}`).join("\n")}\n` : ""}${worn.length ? `\nUsed up: these subjects are already in two recent reels, and a pick that shows one is thrown away. Do not show ${worn.map((m) => MOTIF_WORDS[m] || m).join("; ")}.\n` : ""}${refusedBefore.length ? `\nYour earlier answer for this reel was refused. Choose a different moment and a different subject:\n${refusedBefore.map((r) => `- ${r}`).join("\n")}\n` : ""}
 Hook: ${hook || "(none)"}
 Whole passage: ${transcript || ""}
 
@@ -686,18 +695,33 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
   let valid = validateBrollPicks(picks, remaining, groups, timing, sourcesFirst ? settings : { rapidLists: false }, { onReject: reject, stock: sourcesFirst });
   // The floor: a reel long enough to need an insert, whose every pick was refused (a safety word, no room, a repeated
   // motif), asks Codex once more with those lines left out, so the insert is still something this reel says
-  // (IMG_4766 N6, Nov 29: its one pick was refused and the master check failed broll-present twice).
+  // (IMG_4766 N6, Nov 29: its one pick was refused and the master check failed broll-present twice). The second ask
+  // is told what was refused and why: asked blind, it drew a car again three times on Nov 29 and left no insert.
   if (!sourcesFirst && minPicks > 0 && !valid.length && picks.length + discarded.length > 0) {
     const refused = new Set([...picks, ...discarded.map((d) => d.pick)].map((p) => p.line));
     const others = remaining.filter((c) => !refused.has(c.i));
     if (others.length) {
+      const why = records.filter((r) => r.outcome === "rejected" && r.reason).map((r) => `line ${r.line}: ${r.reason}`);
       log(`b-roll: every pick was refused; asking Codex once more without line${refused.size === 1 ? "" : "s"} ${[...refused].join(", ")}`);
       try {
         const recentScenes = readRecent(recentFile(deps.env));
-        const again = (await codexPicks({ ...request, candidates: others }, { dir, exec })).filter((p) => !refused.has(p.line) && !repeatedMotif(p, recentScenes));
-        const base = records.length;
+        const answered = await codexPicks({ ...request, candidates: others, refusedBefore: why }, { dir, exec });
+        const base = records.length, no = [];
+        const again = answered.filter((p) => {
+          const motif = repeatedMotif(p, recentScenes);
+          const reason = refused.has(p.line) ? "the second ask used a refused line" : motif ? `repeats a recent ${motif} shot` : null;
+          if (reason) no.push({ pick: p, reason });
+          return !reason;
+        });
+        // Ranks follow the first ask's pattern: the usable picks first (validateBrollPicks numbers them), then the refused.
         again.forEach((p, i) => recordPick(p, base + i + 1));
+        for (const [i, { pick, reason }] of no.entries()) {
+          const rank = base + again.length + i + 1;
+          recordPick(pick, rank);
+          reject({ ...pick, rank }, reason);
+        }
         valid = validateBrollPicks(again, others, groups, timing, { rapidLists: false }, { onReject: reject, stock: false, rankFrom: base });
+        if (!valid.length) log(`b-roll: the second ask left no usable pick either (${answered.length ? `${answered.length} refused` : "Codex returned none"}); this reel gets no insert`);
       } catch (e) { warn(`b-roll: second pick failed: ${String(e.message).split("\n")[0]}`); }
     }
   }

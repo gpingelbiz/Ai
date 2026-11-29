@@ -9,7 +9,7 @@ import { loadPreset, loadDictionary } from "./presets.mjs";
 import { runEdit } from "./pipeline.mjs";
 import { log, warn, readJSON, writeJSON, ensureDir, run, r3, slug } from "./util.mjs";
 import { reframeClip, describeLayout } from "./speakers.mjs";
-import { audioEnvelope } from "./cuts.mjs";
+import { audioEnvelope, fitWordsToSound } from "./cuts.mjs";
 import { snapClipWindows } from "./reel-edges.mjs";
 import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS } from "./moments.mjs";
 
@@ -248,9 +248,16 @@ async function pickCleanEdges({ input, words, duration, count, voice, workDir })
  * (no opener that refers back or reads the chat, the payoff inside, 35-60 s) and drops what fails. Two Claude calls.
  */
 export async function pickShapes({ input, words, duration, count, voice, workDir, deps = {} }) {
+  let env = null;
+  try { env = await (deps.audioEnvelope || audioEnvelope)(input); } catch {}
+  // A pause timed inside one word is still a pause: fitted to the sound here, so lengths are measured without it.
+  if (env) {
+    const fit = fitWordsToSound(words, env);
+    if (fit.fitted.length) { words = fit.words; log(`clips: ${fit.fitted.length} word${fit.fitted.length === 1 ? "" : "s"} timed over a pause, fitted to the sound`); }
+  }
   const lines = sentenceLines(words);
   let energy = [];
-  try { energy = lineEnergy(lines, await audioEnvelope(input)); } catch {}
+  try { if (env) energy = lineEnergy(lines, env); } catch {}
   log(`clips: ${lines.length} lines, ${energy.filter((e) => e.tag).length} with raised energy; Claude is finding the moments…`);
   // The moment pick is asked several times at once and merged: one ask picks different moments run to run.
   const asks = Math.max(1, Math.min(5, Math.round(Number(process.env.REEL_CLIPS_PASSES) || MOMENT_PASSES)));
