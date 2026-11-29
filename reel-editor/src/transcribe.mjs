@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { run, writeJSON, r3, PKG_ROOT } from "./util.mjs";
 import { hyperframesBin as localHyperframes } from "./render.mjs";
@@ -132,6 +133,39 @@ export function runWatched(cmd, args, { out, timeoutMs = 300000, settleMs = 3000
   });
 }
 
+/**
+ * The HyperFrames speech engine (whisper.cpp through the CLI). `transcribe --json` prints a summary (ok, wordCount,
+ * transcriptPath) and writes the words to transcript.json in its project folder; it also patches caption HTML there.
+ * So each call gets its own temp folder, the words come from the file it names, and the engine and language are
+ * passed: "auto" can pick Parakeet, and "heygen" bills a plan (GitHub scan 2026-11-28, pick 2).
+ */
+export function hyperframesModel(model) {
+  if (/^large/.test(model)) return "large-v3";
+  return model.includes(".") || /^(small|medium)$/.test(model) ? model : `${model}.en`;
+}
+export async function hyperframesWords(bin, input, { model = "small", language = "en", runImpl = run } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reel-hf-transcribe-"));
+  try {
+    // --no-runtime-install: the CLI otherwise installs whisper.cpp itself (through Homebrew) on first use; installing
+    // software on a Mac is Greg's call, so a missing runtime is reported instead (REEL_HF_RUNTIME_INSTALL=1 allows it).
+    const install = process.env.REEL_HF_RUNTIME_INSTALL === "1" ? [] : ["--no-runtime-install"];
+    const args = [...bin.slice(1), "transcribe", input, "-d", dir, "--json", "--engine", "whisper", "--model", hyperframesModel(model), "--language", language, ...install];
+    const { out: o, err, code } = await runImpl(bin[0], args, { capture: true, allowFail: true });
+    const line = String(o).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("{")).at(-1);
+    if (!line) throw new Error(`hyperframes transcribe printed no JSON summary${code ? ` (exit ${code}${err ? `: ${String(err).trim().split("\n").at(-1)}` : ""})` : ""}`);
+    const meta = JSON.parse(line);
+    if (meta.ok === false) {
+      const why = meta.reason || meta.error || meta.message || "no reason given";
+      throw new Error(why === "whisper_unavailable" ? "the HyperFrames speech engine needs whisper.cpp, which is not installed on this Mac (REEL_HF_RUNTIME_INSTALL=1 lets the CLI install it)" : `hyperframes transcribe failed: ${why}`);
+    }
+    const file = meta.transcriptPath ? path.resolve(dir, meta.transcriptPath) : path.join(dir, "transcript.json");
+    if (!fs.existsSync(file)) throw new Error(`hyperframes transcribe wrote no words (${file})`);
+    return normalizeWords(JSON.parse(fs.readFileSync(file, "utf8")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export async function transcribe(input, { engine = "auto", model = "large-v3-turbo", language = "en", prompt = "", out, hyperframesBin, watch = false, timeoutMs = 300000 } = {}) {
   const { resolveEngine } = await import("./review.mjs");
   const wanted = engine;
@@ -159,11 +193,7 @@ export async function transcribe(input, { engine = "auto", model = "large-v3-tur
   } else if (engine === "hyperframes") {
     const bin = hyperframesBin || localHyperframes();
     if (process.env.REEL_CLIENT_MODE === "1" && /^(?:npx|npm)(?:\.cmd)?$/.test(path.basename(bin[0]))) throw new Error("The speech tool must use this kit's installed renderer. Run your kit's installer again.");
-    const m = model.includes(".") || model.startsWith("large") ? model : `${model}.en`;
-    const { out: o } = await run(bin[0], [...bin.slice(1), "transcribe", input, "-d", path.dirname(out), "--json", "--model", m], { capture: true });
-    const start = o.indexOf("{") >= 0 ? Math.min(...[o.indexOf("{"), o.indexOf("[")].filter((x) => x >= 0)) : -1;
-    if (start < 0) throw new Error("hyperframes transcribe returned no JSON");
-    words = normalizeWords(JSON.parse(o.slice(start)));
+    words = await hyperframesWords(bin, input, { model, language });
   } else {
     throw new Error(`unknown transcription engine: ${engine}`);
   }
