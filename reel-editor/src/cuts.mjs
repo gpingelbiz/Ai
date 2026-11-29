@@ -334,6 +334,52 @@ export function dropInaudibleWords(words, env, { below = 24, floor = -45, pad = 
   return { words: kept, dropped, cutoff: Math.round(cutoff), speech: Math.round(speech) };
 }
 
+/**
+ * A pause can hide inside one word's timing. The transcript starts a word where the last one ended and runs it to
+ * where it is said ("I" timed 5.24 to 7.06 s in an IMG_4766 clip, Nov 29: 1.7 s of room, then the word). The cutter
+ * only sees gaps between words, so that pause stayed in the reel. Here a word whose span holds `minQuiet` s or more
+ * with no sound is fitted to the side its sound is on (the side with more of it when both have some), keeping
+ * `margin` of room. The pause is then a gap like any other, and the silence rules and the audio check rule on it.
+ * Sound is judged the way guardSilenceCuts judges it: over the room level plus 12 dB, for 80 ms or more. A word with
+ * no sound at all is left alone (dropInaudibleWords rules on those).
+ * Returns { words, fitted: [{ text, from: [start, end], to: [start, end] }] }.
+ */
+export function fitWordsToSound(words, env, { minQuiet = 0.5, margin = 0.04, minLoud = 0.08, minDur = 0.08 } = {}) {
+  const db = env?.db || [], step = env?.step || 0.02;
+  if (!db.length || !Array.isArray(words) || !words.length) return { words, fitted: [] };
+  const sorted = [...db].sort((a, b) => a - b);
+  const loudDb = Math.min(-30, Math.max(-48, sorted[Math.floor(sorted.length * 0.1)] + 12));
+  const minRun = Math.max(1, Math.round(minLoud / step)), need = Math.round(minQuiet / step);
+  const fitted = [];
+  const out = words.map((w) => {
+    if (!(w.end - w.start >= minQuiet + minDur)) return w;
+    const i0 = Math.max(0, Math.floor(w.start / step)), i1 = Math.min(db.length, Math.ceil(w.end / step));
+    // A sound counts only when it lasts; one that runs past the word's edge is measured whole.
+    const sound = new Array(Math.max(0, i1 - i0)).fill(false);
+    let run = [];
+    for (let i = Math.max(0, i0 - minRun); i <= Math.min(db.length, i1 + minRun); i++) {
+      if (i < db.length && i < i1 + minRun && db[i] > loudDb) { run.push(i); continue; }
+      if (run.length >= minRun) for (const k of run) if (k >= i0 && k < i1) sound[k - i0] = true;
+      run = [];
+    }
+    let best = null, from = null;
+    for (let k = 0; k <= sound.length; k++) {
+      const quiet = k < sound.length && !sound[k];
+      if (quiet && from == null) from = k;
+      if (!quiet && from != null) { if (!best || k - from > best[1] - best[0]) best = [from, k]; from = null; }
+    }
+    if (!best || best[1] - best[0] < need) return w;
+    const before = sound.slice(0, best[0]).filter(Boolean).length, after = sound.slice(best[1]).filter(Boolean).length;
+    if (!before && !after) return w;
+    let start = w.start, end = w.end;
+    if (after >= before) start = Math.min(end - minDur, Math.max(w.start, (i0 + best[1]) * step - margin));
+    else end = Math.max(start + minDur, Math.min(w.end, (i0 + best[0]) * step + margin));
+    fitted.push({ text: w.text, from: [w.start, w.end], to: [r3(start), r3(end)] });
+    return { ...w, start: r3(start), end: r3(end) };
+  });
+  return { words: out, fitted };
+}
+
 export function mostlyNotTalking(words, duration) {
   if (!(duration >= 3)) return false;
   const spoken = (words || []).reduce((s, w) => s + Math.max(0, (w.end ?? 0) - (w.start ?? 0)), 0);

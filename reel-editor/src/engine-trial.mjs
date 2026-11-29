@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { planCuts, guardSilenceCuts } from "./cuts.mjs";
+import { planCuts, guardSilenceCuts, fitWordsToSound } from "./cuts.mjs";
 
 /**
  * The whisper.cpp week (Greg 2026-11-28, "Ok do it"): on Greg's reels the local engine's transcript stays the one the
@@ -94,12 +94,16 @@ export function scoreWords(refWords, hypWords) {
 }
 
 /**
- * Clipped words: cut the reel from these words the way the edit would (planCuts with the preset's cut settings, then
- * the audio guard), and list the main transcript's words that a silence cut takes more than 40 ms of while the cut
- * plan from the main transcript keeps them. Filler and bad-take cuts remove words on purpose and are not counted.
+ * Clipped words: cut the reel from these words the way the edit would (words fitted to their sound, planCuts with the
+ * preset's cut settings, then the audio guard), and list the main transcript's words that a silence cut takes more
+ * than 40 ms of while the cut plan from the main transcript keeps them. Filler and bad-take cuts remove words on
+ * purpose and are not counted.
  */
 export function clippedWords({ words, reference, duration, cuts = {}, envelope = null, plan = planCuts, guard = guardSilenceCuts }) {
   if (!words?.length || !reference?.length || !(duration > 0)) return null;
+  // Like the edit (cut-plan.mjs), words timed over a pause are fitted to their sound first: a cut inside the 1.7 s
+  // the main transcript gave to "I" takes none of the word.
+  if (envelope?.db?.length) { words = fitWordsToSound(words, envelope).words; reference = fitWordsToSound(reference, envelope).words; }
   const cutsOf = (w) => {
     const p = plan(w, duration, cuts);
     return (envelope?.db?.length ? guard(p, envelope, duration).cuts : p).removed;

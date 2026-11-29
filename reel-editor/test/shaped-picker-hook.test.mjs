@@ -87,14 +87,24 @@ test("the stand-in lead must say the hook: a story line that leans on the ice ne
   assert.match(built.problem, /no line can open it/);
 });
 
-test("a claim-first clip that runs long drops setup lines from the front of the body", () => {
-  const shape = { lead: id("setup"), from: id("story"), to: id("payoff"), drop: [], payoff: id("payoff"), ok: true };
-  const full = buildShape(shape, lines, words, { min: 10, max: 60, hook: "the heat you added was never *wasted*", regionIds: lines.map((l) => l.id), anchor: id("claim") });
-  const tight = buildShape(shape, lines, words, { min: 10, max: full.length - 8, hook: "the heat you added was never *wasted*", regionIds: lines.map((l) => l.id), anchor: id("claim") });
+test("a claim-first clip that runs long drops setup lines from the front of the body, never a story's opening line", () => {
+  const o = { min: 10, hook: "the heat you added was never *wasted*", regionIds: lines.map((l) => l.id), anchor: id("claim") };
+  // The maximum is judged on the playing length (pauses over 0.6 s cut to 0.3 s) since picker v8.
+  const shape = { lead: id("setup"), from: id("warm"), to: id("payoff"), drop: [], payoff: id("payoff"), ok: true };
+  const full = buildShape(shape, lines, words, { ...o, max: 60 });
+  assert.ok(clipText(full).includes(S.warm));
+  const tight = buildShape(shape, lines, words, { ...o, max: full.playing - 3 });
   assert.equal(tight.problem, undefined, tight.problem);
   assert.equal(tight.leadLine, id("claim"));
   assert.ok(tight.length < full.length);
-  assert.ok(!clipText(tight).includes(S.story), "the opening story line went first");
+  assert.ok(!clipText(tight).includes(S.warm), "the first setup line went first");
+  // A body that opens on its story is not trimmed from the front (IMG_4766 v7 B N5: with "Think about a block of
+  // ice..." gone the body began "For all that time,"). Too long by more than the story's slack, the shaping fails.
+  const story = { ...shape, from: id("story") };
+  const whole = buildShape(story, lines, words, { ...o, max: 60 });
+  assert.ok(clipText(whole).includes(S.story));
+  const long = buildShape(story, lines, words, { ...o, max: whole.playing - 9 });
+  assert.match(long.problem || "", /once pauses are cut\), over/);
 });
 
 test("a hook line that answers the line before it opens with that line", () => {
