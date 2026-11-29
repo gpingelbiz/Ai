@@ -89,6 +89,11 @@ export function hashFiles(app) {
   return files;
 }
 
+export function motionResult(out) {
+  if (!/^motion: same\s*$/m.test(String(out || ""))) throw new Error("The moving-footage test (scripts/golden-motion.mjs) must pass before a release can be built.");
+  return "same";
+}
+
 export function testCounts(unit, goldens) {
   const total = Number(unit.match(/^# tests (\d+)\s*$/m)?.[1]);
   const passed = Number(unit.match(/^# pass (\d+)\s*$/m)?.[1]);
@@ -121,6 +126,8 @@ export function buildRelease({ app = PKG_ROOT, id, run = command, now = new Date
   // No provider key reaches the tests or goldens: bin/reel.mjs skips .env.local under REEL_SKIP_ENV_LOCAL=1.
   const buildEnv = { ...process.env, REEL_SKIP_ENV_LOCAL: "1" };
   const tests = testCounts(run("npm", ["test"], { cwd: app, env: { ...buildEnv, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ""} --test-reporter=tap`.trim() } }), run(process.execPath, ["scripts/golden.mjs"], { cwd: app, env: buildEnv }));
+  // The moving-footage test (2026-11-28): real MP4 render, moving footage, an animated card and its sound on time.
+  tests.motion = motionResult(run(process.execPath, ["scripts/golden-motion.mjs"], { cwd: app, env: buildEnv }));
   run("/bin/bash", ["scripts/build-helpers.sh"], { cwd: app });
   assertClean(app, run);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "reel-release-"));
