@@ -102,7 +102,7 @@ Usage
                                     resolved brand tokens as JSON, reusable CSS, or validation problems
   reel presets                      list presets
   reel doctor                       check ffmpeg, whisper, hyperframes, chrome, keys
-  reel checkin [show|on|off]        client kits: the daily check-in to Greg (what it sends, turn it off or on)
+  reel checkin [show|on|off]        client kits: the check-in to Greg (what it sends, turn it off or on)
 
 Options (edit / batch)
   --out <dir>              work dir (default videos/<name>)

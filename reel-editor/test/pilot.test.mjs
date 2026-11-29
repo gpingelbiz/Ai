@@ -149,7 +149,8 @@ test("pilot homes get no keys or settings from the build shell", () => {
   process.env.ELEVENLABS_API_KEY = "fake-eleven-not-real-9";
   try {
     const env = pilotEnv("/tmp/home", "/tmp/root");
-    assert.deepEqual(Object.keys(env).sort(), ["HOME", "LANG", "LOGNAME", "PATH", "TMPDIR", "USER"]);
+    assert.deepEqual(Object.keys(env).sort(), ["HOME", "LANG", "LOGNAME", "PATH", "REEL_CHECKIN", "TMPDIR", "USER"]);
+    assert.equal(env.REEL_CHECKIN, "0", "a fixed off switch written by the pilot, never taken from the build shell");
   } finally { if (saved === undefined) delete process.env.ELEVENLABS_API_KEY; else process.env.ELEVENLABS_API_KEY = saved; }
   assert.equal(linkRuntime("/tmp/nowhere-home", "/tmp/nowhere-root", "rt-x"), false, "nothing to link when no complete runtime is kept");
 });
