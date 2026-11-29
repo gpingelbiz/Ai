@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { planCuts, guardSilenceCuts } from "./cuts.mjs";
 
 /**
  * The whisper.cpp week (Greg 2026-11-28, "Ok do it"): on Greg's reels the local engine's transcript stays the one the
@@ -92,6 +93,29 @@ export function scoreWords(refWords, hypWords) {
   };
 }
 
+/**
+ * Clipped words: cut the reel from these words the way the edit would (planCuts with the preset's cut settings, then
+ * the audio guard), and list the main transcript's words that a silence cut takes more than 40 ms of while the cut
+ * plan from the main transcript keeps them. Filler and bad-take cuts remove words on purpose and are not counted.
+ */
+export function clippedWords({ words, reference, duration, cuts = {}, envelope = null, plan = planCuts, guard = guardSilenceCuts }) {
+  if (!words?.length || !reference?.length || !(duration > 0)) return null;
+  const cutsOf = (w) => {
+    const p = plan(w, duration, cuts);
+    return (envelope?.db?.length ? guard(p, envelope, duration).cuts : p).removed;
+  };
+  const overlap = (a, b) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
+  const today = cutsOf(reference);
+  const out = [];
+  for (const c of cutsOf(words)) {
+    if (!/silence|dead-air/.test(c.reason)) continue;
+    for (const w of reference) {
+      if (overlap(c, w) > 0.04 && !today.some((d) => overlap(d, w) > 0.04)) out.push({ at: Math.round(w.start * 100) / 100, word: w.text });
+    }
+  }
+  return { count: out.length, words: out.slice(0, 20) };
+}
+
 /** Word error rate of b against a, both engines' own words (how far the two local engines agree). */
 export function agreement(a, b) {
   const ta = tokens(a), tb = tokens(b);
@@ -115,7 +139,7 @@ export function recordTrial({ workDir, source, reference, local, shadow, log = (
       engines: {},
     };
     for (const e of [local, shadow].filter(Boolean)) {
-      row.engines[e.engine] = { seconds: e.seconds ?? null, ...(e.error ? { error: e.error } : {}), ...(e.meta ? { meta: e.meta } : {}), ...(e.words && reference?.words?.length ? scoreWords(reference.words, e.words) : { hypWords: e.words?.length ?? 0 }) };
+      row.engines[e.engine] = { seconds: e.seconds ?? null, ...(e.error ? { error: e.error } : {}), ...(e.meta ? { meta: e.meta } : {}), ...(e.words && reference?.words?.length ? scoreWords(reference.words, e.words) : { hypWords: e.words?.length ?? 0 }), ...(e.clipped ? { clippedWords: e.clipped } : {}) };
     }
     if (local?.words && shadow?.words) row.agreement = agreement(local.words, shadow.words);
     fs.writeFileSync(path.join(workDir, "engine-trial.json"), JSON.stringify(row, null, 1) + "\n");
@@ -136,5 +160,6 @@ export function trialLine(row, localName = "faster-whisper", shadowName = "whisp
   const pct = (x) => (x == null ? "?" : `${(x * 100).toFixed(1)}%`);
   const head = `engine trial: whisper.cpp ${b.seconds ?? "?"} s vs ${localName} ${a.seconds ?? "?"} s`;
   if (!row.reference) return `${head}; the two agree on ${pct(row.agreement == null ? null : 1 - row.agreement)} of words (no main transcript to score against)`;
-  return `${head}; words off ${row.reference}: ${pct(b.wer)} vs ${pct(a.wer)}; cut points ${b.cutPoints?.medianMs ?? "?"} vs ${a.cutPoints?.medianMs ?? "?"} ms; caption starts ${b.captionStarts?.medianMs ?? "?"} vs ${a.captionStarts?.medianMs ?? "?"} ms`;
+  const clip = b.clippedWords ? `; clipped words ${b.clippedWords.count} vs ${a.clippedWords?.count ?? "?"}` : "";
+  return `${head}; words off ${row.reference}: ${pct(b.wer)} vs ${pct(a.wer)}; cut points ${b.cutPoints?.medianMs ?? "?"} vs ${a.cutPoints?.medianMs ?? "?"} ms; caption starts ${b.captionStarts?.medianMs ?? "?"} vs ${a.captionStarts?.medianMs ?? "?"} ms${clip}`;
 }

@@ -168,16 +168,16 @@ export async function hyperframesWords(bin, input, { model = "small", language =
   }
 }
 
-export async function transcribe(input, { engine = "auto", model = "large-v3-turbo", language = "en", prompt = "", out, hyperframesBin, watch = false, timeoutMs = 300000 } = {}, deps = {}) {
+export async function transcribe(input, { engine = "auto", model = "large-v3-turbo", language = "en", prompt = "", out, hyperframesBin, watch = false, timeoutMs = 300000, localEngine = "faster-whisper" } = {}, deps = {}) {
   const { resolveEngine } = await import("./review.mjs");
   const wanted = engine;
-  engine = resolveEngine(engine);
+  engine = resolveEngine(engine, process.env, localEngine);
   if (wanted === "auto" && engine === "elevenlabs") {
     try {
       return await transcribe(input, { engine: "elevenlabs", model, language, prompt, out, hyperframesBin });
     } catch (e) {
       console.warn(`[reel] warning: ElevenLabs Scribe failed (${String(e.message).split("\n")[0]}); using local Whisper`);
-      engine = "faster-whisper";
+      engine = localEngine;
     }
   }
   let words, extra = {};

@@ -20,15 +20,22 @@ const tok = (t) => {
   return NUMBERS[s] || s;
 };
 
-/** "auto" means ElevenLabs Scribe when a key is set, otherwise local faster-whisper. */
-export function resolveEngine(engine = "auto", env = process.env) {
+/**
+ * The local speech engine a preset asks for: faster-whisper unless it sets `transcribe.localEngine: "whisper-cpp"`
+ * (Greg's presets only, once the whisper.cpp week holds up; whisper.cpp itself refuses in a client kit and falls back).
+ */
+export const localEngineOf = (preset) => (preset?.transcribe?.localEngine === "whisper-cpp" ? "whisper-cpp" : "faster-whisper");
+export const engineLabel = (engine, model) => (engine === "elevenlabs" ? "ElevenLabs Scribe" : engine === "whisper-cpp" ? "whisper.cpp" : `faster-whisper (${model})`);
+
+/** "auto" means ElevenLabs Scribe when a key is set, otherwise the local engine. */
+export function resolveEngine(engine = "auto", env = process.env, local = "faster-whisper") {
   if (engine !== "auto") return engine;
-  return env.ELEVENLABS_API_KEY ? "elevenlabs" : "faster-whisper";
+  return env.ELEVENLABS_API_KEY ? "elevenlabs" : local;
 }
 
 /** The engine that gives the second opinion for a given main engine, or null when none is available. */
-export function secondEngine(primary, env = process.env) {
-  if (primary === "elevenlabs") return "faster-whisper";
+export function secondEngine(primary, env = process.env, local = "faster-whisper") {
+  if (primary === "elevenlabs") return local;
   return env.ELEVENLABS_API_KEY ? "elevenlabs" : null;
 }
 

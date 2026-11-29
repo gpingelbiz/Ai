@@ -67,7 +67,7 @@ test("the trial runs only on a preset that asks for it, never in a client kit, a
   assert.equal(trialOn(p, {}, { NODE_TEST_CONTEXT: "child", REEL_ENGINE_TRIAL: "1" }), true);
 });
 
-function editSetup(t, { shadow } = {}) {
+function editSetup(t, { shadow, transcribe: tx = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trial-edit-")), workDir = path.join(dir, "work"), input = path.join(dir, "take.mp4");
   fs.mkdirSync(workDir); fs.writeFileSync(input, "recording");
   const saved = { log: process.env.REEL_ENGINE_TRIAL_LOG, on: process.env.REEL_ENGINE_TRIAL };
@@ -82,14 +82,14 @@ function editSetup(t, { shadow } = {}) {
   const svc = {
     transcribe: async (file, { engine, out }) => {
       calls.push(engine);
-      const words = engine === "faster-whisper" ? late : ref;
-      fs.writeFileSync(out, JSON.stringify({ engine: engine === "faster-whisper" ? "faster-whisper" : "elevenlabs", words }));
+      const words = engine === "faster-whisper" ? late : engine === "whisper-cpp" ? close : ref;
+      fs.writeFileSync(out, JSON.stringify({ engine: engine === "faster-whisper" || engine === "whisper-cpp" ? engine : "elevenlabs", words }));
       return words;
     },
     whisperCpp: shadow || (async () => { calls.push("whisper-cpp"); return { words: close, meta: { engine: "whisper-cpp", seconds: 1.2 } }; }),
     audioEnvelope: async () => ({ step: 0.02, db: [] }),
   };
-  const preset = { transcribe: { engine: "elevenlabs", model: "m", verify: true, shadowEngine: "whisper-cpp" }, cuts: { audioGuard: false } };
+  const preset = { transcribe: { engine: "elevenlabs", model: "m", verify: true, shadowEngine: "whisper-cpp", ...tx }, cuts: { audioGuard: false } };
   const run = async () => {
     const r = await wordsStep({ dict: { corrections: [] }, input, meta: { hasAudio: true, duration: 3 }, opts: {}, preset, sourceScenes: null, svc, workDir });
     const s = await secondOpinionStep({ dict: { corrections: [] }, early: r.early, input, opts: {}, preset, primaryEngine: r.primaryEngine, reusedWords: r.reusedWords, svc, words: r.words, workDir });
@@ -110,6 +110,16 @@ test("on Greg's preset whisper.cpp hears the reel alongside, is recorded, and th
   assert.equal(trial.engines["faster-whisper"].cutPoints.medianMs, 400);
   assert.ok(fs.existsSync(path.join(workDir, "words-whisper-cpp.json")) && fs.existsSync(path.join(workDir, "words-second.json")), "both engines' words are kept");
   assert.equal(fs.readFileSync(path.join(dir, "trial.jsonl"), "utf8").trim().split("\n").length, 1);
+  assert.equal(trial.engines["whisper-cpp"].clippedWords.count, 0, "the clipped-word count is recorded");
+  assert.ok(Number.isInteger(trial.engines["faster-whisper"].clippedWords.count));
+});
+
+test("with the switch on, whisper.cpp is the second opinion and the trial stops", async (t) => {
+  const { run, calls, workDir } = editSetup(t, { transcribe: { localEngine: "whisper-cpp" } });
+  const { review } = await run();
+  assert.deepEqual(calls.sort(), ["elevenlabs", "whisper-cpp"], "faster-whisper does not run");
+  assert.equal(review.secondEngineName, "whisper-cpp");
+  assert.ok(!fs.existsSync(path.join(workDir, "engine-trial.json")), "nothing to compare once it is the engine");
 });
 
 test("a whisper.cpp failure during the trial is recorded and changes nothing else", async (t) => {
@@ -123,21 +133,53 @@ test("a whisper.cpp failure during the trial is recorded and changes nothing els
 });
 
 import { summarize, report } from "../scripts/engine-trial-report.mjs";
+import { clippedWords } from "../src/engine-trial.mjs";
+import { localEngineOf, resolveEngine, secondEngine } from "../src/review.mjs";
 import { WHISPER_CPP } from "../src/whisper-cpp.mjs";
 
-const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4 }, "faster-whisper": { wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30 } }, ...extra });
+const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4, clippedWords: { count: cpp[3] ?? 0, words: [] } }, "faster-whisper": { wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30, clippedWords: { count: fw[3] ?? 0, words: [] } } }, ...extra });
 
-test("the week's report: whisper.cpp holds up only with 5+ scored reels, no failures, and no worse words, cuts or captions", () => {
-  const good = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"].map((d) => trialRow(`${d}T10:00:00Z`, [0.05, 60, 50], [0.06, 200, 400]));
+test("the week's report: pass only with 5+ scored reels, words the same or better, timing as tight, no clipped words, few failures", () => {
+  const days = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"];
+  const good = days.map((d) => trialRow(`${d}T10:00:00Z`, [0.05, 60, 50], [0.06, 200, 400, 2]));
   const s = summarize(good);
-  assert.equal(s.scored, 5);
-  assert.equal(s.holdsUp, true);
-  assert.match(report(s), /cut points: +whisper\.cpp 60 ms +faster-whisper 200 ms/);
-  assert.match(report(s), /Verdict: it holds up/);
-  assert.equal(summarize(good.slice(0, 4)).holdsUp, false, "too few reels");
-  assert.equal(summarize([...good, { schema: 1, at: "2026-12-04T10:00:00Z", mac: "Mini", engines: { "whisper-cpp": { error: "not installed" }, "faster-whisper": {} } }]).holdsUp, false, "a failure stops it");
-  assert.equal(summarize(good.map((r) => ({ ...r, engines: { ...r.engines, "whisper-cpp": { ...r.engines["whisper-cpp"], wer: 0.08 } } }))).holdsUp, false, "more words wrong stops it");
+  assert.equal(s.verdict, "pass");
+  assert.match(report(s), /clipped words: +whisper\.cpp 0 +faster-whisper 10/);
+  assert.match(report(s), /Verdict: pass/);
+  assert.equal(summarize(good.slice(0, 4)).verdict, "thin", "too few reels");
+  assert.match(report(summarize(good.slice(0, 4))), /only 4 scored reels/);
+  const worse = (patch) => summarize(good.map((r) => ({ ...r, engines: { ...r.engines, "whisper-cpp": { ...r.engines["whisper-cpp"], ...patch } } })));
+  assert.equal(worse({ wer: 0.0605 }).verdict, "pass", "within 0.1 point is the same");
+  assert.equal(worse({ wer: 0.062 }).verdict, "fail", "more words wrong");
+  assert.equal(worse({ cutPoints: { medianMs: 210 } }).verdict, "fail");
+  assert.equal(worse({ captionStarts: { medianMs: 450 } }).verdict, "fail");
+  assert.equal(worse({ clippedWords: { count: 1, words: [] } }).verdict, "fail", "one clipped word fails it");
+  assert.equal(worse({ clippedWords: undefined }).verdict, "fail", "a scored reel needs its clipped-word count");
+  const failure = { schema: 1, at: "2026-12-04T10:00:00Z", mac: "Mini", engines: { "whisper-cpp": { error: "not installed" }, "faster-whisper": {} } };
+  assert.equal(summarize([...good, failure]).verdict, "fail", "1 failure in 6 reels is over 5%");
+  const many = Array.from({ length: 25 }, (_, i) => trialRow(`2026-12-0${1 + (i % 5)}T1${i % 10}:00:00Z`, [0.05, 60, 50], [0.06, 200, 400]));
+  assert.equal(summarize([...many, failure]).verdict, "pass", "1 failure in 26 reels is under 5%");
   assert.equal(summarize(good, { since: "2026-12-01" }).scored, 3);
+});
+
+test("clipped words: a silence cut from these words that takes part of a word today's plan keeps", () => {
+  // Today's plan (from the reference) keeps every word; the other words' plan cuts 1.0 to 1.5 s, inside "this".
+  const plan = (w) => ({ removed: w === refWords ? [] : [{ start: 1.0, end: 1.5, reason: "silence" }, { start: 2.0, end: 2.4, reason: "filler" }] });
+  const refWords = [w("Hit", 0.5, 0.9), w("this", 1.2, 1.6), w("um", 2.0, 2.4)];
+  const r = clippedWords({ words: [w("Hit", 0.5, 0.9), w("this", 1.45, 1.6)], reference: refWords, duration: 3, plan });
+  assert.deepEqual(r, { count: 1, words: [{ at: 1.2, word: "this" }] }, "the filler cut does not count");
+  assert.equal(clippedWords({ words: [], reference: refWords, duration: 3, plan }), null);
+});
+
+test("the local engine switch: whisper-cpp in a preset becomes the local engine, faster-whisper otherwise", () => {
+  assert.equal(localEngineOf({ transcribe: { localEngine: "whisper-cpp" } }), "whisper-cpp");
+  assert.equal(localEngineOf({ transcribe: {} }), "faster-whisper");
+  assert.equal(localEngineOf({ transcribe: { localEngine: "anything" } }), "faster-whisper");
+  assert.equal(resolveEngine("auto", {}, "whisper-cpp"), "whisper-cpp", "no ElevenLabs key: the local engine is the main one");
+  assert.equal(resolveEngine("auto", { ELEVENLABS_API_KEY: "k" }, "whisper-cpp"), "elevenlabs");
+  assert.equal(secondEngine("elevenlabs", {}, "whisper-cpp"), "whisper-cpp", "with Scribe main, the local engine is the second opinion");
+  assert.equal(resolveEngine("auto", {}), "faster-whisper");
+  assert.equal(secondEngine("elevenlabs", {}), "faster-whisper");
 });
 
 test("the MacBook build script pins the same whisper.cpp and model as the adapter", () => {
