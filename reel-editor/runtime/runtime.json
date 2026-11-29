@@ -67,8 +67,8 @@
     "_files": "sha256 of each file the model needs, from Greg's MacBook copy and a fresh download (identical); model.bin also matches HuggingFace's LFS sha256."
   },
   "hyperframes": {
-    "version": "0.9.86",
-    "_note": "pinned in package.json and package-lock.json (0.9 drops only HyperFrames' cloud render protocol, which reel never uses); its render browser comes from `hyperframes browser ensure` for that version"
+    "version": "0.9.104",
+    "_note": "pinned in package.json and package-lock.json (0.9 drops only HyperFrames' cloud render protocol, which reel never uses); its render browser comes from `hyperframes browser ensure` for that version (0.9.104: chrome-headless-shell 158.0.8127.88)"
   },
   "services": {
     "_note": "Online services the editor calls with the client's own keys. Not installed; listed so every install records which models it uses. Change a model only after a side by side test on a real reel.",

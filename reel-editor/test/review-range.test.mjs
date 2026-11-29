@@ -28,7 +28,7 @@ test("the render asks HyperFrames for an MP4 range at the reel's frame rate, GPU
   assert.equal(rangeArgs("p", "o.mp4", { start: 0, end: 5, fps: 30, quality: "looks", platform: "linux" })[5], "looks");
 });
 
-test("the range renders on its own only from the single-pass renderer (0.9.94); the pin cuts it from a full draft", () => {
+test("the range renders on its own only from the single-pass renderer (0.9.94); an older one cuts it from a full draft", () => {
   assert.equal(SINGLE_PASS_RANGE, "0.9.94");
   assert.equal(newerOrSame("0.9.86", SINGLE_PASS_RANGE), false);
   assert.equal(newerOrSame("0.9.94", SINGLE_PASS_RANGE), true);
