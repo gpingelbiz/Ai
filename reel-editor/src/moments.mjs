@@ -744,6 +744,49 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
 }
 
 /** Shapes into clips, best first, without overlapping kept ranges. */
+/** One shape built for its moment: the hook (Claude's rewrite when the region says it) and the clip or its problem. */
+export function shapeClip(s, m, r, lines, words, rules = {}) {
+  // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
+  // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
+  const rewrite = String(s.hook || "").trim();
+  const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
+  return { hook, built: buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor }) };
+}
+
+/**
+ * A second opinion on every moment the first shaping could build (IMG_4766, Nov 29: with the moments steady, the
+ * clips that still changed run to run were ideas under 30 s that one shaping stretched and the next refused, "Play
+ * the hand you're dealt" built at 34 s in one run and refused as 14 s of proof in three others). Each buildable
+ * moment is shaped again; when that one refuses it, a third decides. Two refusals of three drop the moment. Of the
+ * shapings that build, the shortest is used (the least padding). A failed ask is no vote. Returns the shapes to
+ * resolve, with a refusal in place of each moment voted out.
+ */
+export async function confirmShapes({ moments, regions, shapes, lines, words, ask, rules = {}, onFail = () => {}, log = () => {} }) {
+  const first = (k) => (shapes || []).find((x) => Number(x.region) === k + 1);
+  const build = (s, k) => (s && s.ok !== false ? shapeClip(s, moments[k], regions[k], lines, words, rules).built : null);
+  const cand = regions.map((r, k) => (r && !build(first(k), k)?.problem && build(first(k), k) ? k : -1)).filter((k) => k >= 0);
+  if (!cand.length) return shapes;
+  const round = async (ks) => {
+    if (!ks.length) return new Map();
+    try { return new Map((await askShapes(ks.map((k) => regions[k]), ask, { onFail })).map((e) => [ks[Number(e.region) - 1], e])); }
+    catch (e) { onFail(e, 1, ks.length); return new Map(); }
+  };
+  const second = await round(cand);
+  const third = await round(cand.filter((k) => second.get(k)?.ok === false));
+  const out = (shapes || []).filter((x) => !cand.includes(Number(x.region) - 1));
+  let voted = 0, swapped = 0;
+  for (const k of cand) {
+    const all = [first(k), second.get(k), third.get(k)].filter(Boolean);
+    const no = all.filter((s) => s.ok === false);
+    if (no.length >= 2) { voted++; out.push({ region: k + 1, ok: false, note: `two of three shapings refused it (${no[0].note || "the idea does not fill the reel"})` }); continue; }
+    const best = all.filter((s) => s.ok !== false).map((s) => ({ s, b: build(s, k) })).filter((x) => x.b && !x.b.problem).sort((x, y) => x.b.length - y.b.length)[0];
+    if (best.s !== first(k)) swapped++;
+    out.push({ ...best.s, region: k + 1 });
+  }
+  log(`${cand.length} buildable moments shaped again: ${voted} voted out, ${swapped} use the shorter second shaping`);
+  return out;
+}
+
 export function resolveShapes({ moments, regions, shapes, lines, words, count, dropped = [], rules = {} }) {
   const out = [];
   regions.forEach((r, k) => {
@@ -753,11 +796,7 @@ export function resolveShapes({ moments, regions, shapes, lines, words, count, d
     const s = (shapes || []).find((x) => Number(x.region) === k + 1);
     if (!s) return drop("no shape came back");
     if (s.ok === false) return drop(`Claude: ${s.note || "the lesson never lands"}`);
-    // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
-    // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
-    const rewrite = String(s.hook || "").trim();
-    const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
-    const built = buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor });
+    const { hook, built } = shapeClip(s, m, r, lines, words, rules);
     if (built.problem) return drop(built.problem);
     const overlaps = out.some((o) => o.keeps.some((a) => built.keeps.some((b) => a.start < b.end && b.start < a.end)));
     if (overlaps) return drop("overlaps a better clip");

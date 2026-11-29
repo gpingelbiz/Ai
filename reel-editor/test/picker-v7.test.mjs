@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { mergeMoments, standsAloneProblem, openerProblems, loneSetup, sameSaying, falseStart, readsChat, buildShape, resolveShapes, shapeRegion, shapesPrompt, momentsPrompt, retoldAfterMarker, SHAPE_RULES } from "../src/moments.mjs";
+import { mergeMoments, standsAloneProblem, openerProblems, loneSetup, sameSaying, falseStart, readsChat, buildShape, resolveShapes, confirmShapes, shapeRegion, shapesPrompt, momentsPrompt, retoldAfterMarker, SHAPE_RULES } from "../src/moments.mjs";
 import { keepWords, pickShapes } from "../src/clips.mjs";
 import { evaluateTextSamples } from "../src/textcheck.mjs";
 
@@ -90,6 +90,40 @@ test("1. the picker asks for moments three times at once and records every ask",
   assert.equal(saved.asks.length, 3);
   assert.deepEqual(saved.moments.map((mo) => [mo.anchor, mo.votes]), [["L002", 2], ["L006", 1]]);
   assert.ok(Array.isArray(clips));
+});
+
+test("1. every buildable moment is shaped again: two refusals of three drop it, and the shortest shaping is used", async () => {
+  const { words, lines } = talk([
+    "Volume beats skill in the first ninety days of selling.", "Four hundred calls teach more than one hundred perfect ones.", "Reps who dial more simply learn faster than everyone else.",
+    "Your calendar is a playbook and never a loose suggestion.", "Anything missing from the calendar is only a wish.", "Block the first hour for prospecting before email opens.",
+    "Speed to respond is the quietest lever in this business.", "Answer inside five minutes and the booking rate doubles.", "Wait until tomorrow and the lead already forgot your name.",
+    "Play the hand you were dealt as if you chose it.", "Strong players take the hard deals on purpose every week.", "Nobody claps for Tuesday but Tuesday builds the month.",
+  ]);
+  const moments = ["L002", "L005", "L008", "L011"].map((anchor) => ({ anchor, hook: "", score: 80 }));
+  const regions = moments.map((mo) => ({ ...shapeRegion(lines, mo.anchor), hook: mo.hook }));
+  const shape = (region, from, to) => ({ region, lead: from, from, to, payoff: to, ok: true });
+  const first = [shape(1, "L001", "L003"), shape(2, "L004", "L006"), shape(3, "L007", "L009"), { region: 4, ok: false, note: "never lands" }];
+  // Asked again: moment 1 is refused twice; moment 2 is refused once, then shaped; moment 3 comes back shorter.
+  const rounds = [];
+  const ask = async (prompt) => {
+    const n = (prompt.match(/=== Region/g) || []).length;
+    rounds.push(n);
+    if (rounds.length === 1) return { shapes: [{ region: 1, ok: false, note: "only 14 s of proof" }, { region: 2, ok: false, note: "too thin" }, shape(3, "L007", "L008")] };
+    return { shapes: [{ region: 1, ok: false, note: "still thin" }, shape(2, "L004", "L006")] };
+  };
+  const lines2 = [];
+  const out = await confirmShapes({ moments, regions, shapes: first, lines, words, ask, rules: { min: 5, max: 90 }, log: (l) => lines2.push(l) });
+  assert.deepEqual(rounds, [3, 2], "only the buildable moments are asked again, then only the refused ones");
+  const by = (n) => out.find((x) => x.region === n);
+  assert.equal(by(1).ok, false);
+  assert.match(by(1).note, /two of three shapings refused it \(only 14 s of proof\)/);
+  assert.equal(by(2).to, "L006");
+  assert.equal(by(3).to, "L008", "the shorter shaping");
+  assert.equal(by(4).ok, false);
+  assert.match(lines2[0], /3 buildable moments shaped again: 1 voted out, 1 use the shorter second shaping/);
+  // A failed second ask is no vote: the first shaping stands.
+  const kept = await confirmShapes({ moments, regions, shapes: first, lines, words, ask: async () => { throw new Error("offline"); }, rules: { min: 5, max: 90 } });
+  assert.deepEqual(kept.filter((x) => x.ok !== false).map((x) => x.region).sort(), [1, 2, 3]);
 });
 
 test("2. a lifted lead stands alone: no answer, no recap fragment; plain claims pass", () => {
