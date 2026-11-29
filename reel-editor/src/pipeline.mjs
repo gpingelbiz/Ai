@@ -61,34 +61,18 @@ import * as voicestudio from "./voicestudio.mjs";
 import { log, warn, readJSON, writeJSON, ensureDir, r3, slug, run, sha1, VIDEO_EXTS, fontFile, PKG_ROOT } from "./util.mjs";
 import { loadProMeasure, splitProPhrases, markProKeywords, placeProCaptions } from "./pro-captions.mjs";
 import { readMusicHistory, pickProTrack, recordProMusic, proMoodChoice, proMusicGain, proDuckingLane, limitProSfx, measureProLoudness, normalizeProDelivery } from "./pro-audio.mjs";
+import { wordsStep } from "./edit/words.mjs";
+import { readJSONSafe } from "./edit/shared.mjs";
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
  *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
  *  would caption the new video with the old transcript. Transcripts saved before this check carry only a path. */
 /** A half-written words.json (a killed run) reads as absent instead of failing every retry. */
-function readJSONSafe(p) {
-  try { return readJSON(p); } catch { return null; }
-}
-
 /** reel proof's proof.json; a missing or broken one leaves the reel in the older proof layout. */
 function readProofData(file) {
   const data = readJSONSafe(file);
   if (!data?.items?.length) { warn(`proof data not usable: ${file} (the reel keeps the older proof layout)`); return null; }
   return data;
-}
-
-function sameSource(saved, input) {
-  if (!saved?.source || path.resolve(saved.source) !== input) {
-    if (saved?.source) log(`saved transcript is for ${saved.source}; transcribing this file fresh`);
-    return false;
-  }
-  if (!saved.sourceStat) return true;
-  try {
-    const st = fs.statSync(input);
-    return st.size === saved.sourceStat.size && Math.round(st.mtimeMs) === saved.sourceStat.mtimeMs;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -146,60 +130,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   log(`source: ${meta.width}x${meta.height} ${r3(meta.duration)}s ${meta.fps}fps audio=${meta.hasAudio}`);
 
   // 1. Words
-  const wordsPath = path.join(workDir, "words.json");
-  const early = { second: null, envelope: meta.hasAudio ? svc.audioEnvelope(input).catch(() => ({ step: 0.02, db: [] })) : null };
-  let words;
-  let primaryEngine = null;
-  let reusedWords = false;
-  if (opts.transcript) {
-    words = importTranscript(path.resolve(opts.transcript));
-    log(`imported ${words.length} words from ${opts.transcript}`);
-  } else if (fs.existsSync(wordsPath) && !opts.force && sameSource(readJSONSafe(wordsPath), input)) {
-    const saved = readJSONSafe(wordsPath);
-    words = saved.words;
-    primaryEngine = saved.engine || null;
-    reusedWords = true;
-    log(`reusing ${wordsPath} (${words.length} words); pass --force to re-transcribe`);
-  } else {
-    if (!meta.hasAudio) throw new Error("source has no audio track, nothing to transcribe (pass --transcript to supply words)");
-    const eng = resolveEngine(preset.transcribe.engine);
-    log(`transcribing with ${eng === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.model})`}…`);
-    // The second opinion and the audio level run alongside the first transcript: each decodes the input on its own.
-    if (preset.transcribe.verify && !opts.noVerify) {
-      const other = secondEngine(eng);
-      if (other) {
-        log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`} (alongside)…`);
-        early.second = svc.transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() }).catch((e) => { warn(`second opinion failed: ${String(e.message).split("\n")[0]}`); return null; });
-      }
-    }
-    words = await svc.transcribe(input, {
-      engine: preset.transcribe.engine,
-      model: preset.transcribe.model,
-      language: preset.transcribe.language,
-      prompt: (dict.terms || []).slice(0, 40).join(", "),
-      out: wordsPath,
-      hyperframesBin: hyperframesBin(),
-    });
-    primaryEngine = readJSON(wordsPath).engine || resolveEngine(preset.transcribe.engine);
-    log(`${words.length} words`);
-  }
-  if (sourceScenes) words = words.filter((w) => !sceneAt(sourceScenes, w.start)?.silent);
-  // Words nobody can hear (the caller in Greg's earbuds) would keep silent stretches in the reel with captions on them.
-  if (meta.hasAudio && words.length && preset.cuts.audioGuard !== false && preset.cuts.inaudible !== false) {
-    const heard = dropInaudibleWords(words, await early.envelope);
-    if (heard.dropped.length) {
-      const secs = heard.dropped.reduce((a, w) => a + Math.max(0, w.end - w.start), 0);
-      log(`audio check: dropped ${heard.dropped.length} word${heard.dropped.length === 1 ? "" : "s"} too quiet to hear (under ${heard.cutoff} dB, speech is ${heard.speech} dB, ${r3(secs)} s of talking), so that stretch is cut and gets no captions`);
-      words = heard.words;
-    }
-  }
-  const heard = words;
-  words = applyCorrections(words, dict.corrections);
-  // A dictionary fix changes words, so its timing (split evenly across what it replaced) needs the aligner too.
-  const dictChanged = words.length !== heard.length || words.some((w, i) => w.text !== heard[i].text);
-  let sourceStat = null;
-  try { const st = fs.statSync(input); sourceStat = { size: st.size, mtimeMs: Math.round(st.mtimeMs) }; } catch {}
-  writeJSON(wordsPath, { source: input, sourceStat, engine: primaryEngine, words });
+  let { dictChanged, early, primaryEngine, reusedWords, sourceStat, words, wordsPath } = await wordsStep({ dict, input, meta, opts, preset, sourceScenes, svc, workDir });
 
   // 1b. Second opinion: a different engine hears the same audio; disagreements go into review.txt.
   let review = null;
