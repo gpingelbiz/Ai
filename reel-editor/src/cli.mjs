@@ -70,6 +70,8 @@ Usage
                                     one long recording into several reels: Claude picks 30-90 s windows with a
                                     hook and a score, each is cut out and edited (clips.json lists them)
   reel hooks <workdir> "hook A" "hook B"  the first 4 s rendered once per hook, into <workdir>/hooks/
+  reel review <workdir> --from 12 --to 20 [--quality draft|looks]
+                                    render just that stretch of a built edit (seconds or m:ss) into <workdir>/review/
   reel cover <workdir>              the cover image again (cover.png: a hook-window frame with the hook at chest height)
   reel carousel <workdir> [--out <dir>] [--slides 6] [--images 2] [--force]
                                     IG carousel from a finished reel: Codex writes the slides and draws the images
@@ -656,6 +658,14 @@ export async function main(argv, deps = {}) {
         console.log(`verdict: ${result.verdict}`);
       }
       if (result.verdict !== "schedule") process.exitCode = 1;
+      return;
+    }
+    case "review": {
+      const { opts, positionals } = parse(rest, { from: { type: "string" }, to: { type: "string" }, quality: { type: "string" }, help: { type: "boolean", short: "h" } });
+      if (opts.help || !positionals[0]) return console.log(USAGE);
+      const { renderReview } = await import("./review-range.mjs");
+      const r = await renderReview(path.resolve(positionals[0]), { from: opts.from, to: opts.to, quality: opts.quality || "draft" });
+      console.log(r.output);
       return;
     }
     case "gate": {
