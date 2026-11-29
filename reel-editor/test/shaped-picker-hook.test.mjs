@@ -159,7 +159,9 @@ test("a trimmed lead's first word takes the capital in the clip's words, an untr
 test("openers match the master check: 'Like,' / 'So' / 'Um' are filler unless a clear opener follows, and 'Like,' trims", () => {
   assert.equal(openerProblems({ text: "Like, you have to pause after it." })[0].code, "leans-back");
   assert.equal(openerProblems({ text: "So the trick is to take it out." })[0].code, "leans-back");
-  assert.deepEqual(openerProblems({ text: "So I told him to slow down." }), []);
+  assert.deepEqual(openerProblems({ text: "So I told my team to slow down." }), []);
+  // "him" with nobody named is its own problem now (IMG_4766 N6, Nov 29), not filler.
+  assert.deepEqual(openerProblems({ text: "So I told him to slow down." }).map((p) => p.code), ["names-later"]);
   assert.deepEqual(openerProblems({ text: "Like it or not, tonality sells." }), []);
   const w4 = talk(["Like, you have to pause right after it lands."]);
   const t = trimLead(sentenceLines(w4)[0], w4);
