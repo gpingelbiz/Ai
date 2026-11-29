@@ -64,6 +64,7 @@ import { readMusicHistory, pickProTrack, recordProMusic, proMoodChoice, proMusic
 import { wordsStep } from "./edit/words.mjs";
 import { readJSONSafe } from "./edit/shared.mjs";
 import { secondOpinionStep } from "./edit/second-opinion.mjs";
+import { wordFixStep } from "./edit/word-fix.mjs";
 
 /** A saved transcript is reused only for the same source file (same path, size and modified time). A work folder
  *  name can repeat for a different clip (IMG_0287 edited in chat, then dropped again), and reusing its words
@@ -137,46 +138,8 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let { review } = await secondOpinionStep({ dict, early, input, opts, preset, primaryEngine, reusedWords, svc, words, workDir });
   if (!words.length) warn("transcript is empty: no captions, no cuts");
 
-  // 1c. Caption word fix (Claude, text only, against the dictionary) and forced alignment (ElevenLabs), so a fixed
-  // word and a faster-whisper word both land on the syllable. Both are cached in the work folder.
-  if (words.length && !opts.transcript) {
-    let changed = dictChanged;
-    if (preset.transcribe.fix !== false) {
-      const before = words;
-      const fix = await svc.fixWords({ words, dict, review, workDir, force: !!opts.force, minProb: preset.transcribe.minProb ?? 0.5 });
-      (fix.note ? warn : log)(describeFix(fix, before));
-      if (fix.edits.length) {
-        words = fix.words;
-        changed = true;
-        // Review spots the fix resolved come off the list.
-        if (review?.items?.length) {
-          const spans = fix.edits.map((e) => [before[e.i].start - 0.015, before[e.i + e.n - 1].end]);
-          review.items = review.items.filter((it) => !spans.some(([s, e]) => it.start >= s && it.start <= e));
-        }
-      }
-    }
-    const alignMode = preset.transcribe.align ?? "auto";
-    const softTimings = (primaryEngine || "") !== "elevenlabs";
-    if (alignMode === "always" || (alignMode === "auto" && (changed || softTimings))) {
-      if (!svc.hasAlignment()) log("word timing: ELEVENLABS_API_KEY not set, keeping the engine's timings");
-      else {
-        const alignedPath = path.join(workDir, "words-aligned.json");
-        // Keyed on the audio and the words' text, never their times: the aligned times are saved into words.json,
-        // so a key on times changed after every paid alignment and the next edit of the same clip paid again.
-        const key = sha1(JSON.stringify(words.map((w) => w.text)));
-        const saved = !opts.force && fs.existsSync(alignedPath) ? readJSONSafe(alignedPath) : null;
-        let res;
-        if (savedAlignmentFits(saved, words, { source: sourceStat, reusedWords })) res = { ...saved.result, cached: true };
-        else {
-          res = await svc.realignWords(input, words);
-          if (!res.error) writeJSON(alignedPath, { key, source: sourceStat, result: res });
-        }
-        (res.error ? warn : log)(describeAlignment(res, changed ? "after the fix" : softTimings ? "faster-whisper timings" : "requested") + (res.cached ? " (saved)" : ""));
-        if (!res.error) { words = res.words; changed = true; }
-      }
-    }
-    if (changed) writeJSON(wordsPath, { source: input, sourceStat, engine: primaryEngine, words });
-  }
+  // 1c. Word fix
+  ({ words } = await wordFixStep({ dict, dictChanged, input, opts, preset, primaryEngine, reusedWords, review, sourceStat, svc, words, wordsPath, workDir }));
 
   if (sourceScenes) words = words.filter((w) => !sceneAt(sourceScenes, w.start)?.silent);
 
