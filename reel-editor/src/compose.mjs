@@ -196,6 +196,15 @@ export function deliveryFxAttr(plan) {
  * contain) in `box`, the room between the hook and the captions, so a booking or CRM record is never cropped and no
  * caption sits on it (a 4:5 testimonial card lost its sides under cover, Nov 27).
  */
+/**
+ * True when the footage is taller than a wide canvas (a 9:16 phone video into 16:9): the composition shows it whole over
+ * a blurred fill instead of a cover crop. A preset's `framing.tallSource: "crop"` keeps the crop.
+ */
+export function tallOnWide(plan, W, H) {
+  const w = +plan?.video?.width, h = +plan?.video?.height;
+  return W > H && w > 0 && h > 0 && w / h < W / H - 0.02 && plan?.style?.framing?.tallSource !== "crop";
+}
+
 function proofOpenerHTML(opener, box = null) {
   if (!opener) return "";
   const timing = `data-start="0" data-duration="${esc(opener.duration)}" data-track-index="1"`;
@@ -250,7 +259,11 @@ export function renderHTML(plan, footage) {
   if (!bold && isClientJob() && (plan.bold || s.bold?.enabled)) warn("bold look disabled for a client job");
   const c = s.colors;
   const cap = s.captions.pro ? { ...s.captions, style: "pro", animation: "cut", activeWord: false, annotate: false, uppercase: false, fontSizeFrac: 80 / 1920 } : s.captions;
-  const hk = s.hook.pro ? { ...s.hook, style: "pro", plaque: false, behind: false, side: null, fontSizeFrac: 108 / 1920 } : s.hook;
+  // A tall recording shown whole on a wide canvas (tallOnWide): the face sits high in the centre column, so the opening
+  // title goes low, over the chest, instead of across the face at the preset's 14% (2026-11-29).
+  const tallLayout = tallOnWide(plan, W, H);
+  const hookBase = s.hook.pro ? { ...s.hook, style: "pro", plaque: false, behind: false, side: null, fontSizeFrac: 108 / 1920 } : s.hook;
+  const hk = tallLayout && !hookBase.pro && !hookBase.behind ? { ...hookBase, position: Math.max(hookBase.position ?? 0, 0.78) } : hookBase;
   const D = plan.video.duration;
   const capFont = Math.round(cap.fontSizeFrac * H);
   const stroke = r3(cap.strokeWidthFrac * H);
@@ -527,6 +540,10 @@ export function renderHTML(plan, footage) {
 
   const videoAudio = plan.audio?.replaceAudio || !plan.video.hasAudio ? " muted" : ' data-has-audio="true"';
   const footageMedia = `<video id="footage" src="${footage}" data-start="0" data-duration="${D}" data-track-index="0"${videoAudio} playsinline></video>`;
+  // A tall recording on a wide canvas (a phone video into the YouTube 16:9 frame) is shown whole, centred, over a
+  // blurred, darkened copy filling the sides. The cover crop showed the chest and cut off the head (2026-11-29).
+  const tallFill = tallLayout;
+  const fillHTML = tallFill ? `      <div id="tall-fill" aria-hidden="true"><video id="footage-fill" src="${footage}" data-start="0" data-duration="${D}" data-track-index="0" muted playsinline></video></div>\n` : "";
   const videoWrapHTML = `      <div id="video-wrap" data-layout-allow-overflow>\n        ${motionWrap(footageMedia)}\n      </div>`;
   // Split b-roll moves the whole footage (with its zoom wrap) into the bottom half; the whip slides all of it sideways.
   const splitWrapHTML = splitBroll ? `      <div id="footage-layout" data-layout-allow-overflow><div id="footage-position" data-layout-allow-overflow>\n${videoWrapHTML}\n      </div></div>` : videoWrapHTML;
@@ -638,6 +655,9 @@ export function renderHTML(plan, footage) {
     ? `--gx: ${Math.round((100 - 36) / 2)}%; --gw: 36%; --gy: ${Math.round(Math.max(3, Math.min(8, topOfHeads * 100 - 30)))}%; --ly: 80%;`
     : fx
     ? `--gx: ${framing.side === "right" ? `${100 - 4 - gw}%` : "4%"}; --gw: ${gw}%; --gy: ${Math.round(Math.max(6, Math.min(50, (fx.cy - fx.h * 0.6) * 100)))}%; --ly: ${Math.round(Math.max(30, Math.min(80, (fx.cy + fx.h * 0.55) * 100)))}%;`
+    : tallLayout
+    // Cards on the blurred side, clear of the centre column the footage fills (it was at 56%, across the head).
+    ? (() => { const right = 0.5 + (H * (plan.video.width / plan.video.height)) / W / 2; const gx = Math.round((right + 0.02) * 100); return `--gx: ${gx}%; --gw: ${Math.max(20, 100 - gx - 3)}%; --gy: 20%; --ly: 70%;`; })()
     : "--gx: 56%; --gw: 40%; --gy: 20%; --ly: 70%;";
   return `<!doctype html>
 <html lang="en">
@@ -664,7 +684,10 @@ ${brollList.map((_, i) => `      #broll-${i} { filter: url(#whip-broll-filter-${
       .popout-cutout-person { opacity: 0; filter: drop-shadow(var(--cutout-outline) 0 0 ${c.text}) drop-shadow(calc(-1 * var(--cutout-outline)) 0 0 ${c.text}) drop-shadow(0 var(--cutout-outline) 0 ${c.text}) drop-shadow(0 calc(-1 * var(--cutout-outline)) 0 ${c.text}) drop-shadow(0 0 ${Math.round(H * 0.026)}px ${hexA(c.accent, 0.52)}); }
       #root { ${sideVars} }
       #footage { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-      /* Creator punch-in: the frame edges defocus for a beat while the camera moves (the centre stays sharp). */
+${tallFill ? `      #tall-fill { position: absolute; inset: 0; overflow: hidden; background: #0B0B0D; }
+      #footage-fill { position: absolute; left: -8%; top: -8%; width: 116%; height: 116%; object-fit: cover; filter: blur(${Math.round(H * 0.04)}px) brightness(0.5) saturate(1.1); }
+      #footage { object-fit: contain; }
+` : ""}      /* Creator punch-in: the frame edges defocus for a beat while the camera moves (the centre stays sharp). */
       #defocus { position: absolute; inset: 0; opacity: 0; pointer-events: none; backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); -webkit-mask-image: radial-gradient(ellipse 62% 58% at 50% 45%, transparent 58%, rgba(0,0,0,0.85) 92%); mask-image: radial-gradient(ellipse 62% 58% at 50% 45%, transparent 58%, rgba(0,0,0,0.85) 92%); }
       .broll { position: absolute; inset: 0; overflow: hidden; opacity: 0; background: #000; }
       /* Finish: HyperFrames grades the still (muted editorial, vignette, film grain); the bottom keeps a scrim for the captions. */
@@ -808,7 +831,7 @@ ${glowLightCSS()}` : ""}${iconList.some((icon) => icon.image) ? `
   </head>
   <body>
     <div id="root"${bold ? ' class="bold-root"' : ""} data-composition-id="reel" data-start="0" data-width="${W}" data-height="${H}" data-duration="${D}" data-fps="${s.render?.fps || 30}"${deliveryFxAttr(plan)}>
-${whipFiltersHTML}${videoLayerHTML}
+${whipFiltersHTML}${fillHTML}${videoLayerHTML}
 ${runtimePlan.zoomStyle === "camera" && (runtimePlan.zooms.length || (plan.stitchScenes && (plan.zooms || []).some((z) => !z.stitch))) ? `      <div id="defocus"></div>` : ""}
 ${openHTML}
 ${brollHTML}${plan.opener ? `\n${proofOpenerHTML(plan.opener, openerBox(plan, H))}` : ""}${signatureLayerHTML ? `

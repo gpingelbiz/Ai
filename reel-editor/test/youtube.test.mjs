@@ -99,3 +99,21 @@ test("chapters: a first topic far in keeps its time and the opening gets its own
   assert.match(descriptionText({ description: "", chapters: [{ start: 0, title: "A" }, { start: 30, title: "B" }, { start: 50, title: "C" }], hashtags: [] }, { duration: 55 }), /^\n?$/, "a recut that breaks the rules prints no chapter block");
   assert.deepEqual(srtProblems("1\n00:00:01,000 --> 00:00:00,500\nx\n\n2\n00:00:00,200 --> 00:00:00,900\n\n", 10), ["cue 1 ends before it starts", "cue 2 has no words", "cue 2 overlaps the one before"]);
 });
+
+test("a tall recording on the wide YouTube canvas is shown whole over a blurred fill, never cropped through the chest (2026-11-29)", async () => {
+  const { renderHTML, tallOnWide } = await import("../src/compose.mjs");
+  const { loadPreset } = await import("../src/presets.mjs");
+  const style = loadPreset("youtube");
+  const plan = (video, extra = {}) => ({ name: "t", style: { ...style, ...extra }, canvas: { width: 1920, height: 1080 }, video: { duration: 8, hasAudio: true, ...video }, captions: [], zooms: [] });
+  const tall = renderHTML(plan({ width: 1080, height: 1920 }), "assets/footage.mp4");
+  assert.match(tall, /<div id="tall-fill" aria-hidden="true"><video id="footage-fill" src="assets\/footage.mp4"[^>]* muted playsinline><\/video><\/div>/);
+  assert.match(tall, /#footage \{ object-fit: contain; \}/, "the real footage is shown whole");
+  assert.ok(tall.indexOf('id="tall-fill"') < tall.indexOf('id="video-wrap"'), "the fill paints behind the footage");
+  assert.match(tall, /--gx: 68%; --gw: 29%;/, "cards sit on the blurred side, clear of the centre column");
+  assert.match(tall, /#hook-block \{[^}]*top: 842px;/, "the opening title goes low (78%), not across the face at 14%");
+  const wide = renderHTML(plan({ width: 1920, height: 1080 }), "assets/footage.mp4");
+  assert.doesNotMatch(wide, /tall-fill/, "a landscape recording is unchanged");
+  assert.match(wide, /--gx: 56%; --gw: 40%;/);
+  assert.doesNotMatch(renderHTML(plan({ width: 1080, height: 1920 }, { framing: { tallSource: "crop" } }), "assets/footage.mp4"), /tall-fill/, "a preset can keep the crop");
+  assert.equal(tallOnWide({ video: { width: 1080, height: 1920 } }, 1080, 1920), false, "reels (tall canvas) are never touched");
+});
