@@ -68,6 +68,7 @@ function standIns(used) {
     measureProLoudness: mark("measureProLoudness", async () => ({ input_i: "-16" })),
     measureSfxFile: () => { used.add("measureSfxFile"); return { peak: 0, transient: 0 }; },
     run: mark("run", async () => ({ out: "", err: "" })),
+    whisperCpp: mark("whisperCpp", async () => ({ words, meta: { engine: "whisper-cpp", seconds: 0.1 } })),
   };
 }
 

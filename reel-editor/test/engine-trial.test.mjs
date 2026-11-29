@@ -63,14 +63,21 @@ test("the trial runs only on a preset that asks for it, never in a client kit, a
   assert.equal(trialOn(p, {}, { REEL_CLIENT_MODE: "1" }), false);
   assert.equal(trialOn(p, {}, { REEL_ENGINE_TRIAL: "0" }), false);
   assert.equal(trialOn(p, { noVerify: true }, {}), false);
+  assert.equal(trialOn(p, {}, { NODE_TEST_CONTEXT: "child" }), false, "test runs never land in the week");
+  assert.equal(trialOn(p, {}, { NODE_TEST_CONTEXT: "child", REEL_ENGINE_TRIAL: "1" }), true);
 });
 
 function editSetup(t, { shadow } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trial-edit-")), workDir = path.join(dir, "work"), input = path.join(dir, "take.mp4");
   fs.mkdirSync(workDir); fs.writeFileSync(input, "recording");
-  const saved = process.env.REEL_ENGINE_TRIAL_LOG;
+  const saved = { log: process.env.REEL_ENGINE_TRIAL_LOG, on: process.env.REEL_ENGINE_TRIAL };
   process.env.REEL_ENGINE_TRIAL_LOG = path.join(dir, "trial.jsonl");
-  t.after(() => { fs.rmSync(dir, { recursive: true, force: true }); if (saved == null) delete process.env.REEL_ENGINE_TRIAL_LOG; else process.env.REEL_ENGINE_TRIAL_LOG = saved; });
+  process.env.REEL_ENGINE_TRIAL = "1";
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (saved.log == null) delete process.env.REEL_ENGINE_TRIAL_LOG; else process.env.REEL_ENGINE_TRIAL_LOG = saved.log;
+    if (saved.on == null) delete process.env.REEL_ENGINE_TRIAL; else process.env.REEL_ENGINE_TRIAL = saved.on;
+  });
   const calls = [];
   const svc = {
     transcribe: async (file, { engine, out }) => {

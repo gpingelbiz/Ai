@@ -90,9 +90,14 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
 
 const secs = (t) => Math.round((Date.now() - t) / 100) / 10;
 
-/** The whisper.cpp week runs only on a preset that asks for it, never in a client kit, and REEL_ENGINE_TRIAL=0 stops it. */
+/**
+ * The whisper.cpp week runs only on a preset that asks for it, never in a client kit, and REEL_ENGINE_TRIAL=0 stops
+ * it. Inside the test runner it is off unless a test sets REEL_ENGINE_TRIAL=1, so test edits never land in the week.
+ */
 export function trialOn(preset, opts = {}, env = process.env) {
-  return preset.transcribe?.shadowEngine === "whisper-cpp" && !opts.noVerify && env.REEL_CLIENT_MODE !== "1" && env.REEL_ENGINE_TRIAL !== "0";
+  if (env.REEL_ENGINE_TRIAL === "0" || env.REEL_CLIENT_MODE === "1" || opts.noVerify) return false;
+  if (env.NODE_TEST_CONTEXT && env.REEL_ENGINE_TRIAL !== "1") return false;
+  return preset.transcribe?.shadowEngine === "whisper-cpp";
 }
 
 /** whisper.cpp alongside, as a promise that always resolves: its words (also saved to `out`) or the reason it failed. */
