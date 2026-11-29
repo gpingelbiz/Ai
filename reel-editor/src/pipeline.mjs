@@ -91,7 +91,27 @@ function sameSource(saved, input) {
   }
 }
 
+/**
+ * Every outside service an edit reaches, real by default: probing and ffmpeg passes, transcription and the second
+ * engine, the word fix and alignment, studio sound, face and mirror detection, cutouts, the Claude steps (premise,
+ * time labels, chapters, cards, evidence), the bold restyle, composing and rendering, and the audio extras (music
+ * mood, loudness, ffmpeg, voices and sound effects). runEdit's `deps` replaces any of them by name, so a test can run
+ * a whole edit with stand-ins. Optional stand-ins with no default here: askHook (the written hook), makeBroll (the
+ * B-roll engines; the engine choice stays in planBrollPicks), proDirection, frameBusy.
+ */
+export const EDIT_SERVICES = Object.freeze({
+  probe, transcribe, audioEnvelope, fixWords, hasAlignment, realignWords, toneMapToSdr, studioVoice, applyCuts,
+  detectMirrored, detectFaces, makeCutout, makeCutoutBroll, makePopoutSlams, makePremise, makeTimeLabels, makeStructure,
+  makeProGraphics, makeGraphics, makeEvidence, restyleBold, restyleGlow, composeProject, renderProject,
+  scoreCoverFrames, makeCover, makeFrameCover,
+  chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio,
+});
+
+/** The services one edit uses: the real ones, with any of `deps` in their place. */
+export const editServices = (deps = {}) => ({ ...EDIT_SERVICES, ...deps });
+
 export async function runEdit(input, opts = {}, deps = {}) {
+  const svc = editServices(deps);
   input = path.resolve(input);
   if (!fs.existsSync(input)) throw new Error(`no such file: ${input}`);
   const name = slug(opts.title || path.basename(input, path.extname(input)));
@@ -120,14 +140,14 @@ export async function runEdit(input, opts = {}, deps = {}) {
   log(`work dir: ${workDir}`);
   log(`preset: ${preset.name}`);
 
-  const meta = await probe(input);
+  const meta = await svc.probe(input);
   const sourceScenes = opts.scenes ? loadStitchScenes(path.resolve(opts.scenes), meta.duration) : null;
   writeJSON(path.join(workDir, "meta.json"), { input, ...meta });
   log(`source: ${meta.width}x${meta.height} ${r3(meta.duration)}s ${meta.fps}fps audio=${meta.hasAudio}`);
 
   // 1. Words
   const wordsPath = path.join(workDir, "words.json");
-  const early = { second: null, envelope: meta.hasAudio ? audioEnvelope(input).catch(() => ({ step: 0.02, db: [] })) : null };
+  const early = { second: null, envelope: meta.hasAudio ? svc.audioEnvelope(input).catch(() => ({ step: 0.02, db: [] })) : null };
   let words;
   let primaryEngine = null;
   let reusedWords = false;
@@ -149,10 +169,10 @@ export async function runEdit(input, opts = {}, deps = {}) {
       const other = secondEngine(eng);
       if (other) {
         log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`} (alongside)…`);
-        early.second = transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() }).catch((e) => { warn(`second opinion failed: ${String(e.message).split("\n")[0]}`); return null; });
+        early.second = svc.transcribe(input, { engine: other, model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: path.join(workDir, "words-second.json"), hyperframesBin: hyperframesBin() }).catch((e) => { warn(`second opinion failed: ${String(e.message).split("\n")[0]}`); return null; });
       }
     }
-    words = await transcribe(input, {
+    words = await svc.transcribe(input, {
       engine: preset.transcribe.engine,
       model: preset.transcribe.model,
       language: preset.transcribe.language,
@@ -192,7 +212,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     else if (other) {
       log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`}…`);
       try {
-        second = await transcribe(input, {
+        second = await svc.transcribe(input, {
           engine: other,
           model: preset.transcribe.verifyModel || preset.transcribe.model,
           language: preset.transcribe.language,
@@ -215,7 +235,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     let changed = dictChanged;
     if (preset.transcribe.fix !== false) {
       const before = words;
-      const fix = await fixWords({ words, dict, review, workDir, force: !!opts.force, minProb: preset.transcribe.minProb ?? 0.5 });
+      const fix = await svc.fixWords({ words, dict, review, workDir, force: !!opts.force, minProb: preset.transcribe.minProb ?? 0.5 });
       (fix.note ? warn : log)(describeFix(fix, before));
       if (fix.edits.length) {
         words = fix.words;
@@ -230,7 +250,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     const alignMode = preset.transcribe.align ?? "auto";
     const softTimings = (primaryEngine || "") !== "elevenlabs";
     if (alignMode === "always" || (alignMode === "auto" && (changed || softTimings))) {
-      if (!hasAlignment()) log("word timing: ELEVENLABS_API_KEY not set, keeping the engine's timings");
+      if (!svc.hasAlignment()) log("word timing: ELEVENLABS_API_KEY not set, keeping the engine's timings");
       else {
         const alignedPath = path.join(workDir, "words-aligned.json");
         // Keyed on the audio and the words' text, never their times: the aligned times are saved into words.json,
@@ -240,7 +260,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
         let res;
         if (savedAlignmentFits(saved, words, { source: sourceStat, reusedWords })) res = { ...saved.result, cached: true };
         else {
-          res = await realignWords(input, words);
+          res = await svc.realignWords(input, words);
           if (!res.error) writeJSON(alignedPath, { key, source: sourceStat, result: res });
         }
         (res.error ? warn : log)(describeAlignment(res, changed ? "after the fix" : softTimings ? "faster-whisper timings" : "requested") + (res.cached ? " (saved)" : ""));
@@ -289,7 +309,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const cleanPath = path.join(workDir, "clean.mp4");
   // Mirrored selfie footage (words in the shot read backwards) is flipped back in the clean pass.
   const mirrorCheck = preset.gate?.enabled !== false && preset.gate?.mirror !== false && process.env.REEL_GATE !== "0" && !sourceScenes && !opts.noMirrorCheck;
-  const mirrored = mirrorCheck ? await (deps.detectMirrored || detectMirrored)(input, meta.duration) : false;
+  const mirrored = mirrorCheck ? await svc.detectMirrored(input, meta.duration) : false;
   if (mirrored) log("master gate fix: the footage is mirrored (words in the shot read backwards); flipping it back");
   const needsPass = (cutsOn && cuts.removed.length > 0) || (preset.audio.cleanAudio && meta.hasAudio) || meta.rotation !== 0 || meta.hdr || preset.finish?.enabled || !!mirrored;
   let videoSrc = input;
@@ -299,7 +319,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   if (meta.hdrKind === "pq") {
     const sdrPath = path.join(workDir, "source-sdr.mov");
     log("tone-mapping PQ HDR source to BT.709 with VideoToolbox…");
-    if (await toneMapToSdr(input, sdrPath, meta)) {
+    if (await svc.toneMapToSdr(input, sdrPath, meta)) {
       cutInput = sdrPath;
       cutHdr = false;
     } else {
@@ -316,15 +336,15 @@ export async function runEdit(input, opts = {}, deps = {}) {
   }
   let studio = null;
   if (needsPass && meta.hasAudio && preset.audio.cleanAudio && preset.audio.studio !== false) {
-    const res = await studioVoice(cutInput, path.join(workDir, "studio-voice.wav"));
+    const res = await svc.studioVoice(cutInput, path.join(workDir, "studio-voice.wav"));
     if (res && !res.error) studio = res;
     (res && !res.error ? log : warn)(describeStudio(res));
   }
   if (needsPass) {
     log("encoding clean.mp4 (cuts" + (preset.audio.cleanAudio && meta.hasAudio ? (studio ? " + studio sound" : " + clean audio") : "") + (cutHdr ? ` + ${meta.hdrKind} → BT.709 SDR` : "") + (preset.finish?.enabled ? " + finish" : "") + ")…");
-    await applyCuts(cutInput, cuts.segments, cleanPath, { hasAudio: meta.hasAudio, cleanAudio: preset.audio.cleanAudio, fps: preset.render.fps || 30, hdr: cutHdr, scaleTo: canvasFor(preset.canvas, meta), audioInput: studio?.wav || null, voiceChain: studio ? STUDIO_CHAIN : undefined, roomTone, finish: preset.finish, sourceDuration: meta.duration, mirror: !!mirrored });
+    await svc.applyCuts(cutInput, cuts.segments, cleanPath, { hasAudio: meta.hasAudio, cleanAudio: preset.audio.cleanAudio, fps: preset.render.fps || 30, hdr: cutHdr, scaleTo: canvasFor(preset.canvas, meta), audioInput: studio?.wav || null, voiceChain: studio ? STUDIO_CHAIN : undefined, roomTone, finish: preset.finish, sourceDuration: meta.duration, mirror: !!mirrored });
     videoSrc = cleanPath;
-    cleanMeta = await probe(cleanPath);
+    cleanMeta = await svc.probe(cleanPath);
   }
   const duration = r3(cleanMeta.duration);
   const cleanWords = remapWords(cuts.words, cuts.segments).filter((w) => w.start < duration);
@@ -345,7 +365,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   if (preset.hook.enabled && !hookText && !opts.noAutoHook) {
     const auto = await autoHookText(cleanWords, { maxWords: preset.hook.pro ? 12 : preset.hook.maxWords || 8, cache: path.join(workDir, "hook-written.json"), fsx: fs, voice: readVoice({ style: preset }),
       // Tests never reach Claude: they inject deps.askHook, and node --test sets NODE_TEST_CONTEXT.
-      ask: deps.askHook || (!process.env.NODE_TEST_CONTEXT && hasClaude() ? async (prompt) => firstJSON(await claudeText(prompt, { timeoutMs: 120000 })) : null) });
+      ask: svc.askHook || (!process.env.NODE_TEST_CONTEXT && hasClaude() ? async (prompt) => firstJSON(await claudeText(prompt, { timeoutMs: 120000 })) : null) });
     if (auto) { hookText = auto.text; log(`hook: ${auto.source}: "${auto.text.replace(/\*/g, "")}"`); }
   }
   let hook = preset.hook.enabled ? (preset.hook.pro
@@ -356,8 +376,8 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let zooms = []; // planned after the cards and cutaways are known, so punch-ins never land under them
   // A CTA given for this reel wins; otherwise a client's keyword map picks one from what they say (#nocta: none).
   const cta = preset.cta?.enabled ? pickCta(duration, preset.cta) : !opts.noCta ? autoCta(cleanWords, duration, preset.cta) : null;
-  let premise = await makePremise({ workDir, groups, hook, duration, settings: preset.premise, force: !!opts.force });
-  let timeLabels = await makeTimeLabels({ workDir, groups, hook, duration, settings: preset.timeLabels, force: !!opts.newGraphics });
+  let premise = await svc.makePremise({ workDir, groups, hook, duration, settings: preset.premise, force: !!opts.force });
+  let timeLabels = await svc.makeTimeLabels({ workDir, groups, hook, duration, settings: preset.timeLabels, force: !!opts.newGraphics });
 
   // Face: captions sit just under the chin (never over the mouth), the hook stays off the head.
   let shownGroups = groups;
@@ -365,14 +385,14 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const sameShape = Math.abs(canvas0.width / canvas0.height - cleanMeta.width / cleanMeta.height) < 0.05;
   let detection = null;
   const wantFace = sameShape && ((showCaptions && (preset.captions.autoPlace || preset.captions.pro) && opts.captionPosition == null && shownGroups.length) || (hook && preset.hook.autoPlace && opts.hookPosition == null) || (hook && preset.hook.behind) || premise || timeLabels.length || preset.graphics?.persistent || preset.graphics?.ladder || requestedCredits.length || ["window", "split", "mix"].includes(preset.broll?.layout));
-  const sceneFaces = cleanScenes ? await measureSceneFaces(videoSrc, cleanScenes, deps.detectFaces || detectFaces, { ...preset, captions: { ...preset.captions, autoPlace: preset.captions.autoPlace && opts.captionPosition == null } }) : null;
+  const sceneFaces = cleanScenes ? await measureSceneFaces(videoSrc, cleanScenes, svc.detectFaces, { ...preset, captions: { ...preset.captions, autoPlace: preset.captions.autoPlace && opts.captionPosition == null } }) : null;
   if (sceneFaces) detection = sceneFaces[0].detection;
   if (wantFace && !cleanScenes) {
     const t0 = hook ? hook.start : 0, t1 = hook ? hook.start + hook.duration : Math.min(duration, 6);
     const times = preset.captions.pro ? [...new Set(groups.flatMap((g) => [g.start, (g.start + g.end) / 2, Math.min(duration - 0.05, g.end)]).map(r3))] : premise || timeLabels.length || preset.graphics?.persistent || preset.graphics?.ladder
       ? Array.from({ length: 12 }, (_, i) => r3(Math.min(duration - 0.05, 0.1 + (i * Math.max(0, duration - 0.2)) / 11)))
       : [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => Math.min(duration - 0.05, t0 + f * (t1 - t0)));
-    detection = await (deps.detectFaces || detectFaces)(videoSrc, times);
+    detection = await svc.detectFaces(videoSrc, times);
   }
   // Base framing (long form): the face sampled across the whole video sets a tighter default frame on a wide
   // shot, and which side of the speaker has room for cards.
@@ -381,7 +401,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let people = [];
   if (sceneFaces) { framing = sceneFaces[0].framing; face = sceneFaces[0].face; }
   if (preset.framing?.enabled && sameShape && !cleanScenes) {
-    const det = await detectFaces(videoSrc, Array.from({ length: 12 }, (_, i) => r3(Math.min(duration - 0.05, 0.5 + (i * duration) / 12))));
+    const det = await svc.detectFaces(videoSrc, Array.from({ length: 12 }, (_, i) => r3(Math.min(duration - 0.05, 0.5 + (i * duration) / 12))));
     face = faceBox(det);
     people = peopleFrom(det);
     if (people.length >= 2) {
@@ -465,7 +485,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     const head0 = zoomedHead(detection, 1.06);
     if (!head0) log("hook behind you: off (no face found in the hook frames)");
     else {
-      const cut = await makeCutout({ video: videoSrc, start: hook.start, duration: hook.duration, fps: preset.render.fps || 30, outDir: workDir });
+      const cut = await svc.makeCutout({ video: videoSrc, start: hook.start, duration: hook.duration, fps: preset.render.fps || 30, outDir: workDir });
       if (cut.error) warn(describeCutout(cut));
       else {
         behindPlan = { file: cut.src, start: cut.start, duration: cut.duration, coverage: cut.coverage };
@@ -496,7 +516,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     // Sample the exact first frame of every new shot as well as the regular grid, including a very short last shot.
     const grid = sampleTimes(duration, preset.reframe?.step ?? 0.25);
     const times = preset.reframe?.smoother === "average" ? grid : [...new Set([...grid, ...cutTimes])].sort((a, b) => a - b);
-    const det = await detectFaces(videoSrc, times);
+    const det = await svc.detectFaces(videoSrc, times);
     if (det?.frames?.length) {
       const centres = faceCentres(det);
       let track;
@@ -519,7 +539,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let hookHead = null;
   if (hook && reframe?.length && !sameShape && opts.hookPosition == null && !behindPlan) {
     const t0 = hook.start, t1 = hook.start + hook.duration;
-    const det = reframeDetection(await (deps.detectFaces || detectFaces)(videoSrc, [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => r3(Math.min(duration - 0.05, t0 + f * (t1 - t0))))), reframe, cleanMeta, canvas0);
+    const det = reframeDetection(await svc.detectFaces(videoSrc, [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => r3(Math.min(duration - 0.05, t0 + f * (t1 - t0))))), reframe, cleanMeta, canvas0);
     hookHead = zoomedHead(det, 1.06);
     if (hookHead && preset.hook.autoPlace && preset.hook.plaque !== true) {
       const fontPx = Math.round(preset.hook.fontSizeFrac * canvas0.height * (preset.hook.style === "headline" ? 1.08 : 1));
@@ -548,7 +568,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let structure = null;
   let structureCards = [];
   if (!scriptPath && preset.youtube?.chapters && shownGroups.length) {
-    structure = await makeStructure({ workDir, groups: shownGroups, duration, handle: preset.carousel?.handle || "", voice: readVoice({ style: preset }), force: !!opts.newGraphics, endSafe });
+    structure = await svc.makeStructure({ workDir, groups: shownGroups, duration, handle: preset.carousel?.handle || "", voice: readVoice({ style: preset }), force: !!opts.newGraphics, endSafe });
     if (structure) {
       if (hook && structure.promise && hook.auto) { Object.assign(hook, { text: structure.promise.replace(/\*/g, ""), auto: false }, hookWords(structure.promise, dict)); log(`hook: "${hook.text}" (the promise, from the structure)`); }
       structureCards = [
@@ -560,9 +580,9 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const vslPlan = scriptPath ? makeVslGraphics({ scriptPath, workDir, words: cleanWords, groups: shownGroups, duration, settings: { ...preset.graphics, houseLooks: preset.houseLooks?.enabled === false ? [] : preset.brand?.houseLooks || [] } }) : null;
   const proOn = !scriptPath && proEnabled(preset, { preset: preset.name, canvas: canvas0 });
   let proGraphics = proOn && preset.graphics?.enabled
-    ? await makeProGraphics({ workDir, words: cleanWords, groups: shownGroups, duration, hook, force: !!opts.newGraphics, ...(deps.proDirection || {}) }) : [];
+    ? await svc.makeProGraphics({ workDir, words: cleanWords, groups: shownGroups, duration, hook, force: !!opts.newGraphics, ...(svc.proDirection || {}) }) : [];
   let graphics = vslPlan ? vslPlan.scenes : proOn ? [] : preset.graphics?.enabled && shownGroups.length
-    ? await makeGraphics({ workDir, groups: shownGroups, words: cleanWords, duration, hook, cta, settings: { ...preset.graphics, houseLooks: preset.houseLooks?.enabled === false ? [] : preset.brand?.houseLooks || [], modes: preset.brand?.modes || preset.brand?.contentModes || {} }, voice: readVoice({ style: preset }), force: !!opts.newGraphics, handle: preset.carousel?.handle || "", tail })
+    ? await svc.makeGraphics({ workDir, groups: shownGroups, words: cleanWords, duration, hook, cta, settings: { ...preset.graphics, houseLooks: preset.houseLooks?.enabled === false ? [] : preset.brand?.houseLooks || [], modes: preset.brand?.modes || preset.brand?.contentModes || {} }, voice: readVoice({ style: preset }), force: !!opts.newGraphics, handle: preset.carousel?.handle || "", tail })
     : [];
   if (cleanScenes) graphics = graphics.filter((g) => fitSceneWindow(g, cleanScenes));
   const graphicsSchema = graphics.schema || 1;
@@ -629,7 +649,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     ...structureCards.map((g) => ({ ...g, version: g.version || 1 })),
     ...regularGraphics.filter((g) => isPersistentScene(g) || !structureCards.some((s) => Math.abs(s.start - g.start) < Math.max(6, s.duration + 2))).map((g) => ({ ...g, version: g.version || sceneSchema })),
   ].sort((a, b) => a.start - b.start);
-  const evidence = await makeEvidence({
+  const evidence = await svc.makeEvidence({
     specs: preset.evidence?.items || [],
     workDir,
     transcript: shownGroups,
@@ -667,14 +687,14 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const busyBroll = codexCardClearance ? [...cardWindows, ...proGraphics.filter((g) => g.type !== "wordMark")]
     : sharedBrollLayout || duration >= 20 ? cardWindows : evidence;
   const brollArgs = { workDir, groups: shownGroups, duration, hook, cta, settings: preset.broll, force: !!opts.newBroll, busy: busyBroll, tail, footage: videoSrc, caption: { top: preset.captions.position - 0.6 * preset.captions.fontSizeFrac, height: 0.18, fontSizeFrac: preset.captions.fontSizeFrac, uppercase: preset.captions.uppercase } };
-  let broll = await planBrollPicks(brollArgs, deps);
+  let broll = await planBrollPicks(brollArgs, svc);
   // "full-split": one cutaway with clear time after it is held longer, to become a split once the face is known.
   if (preset.broll?.layout === "full-split" && broll.length) broll = holdForSplit(broll, { duration, cta, busy: brollArgs.busy, tail, gap: preset.broll.gap ?? 4, hold: preset.broll.hold ?? 5, clipSeconds: preset.broll.videoSeconds ?? 5 });
   if (cleanScenes) broll = broll.filter((b) => fitSceneWindow(b, cleanScenes));
   // Cutout layout: the generated still or clip remains the moving background; a window-matched person matte stays
   // registered over it. Each failed matte falls back to the established full-frame cutaway.
   if (brollLayout(preset.broll?.layout) === "cutout") {
-    const cutoutBroll = await makeCutoutBroll({ broll, layout: preset.broll.layout, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir });
+    const cutoutBroll = await svc.makeCutoutBroll({ broll, layout: preset.broll.layout, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir });
     broll = cutoutBroll.broll;
     if (cutoutBroll.events.length) cutoutBroll.events.forEach((event) => log(event));
     else log("cutout b-roll: no cutaways to matte");
@@ -704,7 +724,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     const perShot = [];
     for (const b of broll) {
       if (preset.broll.layout === "full-split" && !b.hold) { perShot.push(null); continue; }
-      const det = sameShape ? await detectFaces(videoSrc, [0.15, 0.5, 0.85].map((f) => r3(b.start + f * b.duration))) : null;
+      const det = sameShape ? await svc.detectFaces(videoSrc, [0.15, 0.5, 0.85].map((f) => r3(b.start + f * b.duration))) : null;
       const f = faceBox(det);
       perShot.push(f ? { face: f, detection: det, ...(sceneFaces ? { framing: sceneAt(sceneFaces, b.start).framing, captionTop: sceneAt(sceneFaces, b.start).captionPosition - 0.04 } : {}) } : null);
     }
@@ -713,7 +733,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     placed.logs.forEach((line) => log(line));
     // "mix" marks some items as cutouts; matte just those.
     if (broll.some((b) => b.layout === "cutout")) {
-      const cutoutBroll = await makeCutoutBroll({ broll, layout: preset.broll.layout, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir });
+      const cutoutBroll = await svc.makeCutoutBroll({ broll, layout: preset.broll.layout, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir });
       broll = cutoutBroll.broll;
       cutoutBroll.events.forEach((event) => log(event));
     }
@@ -759,7 +779,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   // Pop-out slams reuse the already-spaced slam plan: only its highest-ranked words pay the Vision cost.
   if (preset.slams?.popout?.enabled) {
     const originY = parseFloat(framing.origin.split(" ")[1]) / 100 || 0.38;
-    const popouts = await makePopoutSlams({ slams, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir, canvas: canvas0, settings: preset.slams.popout, framing, zoomDuring: (t0, t1) => zoomDuring(zooms, t0, t1), headTopFor: (sl) => cardHeadTop(detection, { zooms, t0: sl.t, t1: sl.end, scale: framing.scale, originY, shift: framing.shift || 0 }) });
+    const popouts = await svc.makePopoutSlams({ slams, video: videoSrc, fps: preset.render.fps || 30, outDir: workDir, canvas: canvas0, settings: preset.slams.popout, framing, zoomDuring: (t0, t1) => zoomDuring(zooms, t0, t1), headTopFor: (sl) => cardHeadTop(detection, { zooms, t0: sl.t, t1: sl.end, scale: framing.scale, originY, shift: framing.shift || 0 }) });
     slams = popouts.slams;
     if (popouts.events.length) popouts.events.forEach((event) => log(event));
     else log(`pop-out slams: none ranked at least ${preset.slams.popout.minRank ?? 2.5}`);
@@ -799,10 +819,10 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const placeable = transientCards.filter((g) => !(g.type === "message" && g.mode === "proof"));
   // A reframed wide source is read through its crop window, so it gets the same placement as a native tall clip.
   const placeDetect = async (video, times) => {
-    const det = await (deps.detectFaces || detectFaces)(video, times);
+    const det = await svc.detectFaces(video, times);
     return sameShape ? det : reframe?.length ? reframeDetection(det, reframe, cleanMeta, canvas0) : null;
   };
-  const placeBusy = sameShape ? deps.frameBusy : async () => null;
+  const placeBusy = sameShape ? svc.frameBusy : async () => null;
   if ((sameShape || reframe?.length) && canvas0.height > canvas0.width && (preset.graphics?.mode || "overlay") === "overlay" && !["push", "legacy", "off"].includes(placePin) && placeable.length) {
     const origin = framing.scale > 1 && framing.origin ? framing.origin : preset.zooms.origin || "50% 40%";
     const allowBehind = preset.graphics?.behind !== false;
@@ -829,7 +849,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
       if (placements[i]?.slot !== "behind") continue;
       const g = placeable[i];
       const start = r3(Math.max(0, g.start - 0.05)), end = r3(g.start + g.duration + 0.05);
-      const cut = await (deps.makeCutout || makeCutout)({ video: videoSrc, start, duration: r3(end - start), fps: preset.render.fps || 30, outDir: workDir, name: `gfx-behind-${i + 1}` });
+      const cut = await svc.makeCutout({ video: videoSrc, start, duration: r3(end - start), fps: preset.render.fps || 30, outDir: workDir, name: `gfx-behind-${i + 1}` });
       if (!cut.error) { g.cutout = { file: cut.src, start: cut.start, duration: cut.duration }; continue; }
       log(`cards: the card at ${r3(g.start)}s stays out of the head instead (${cut.error})`);
       const history = placements.slice(0, i).filter(Boolean).map((p) => ({ slot: p.slot, side: p.side }));
@@ -861,7 +881,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     const { placements, frames: slamFrames, log: slamLog } = await planPlacements(items, {
       video: videoSrc,
       detect: placeDetect,
-      busy: (sameShape && deps.frameBusy) || (async () => null),
+      busy: (sameShape && svc.frameBusy) || (async () => null),
       zoomAt: (t0, t1) => zoomDuring(zooms, t0, t1) * driftDuring(driftPlan.stretches, t0, t1),
       framingAt: (t) => (sceneFaces ? sceneAt(sceneFaces, t).framing : framing),
       originAt: (t) => (sceneFaces ? sceneAt(sceneFaces, t).framing.origin : origin),
@@ -907,7 +927,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
   let iconDetection = detection;
   if (preset.icons?.enabled && sameShape && shownGroups.length) {
     const times = [...new Set(iconCandidates(shownGroups).map((x) => x.t))];
-    if (times.length) iconDetection = await detectFaces(videoSrc, times) || detection;
+    if (times.length) iconDetection = await svc.detectFaces(videoSrc, times) || detection;
   }
   const icons = preset.icons?.enabled && shownGroups.length ? planIcons(shownGroups, duration, {
     ...preset.icons,
@@ -962,7 +982,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
         }
         let itemDetection = detection;
         const times = [0.12, 0.5, 0.88].map((part) => Math.min(duration - 0.05, item.at + part * item.duration));
-        itemDetection = await detectFaces(videoSrc, times) || detection;
+        itemDetection = await svc.detectFaces(videoSrc, times) || detection;
         if (!itemDetection) {
           scheduled.skipped.push({ credit: item, reason: "face detection unavailable" });
           continue;
@@ -1032,7 +1052,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     if (clash.dropped.length) warn(`pro graphics: dropped ${clash.dropped.length} card${clash.dropped.length === 1 ? "" : "s"} that would cover ${[...new Set(clash.dropped.map((d) => d.with))].join(", ")}${process.env.REEL_PRO_DEBUG ? " " + JSON.stringify(clash.dropped) : ""}`);
     log(`pro graphics: ${proGraphics.length} teaching overlays placed`);
   }
-  const audio = await prepareAudio({ workDir, projectDir, preset, opts, duration, hook, zooms, voiceFile: videoSrc, words: cleanWords, envelope: early.envelope, segments: cuts.segments, transcript: preset.audio.pro ? cleanWords.map((w) => w.text).join(" ") : shownGroups.map((g) => g.text).join(" "), cues: { zooms, graphics: allCards, slams, icons, broll, brollCut: preset.broll.cut, coldOpen, captions: shownGroups, annotate: !!preset.captions.annotate, ...(proOn ? { proGraphics } : {}) } });
+  const audio = await prepareAudio({ workDir, projectDir, preset, opts, duration, hook, zooms, voiceFile: videoSrc, words: cleanWords, envelope: early.envelope, segments: cuts.segments, transcript: preset.audio.pro ? cleanWords.map((w) => w.text).join(" ") : shownGroups.map((g) => g.text).join(" "), cues: { zooms, graphics: allCards, slams, icons, broll, brollCut: preset.broll.cut, coldOpen, captions: shownGroups, annotate: !!preset.captions.annotate, ...(proOn ? { proGraphics } : {}) } }, svc);
   if (sourceScenes && early.envelope) await early.envelope;
   const signatureHead = preset.signature?.enabled !== false && preset.brand?.signature?.kind !== "none"
     ? headBoxFor(face || faceBox(detection), detection, { zoom: Math.max(1, ...zooms.map((z) => z.scale || 1)), scale: framing.scale, originY: parseFloat(framing.origin.split(" ")[1]) / 100 || 0.38, shift: framing.shift || 0 })
@@ -1084,13 +1104,13 @@ export async function runEdit(input, opts = {}, deps = {}) {
   if (cleanScenes) { plan.style.hook.push = false; applyScenePlan(plan); }
   if (opts.noRender && boldEnabled(preset, plan)) {
     const pickFile = path.join(workDir, "bold-picks.json");
-    const result = await restyleBold(plan, { outDir: workDir, protectedPhrases, picks: !opts.repick ? readJSONSafe(pickFile) : null });
+    const result = await svc.restyleBold(plan, { outDir: workDir, protectedPhrases, picks: !opts.repick ? readJSONSafe(pickFile) : null });
     Object.assign(plan, result.plan);
     writeJSON(pickFile, result.picks);
   }
   writeJSON(path.join(workDir, "plan.json"), plan);
   writeFeatures(workDir, plan, { sceneSchema });
-  composeProject(plan, projectDir);
+  svc.composeProject(plan, projectDir);
   log(`project: ${projectDir} (edit ${path.join(workDir, "plan.json")} and run: reel build ${workDir})`);
   if (opts.noRender) return { workDir, plan };
   // The glow look (Greg's vertical reels only, never a client job): a quick first render gives the face positions with
@@ -1099,34 +1119,34 @@ export async function runEdit(input, opts = {}, deps = {}) {
   const glowOn = !boldOn && glowEnabled(preset, plan);
   // An earlier run's verdict must never stand in for this one (its retry would re-edit this reel).
   for (const file of ["gate.json", "gate.txt"]) fs.rmSync(path.join(workDir, file), { force: true });
-  let output = await renderProject(workDir, glowOn || boldOn ? { ...opts, masterIntermediate: true, noPreflight: true, noReview: true, ...(boldOn ? { boldMeasure: true } : {}) } : opts, deps);
+  let output = await svc.renderProject(workDir, glowOn || boldOn ? { ...opts, masterIntermediate: true, noPreflight: true, noReview: true, ...(boldOn ? { boldMeasure: true } : {}) } : opts, deps);
   // The gate may have changed plan.json (moved captions, dropped a card); later steps write the plan back out.
   const syncPlan = () => { const fresh = readJSONSafe(path.join(workDir, "plan.json")); if (fresh) Object.assign(plan, fresh); };
   syncPlan();
   if (boldOn) {
     const pickFile = path.join(workDir, "bold-picks.json");
-    const result = await restyleBold(plan, { outDir: workDir, protectedPhrases, render: output, picks: !opts.repick ? readJSONSafe(pickFile) : null });
+    const result = await svc.restyleBold(plan, { outDir: workDir, protectedPhrases, render: output, picks: !opts.repick ? readJSONSafe(pickFile) : null });
     Object.assign(plan, result.plan);
     writeJSON(pickFile, result.picks);
     writeJSON(path.join(workDir, "plan.json"), plan);
     writeFeatures(workDir, plan, { sceneSchema });
-    composeProject(plan, projectDir);
+    svc.composeProject(plan, projectDir);
     log(`bold look: ${plan.bold.groups.length} phrases, ${plan.bold.overlays.length} overlays`);
-    output = await renderProject(workDir, opts, deps);
+    output = await svc.renderProject(workDir, opts, deps);
     syncPlan();
   }
   if (glowOn) {
     try {
       const library = loadIconLibrary(glowIconDir(preset.glow));
-      const { picks } = await restyleGlow(plan, { render: output, library, outDir: workDir });
+      const { picks } = await svc.restyleGlow(plan, { render: output, library, outDir: workDir });
       writeJSON(path.join(workDir, "glow-picks.json"), picks);
       writeJSON(path.join(workDir, "plan.json"), plan);
-      composeProject(plan, projectDir);
+      svc.composeProject(plan, projectDir);
       log(`glow look: ${picks.features.length} feature lines, ${plan.icons.length} icons, ${plan.glowOverlays.length} overlays, ${plan.glowScenes.length} scenes${plan.glowScenes.length ? ` (${plan.glowScenes.map((sc) => sc.type).join(", ")})` : ""}`);
     } catch (e) {
       warn(`glow look skipped: ${String(e.message).split("\n")[0]}; keeping the standard look`);
     }
-    output = await renderProject(workDir, opts, deps);
+    output = await svc.renderProject(workDir, opts, deps);
     syncPlan();
   }
   // The gate found the spoken ask cut off the ending: edit once more, ending after it (the transcript is cached).
@@ -1151,7 +1171,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
     try {
       let selection;
       const fallbackMs = Math.round((preset.cover?.at ?? 0.05) * 1000);
-      try { selection = preset.cover?.scoreFrames === false ? { frameTimeMs: fallbackMs, scores: { total: 0 }, face: null, faces: [], ranked: [] } : await scoreCoverFrames(workDir, plan, { fallbackMs, frameMode: !["designed", "archetypes"].includes(preset.cover?.style) }); }
+      try { selection = preset.cover?.scoreFrames === false ? { frameTimeMs: fallbackMs, scores: { total: 0 }, face: null, faces: [], ranked: [] } : await svc.scoreCoverFrames(workDir, plan, { fallbackMs, frameMode: !["designed", "archetypes"].includes(preset.cover?.style) }); }
       catch (error) {
         selection = { frameTimeMs: fallbackMs, scores: { total: 0 }, face: null, faces: [], ranked: [] };
         warn(`cover scoring: ${String(error.message).split("\n")[0]}; using ${selection.frameTimeMs}ms`);
@@ -1159,8 +1179,8 @@ export async function runEdit(input, opts = {}, deps = {}) {
       plan.cover = { style: preset.cover?.style || "frame", frameTimeMs: selection.frameTimeMs, scores: selection.scores };
       writeJSON(path.join(workDir, "plan.json"), plan);
       cover = ["designed", "archetypes"].includes(preset.cover?.style)
-        ? await makeCover(workDir, plan, { handle: preset.carousel?.handle || "", selection })
-        : await makeFrameCover(workDir, output, plan, selection);
+        ? await svc.makeCover(workDir, plan, { handle: preset.carousel?.handle || "", selection })
+        : await svc.makeFrameCover(workDir, output, plan, selection);
     } catch (e) { warn(`cover skipped: ${String(e.message).split("\n")[0]}`); }
   }
   return { workDir, plan, output, cover };
@@ -1170,7 +1190,7 @@ function readVoice(plan) {
   try { return fs.readFileSync(voiceFile(plan), "utf8"); } catch { return ""; }
 }
 
-export async function prepareAudio({ workDir, projectDir, preset, opts, duration, hook, zooms, voiceFile = null, words = [], envelope = null, segments = [], transcript = "", cues = null }) {
+export async function prepareAudio({ workDir, projectDir, preset, opts, duration, hook, zooms, voiceFile = null, words = [], envelope = null, segments = [], transcript = "", cues = null }, svc = EDIT_SERVICES) {
   const assets = ensureDir(path.join(projectDir, "assets"));
   const audio = { tracks: brollSoundTracks(cues?.broll || [], assets, { volume: preset.broll?.sfxVolume ?? 0.35 }), replaceAudio: !!opts.replaceAudio };
 
@@ -1189,7 +1209,7 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
     if (!tracks.length) log(`music: no tracks in ${preset.audio.musicDir}`);
     else {
       const want = preset.audio.musicWant || "";
-      let choice = want && !preset.audio.pro ? { moods: [] } : await chooseMoods({ transcript, hook: hook?.text, moods: moodsOf(tracks), voice: readVoice({ style: preset }), workDir, force: !!opts.force });
+      let choice = want && !preset.audio.pro ? { moods: [] } : await svc.chooseMoods({ transcript, hook: hook?.text, moods: moodsOf(tracks), voice: readVoice({ style: preset }), workDir, force: !!opts.force });
       if (preset.audio.pro && !choice.none && !choice.moods.length) choice = proMoodChoice(transcript, moodsOf(tracks));
       if (choice.none && (preset.audio.pro || !want)) log(`music: none for this one${choice.why ? ` (${choice.why})` : ""}`);
       else {
@@ -1203,14 +1223,14 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
     const dst = path.join(assets, "music.m4a");
     let level = preset.audio.musicVolume;
     if (preset.audio.pro) {
-      const measured = voiceFile ? await measureProLoudness(voiceFile) : null;
+      const measured = voiceFile ? await svc.measureProLoudness(voiceFile) : null;
       level = proMusicGain(Number(measured?.input_i ?? -16));
       audio.musicPick.track = path.basename(src);
     }
     const startAt = preset.audio.pro ? 0 : Math.min(0.5, duration / 4);
     // Trim (or loop a short track) to the reel length and normalize the bed, so the level means the same for
     // a loud trap beat and a soft pad: -16 LUFS like the voice, then `level` under it.
-    await run("ffmpeg", ["-y", "-loglevel", "error", "-stream_loop", "-1", "-i", src, "-t", String(r3(duration - startAt)), "-vn", "-af", preset.audio.pro ? "loudnorm=I=-20:TP=-2:LRA=11" : "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", dst]);
+    await svc.run("ffmpeg", ["-y", "-loglevel", "error", "-stream_loop", "-1", "-i", src, "-t", String(r3(duration - startAt)), "-vn", "-af", preset.audio.pro ? "loudnorm=I=-20:TP=-2:LRA=11" : "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", "48000", "-c:a", "aac", "-b:a", "192k", dst]);
     let lane = null;
     if (preset.audio.pro) {
       let mapped = null;
@@ -1243,15 +1263,15 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
     const text = fs.readFileSync(path.resolve(opts.voiceover), "utf8").trim();
     const dst = path.join(assets, "narration.mp3");
     const voiceId = opts.voice || preset.audio.voiceId || undefined;
-    if (voicestudio.isVoiceStudioVoice(voiceId)) {
+    if (svc.voicestudio.isVoiceStudioVoice(voiceId)) {
       log(`voiceover: generating in the cloned voice ${voiceId} (VoiceStudio)…`);
-      await voicestudio.speak({ text, voice: voiceId, out: dst });
-    } else if (eleven.isCloneVoice(voiceId)) {
+      await svc.voicestudio.speak({ text, voice: voiceId, out: dst });
+    } else if (svc.eleven.isCloneVoice(voiceId)) {
       log(`voiceover: generating in the cloned voice ${voiceId} (ElevenLabs)…`);
-      await eleven.speakClone({ text, voice: voiceId, out: dst, seed: process.env.REEL_VOICE_SEED ?? voicestudio.DEFAULT_SEED });
+      await svc.eleven.speakClone({ text, voice: voiceId, out: dst, seed: process.env.REEL_VOICE_SEED ?? svc.voicestudio.DEFAULT_SEED });
     } else {
       log("voiceover: generating with ElevenLabs…");
-      await eleven.tts({ text, voiceId, out: dst });
+      await svc.eleven.tts({ text, voiceId, out: dst });
     }
     audio.tracks.push({ id: "narration", src: "assets/narration.mp3", start: 0, volume: 1, track: 7 });
     if (audio.replaceAudio) log("voiceover replaces the footage audio");
@@ -1263,19 +1283,19 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
     log(`sounds: ${tracks.length ? describeCues(tracks) : "nothing to sound"}`);
   }
   if (preset.audio.sfx) {
-    if (!eleven.hasKey()) warn("--sfx needs ELEVENLABS_API_KEY; skipping sound effects");
+    if (!svc.eleven.hasKey()) warn("--sfx needs ELEVENLABS_API_KEY; skipping sound effects");
     else {
       const sfxDir = ensureDir(path.join(assets, "sfx"));
       const clock = (kind, event, sfx) => eventClock({ landAt: legacyLanding(kind, event, { fps: preset.render?.fps || 30, zoomStyle: preset.zooms?.style || "snap", hookStyle: preset.hook?.style || "gold" }), sfx, fps: preset.render?.fps || 30 }).start;
       const zoomIns = zooms.filter((z) => z.scale > 1);
       if (zoomIns.length) {
-        await eleven.sfx({ prompt: preset.audio.sfxPrompts.zoom, durationSeconds: 0.7, out: path.join(sfxDir, "whoosh.mp3") });
-        const transient = measureSfxFile(path.join(sfxDir, "whoosh.mp3"));
+        await svc.eleven.sfx({ prompt: preset.audio.sfxPrompts.zoom, durationSeconds: 0.7, out: path.join(sfxDir, "whoosh.mp3") });
+        const transient = svc.measureSfxFile(path.join(sfxDir, "whoosh.mp3"));
         zoomIns.forEach((z, i) => audio.tracks.push({ id: `sfx-zoom-${i}`, src: "assets/sfx/whoosh.mp3", start: clock("move", z, transient), duration: 0.7, volume: preset.audio.sfxVolume, track: 9 }));
       }
       if (hook) {
-        await eleven.sfx({ prompt: preset.audio.sfxPrompts.hook, durationSeconds: 0.6, out: path.join(sfxDir, "pop.mp3") });
-        audio.tracks.push({ id: "sfx-hook", src: "assets/sfx/pop.mp3", start: clock("hook", hook, measureSfxFile(path.join(sfxDir, "pop.mp3"))), duration: 0.6, volume: preset.audio.sfxVolume, track: 9 });
+        await svc.eleven.sfx({ prompt: preset.audio.sfxPrompts.hook, durationSeconds: 0.6, out: path.join(sfxDir, "pop.mp3") });
+        audio.tracks.push({ id: "sfx-hook", src: "assets/sfx/pop.mp3", start: clock("hook", hook, svc.measureSfxFile(path.join(sfxDir, "pop.mp3"))), duration: 0.6, volume: preset.audio.sfxVolume, track: 9 });
       }
       log(`sfx: ${audio.tracks.filter((t) => t.id.startsWith("sfx")).length} hits`);
     }
@@ -1286,7 +1306,7 @@ export async function prepareAudio({ workDir, projectDir, preset, opts, duration
       if (track.src in peaks) continue;
       const local = path.join(projectDir, track.src);
       const asset = fs.existsSync(local) ? local : path.join(PKG_ROOT, track.src);
-      const { err } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", asset, "-af", "volumedetect", "-f", "null", "-"], { capture: true });
+      const { err } = await svc.run("ffmpeg", ["-hide_banner", "-nostats", "-i", asset, "-af", "volumedetect", "-f", "null", "-"], { capture: true });
       const peak = String(err).match(/max_volume:\s*([-\d.]+) dB/);
       if (peak) peaks[track.src] = Number(peak[1]);
     }
