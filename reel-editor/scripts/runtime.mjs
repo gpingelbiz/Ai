@@ -146,13 +146,33 @@ export function installApp(home, m) {
   } finally { fs.rmSync(stage, { recursive: true, force: true }); }
 }
 
+// The tools folder's identity without the HyperFrames pin: HyperFrames lives in the editor's node_modules (checked in
+// smoke against runtime.json), so a HyperFrames-only release keeps the same tools folder (2026-11-29). Keys sorted.
+function sorted(v) {
+  return Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+}
+export function toolsIdentity(runtime) {
+  const { hyperframes, ...tools } = runtime;
+  return sha(JSON.stringify(sorted(tools)));
+}
+// A speech marker written before 2026-11-29 holds only sha(JSON.stringify(runtime)) with the HyperFrames pin of the
+// release that installed it; bootstrap-runtime.sh recorded that runtime in .runtime.json, so put its pin back.
+function speechMarkerMatches(done, l, m) {
+  if (done.tools) return done.tools === toolsIdentity(m.runtime);
+  if (done.manifest === sha(JSON.stringify(m.runtime))) return true;
+  let recorded;
+  try { recorded = read(path.join(l.rt, ".runtime.json")); } catch { return false; }
+  return toolsIdentity(recorded) === toolsIdentity(m.runtime) &&
+    done.manifest === sha(JSON.stringify({ ...m.runtime, hyperframes: recorded.hyperframes }));
+}
+
 export function prepareSpeech(home, m) {
   const l = layout(home, m), marker = path.join(l.rt, ".complete"), identity = sha(JSON.stringify(m.runtime));
   const lock = path.join(l.app, m.runtime.python.requirements);
   if (!m.files[m.runtime.python.requirements] || !verifyFiles(l.app, { [m.runtime.python.requirements]: m.files[m.runtime.python.requirements] })) throw new Error("The speech package list did not match this release.");
   if (exists(marker)) {
     const done = read(marker);
-    if (done.manifest !== identity || done.requirements !== digest(lock) || !verifyFiles(l.rt, done.files || {})) throw new Error("The installed speech tools have changed. Ask for help repairing the tools.");
+    if (!speechMarkerMatches(done, l, m) || done.requirements !== digest(lock) || !verifyFiles(l.rt, done.files || {})) throw new Error("The installed speech tools have changed. Ask for help repairing the tools.");
     recordPhase(home, m, "speech"); return;
   }
   const uv = path.join(l.rt, "bin/uv"), python = path.join(l.rt, "venv/bin/python");
@@ -170,7 +190,7 @@ export function prepareSpeech(home, m) {
   atomic(path.join(modelStage, `models--${m.runtime.whisper.model.replaceAll("/", "--")}`, "refs/main"), m.runtime.whisper.revision);
   fs.rmSync(path.join(l.rt, "models"), { recursive: true, force: true });
   fs.renameSync(modelStage, path.join(l.rt, "models"));
-  json(marker, { manifest: identity, requirements: digest(lock), files: inventory(l.rt, ["python", "venv", "models"]) });
+  json(marker, { manifest: identity, tools: toolsIdentity(m.runtime), requirements: digest(lock), files: inventory(l.rt, ["python", "venv", "models"]) });
   recordPhase(home, m, "speech");
 }
 
