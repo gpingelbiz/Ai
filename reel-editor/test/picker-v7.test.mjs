@@ -35,6 +35,9 @@ test("1. moments asked three times: those more asks agree on come first, each wi
   const out = mergeMoments(runs, lines, { limit: 10 });
   const main = out.filter((x) => !x.alternateOf);
   assert.deepEqual(main.map((x) => [x.anchor, x.votes]), [["L005", 3], ["L022", 3], ["L050", 2], ["L040", 1]], "three asks, then two, then the one-off, whatever its score");
+  // A long story anchored on lines 40 s apart is still one vote each: both readings carry all three asks.
+  const story = mergeMoments([[m("L010", 80)], [m("L014", 85)], [m("L010", 82)]], lines, { limit: 10 });
+  assert.deepEqual(story.map((x) => [x.anchor, x.votes]), [["L014", 3], ["L010", 3]]);
   assert.equal(main[0].score, Math.round((90 + 80 + 95) / 3), "the mean of each ask's best score");
   assert.equal(main[1].anchor, "L022", "the anchor two asks named beats the one a single ask named");
   assert.deepEqual(out.filter((x) => x.alternateOf).map((x) => [x.anchor, x.alternateOf]), [["L006", "L005"], ["L020", "L022"]]);
@@ -80,7 +83,7 @@ test("1. the picker asks for moments and for shapes three times at once and reco
   const { words } = talk(Array.from({ length: 12 }, (_, k) => `Sentence number ${k + 1} says one clear thing about the work today.`));
   let momentAsks = 0;
   const claudeText = async (prompt) => {
-    if (/Find up to/.test(prompt)) { momentAsks++; return JSON.stringify({ moments: [{ anchor: momentAsks === 2 ? "L006" : "L002", hook: "one clear thing", score: 80 }] }); }
+    if (/Find up to/.test(prompt)) { momentAsks++; return JSON.stringify({ moments: [{ anchor: momentAsks === 2 ? "L011" : "L002", hook: "one clear thing", score: 80 }] }); }
     const n = (prompt.match(/=== Region/g) || []).length;
     return JSON.stringify({ shapes: Array.from({ length: n }, (_, i) => ({ region: i + 1, lead: "L001", from: "L001", to: "L012", payoff: "L012", ok: true })) });
   };
@@ -89,7 +92,7 @@ test("1. the picker asks for moments and for shapes three times at once and reco
   const saved = JSON.parse(fs.readFileSync(path.join(dir, "clips-picker.json"), "utf8"));
   assert.equal(saved.asks.length, 3);
   assert.equal(saved.shapeAsks.length, 3, "the shaping is asked three times too");
-  assert.deepEqual(saved.moments.map((mo) => [mo.anchor, mo.votes]), [["L002", 2], ["L006", 1]]);
+  assert.deepEqual(saved.moments.map((mo) => [mo.anchor, mo.votes]), [["L002", 2], ["L011", 1]]);
   assert.ok(Array.isArray(clips));
 });
 

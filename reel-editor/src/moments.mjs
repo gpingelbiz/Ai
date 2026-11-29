@@ -91,14 +91,15 @@ export function momentsPrompt({ lines, energy = [], count, duration, voice = "",
 /**
  * Pass 1 asked several times, merged (IMG_4766 v6, Nov 29: one ask picked different moments run to run, and the three
  * new ones were the three recuts). Anchors within `near` seconds of each other are one moment. A moment's votes are
- * the asks that found it, and moments rank by votes, then by their mean score over the asks that found them. Each
+ * the asks that named a line within `voteNear` seconds of it, and moments rank by votes, then by their mean score over
+ * the asks that found them. Each
  * keeps the anchor most asks named (then the higher score), and one other anchor as an alternate, tried only when the
  * first cannot be built into a clip (the same passage read as "a bad day isn't a lost day" in one ask and "a floor
  * under the floor" in another). Returns up to `limit` moments, the first `alternateFor` of them with their alternates,
  * best first, deterministic.
  */
 export const MOMENT_PASSES = 3;
-export function mergeMoments(runs, lines, { near = 25, limit = 24, alternates = 1, alternateFor = limit } = {}) {
+export function mergeMoments(runs, lines, { near = 25, voteNear = 45, limit = 24, alternates = 1, alternateFor = limit } = {}) {
   const index = new Map(lines.map((l, k) => [l.id, k]));
   const all = [];
   runs.forEach((run, r) => {
@@ -125,7 +126,11 @@ export function mergeMoments(runs, lines, { near = 25, limit = 24, alternates = 
       const ms = g.members.filter((m) => m.anchor === anchor);
       return { anchor, k: ms[0].k, named: new Set(ms.map((m) => m.run)).size, score: mean(ms.map((m) => m.score)), best: ms[0] };
     }).sort((a, b) => b.named - a.named || b.score - a.score || a.k - b.k);
-    return { votes: runsIn.length, score, k: byAnchor[0].k, byAnchor };
+    // A long story is anchored on different lines by different asks (the ice block: "walk away right before it pays",
+    // "the heat wasn't wasted", "but something is"), so an ask votes for the moment when it named any line within
+    // `voteNear` seconds of it.
+    const votes = new Set(all.filter((c) => Math.abs(c.t - g.t) <= voteNear).map((c) => c.run)).size;
+    return { votes, score, k: byAnchor[0].k, byAnchor };
   }).sort((a, b) => b.votes - a.votes || b.score - a.score || a.k - b.k).slice(0, limit);
   const out = [];
   ranked.forEach((g, rank) => {
@@ -403,10 +408,11 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
     "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice, and a story or example told a second time (the same point retold with new words: keep the clearer telling and drop every line of the other).",
     "- retold: check the body for the same story, example or analogy told twice, even in other words or after an aside (the grocery example told once as \"you shop when you're full\" and again as \"if you're hungry... how much ends up in the cart\"). Give each telling as [first line, last line], the clearer telling FIRST: only that one is kept. Leave retold out when nothing is told twice.",
     "- payoff: the line where the promised lesson lands, and the last line of the reel: everything from the lead's proof up to it is kept, nothing after it. It must be kept (inside the body, not dropped). When the lead already states the lesson and its proof comes after it, the payoff is the line that lands that proof, not the lead again. If the lesson never lands in the region, set ok to false.",
-    // Claude does not judge the length (IMG_4766, Nov 29: the same moment was refused as "about 28.7 s, just under 30"
-    // in one run and built at 37.6 s in four others, and ideas of 16 s came back stretched to 47 s to clear the floor).
-    // It gives the idea's own lines; code measures them and drops a reel under the minimum.
-    `- Never pad: keep only this one idea's own lines, however short that comes out. Do not estimate the length and do not add another point, story or recap to make it longer: the lines are measured afterwards, and a reel under ${min} seconds is simply not made. When the idea runs past ${max} seconds, keep its strongest proof and drop the rest. Set ok to false only when the lesson never lands or no line can open it.`,
+    // Claude aims at the length but does not rule on it (IMG_4766, Nov 29). Asked to refuse an idea under 30 s, it
+    // refused the best moment once as "about 28.7 s" (it measures 37.6 s). Told to ignore length altogether, it cut
+    // good moments down to 24 s. So it shapes for ${min} to ${max} s, never pads, and gives the lines either way: code
+    // measures them and drops a reel under the minimum.
+    `- The kept lines should run ${min} to ${max} seconds in all: the claim, its full proof (the example, story or steps that belong to it) and the landing. Never pad: do not add another point, another story or the talk's recap to reach the length; a ${min} s reel that says one idea beats a longer one with other material. When this idea alone looks shorter than ${min} s, still give its own lines and nothing else: the lines are measured afterwards, and a reel that is too short is simply not made. Set ok to false only when the lesson never lands or no line can open it.`,
     "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
     "",
     ...regions.map((r, i) => `=== Region ${i + 1} (anchor ${r.anchor}${r.hook ? `, hook "${String(r.hook).replace(/"/g, "'")}"` : ""})\n${r.text}`),
@@ -769,7 +775,8 @@ export function majorityShapes({ moments, regions, rounds, lines, words, rules =
   const out = [];
   regions.forEach((r, k) => {
     if (!r) return;
-    const answers = rounds.map((shapes) => (shapes || []).find((x) => Number(x.region) === k + 1)).filter(Boolean);
+    // A reply without its labels (a batch that left out "payoff") is no answer, like a failed ask.
+    const answers = rounds.map((shapes) => (shapes || []).find((x) => Number(x.region) === k + 1)).filter((x) => x && (x.ok === false || (x.from && x.to && x.payoff)));
     if (!answers.length) return;
     const tried = answers.map((s) => ({ s, built: s.ok === false ? null : shapeClip(s, moments[k], r, lines, words, rules).built }));
     const good = tried.filter((t) => t.built && !t.built.problem).sort((x, y) => x.built.length - y.built.length);
