@@ -65,7 +65,7 @@ test("the claim said later leads, the body follows in order without it, the chat
 test("a window whose payoff is not kept, or that runs short or long, is rejected", () => {
   assert.match(buildShape({ lead: id("claim"), from: id("setup1"), to: id("setup5"), payoff: id("payoff") }, lines, words, { min: 20, max: 60 }).problem, /payoff/);
   assert.match(buildShape({ lead: id("claim"), from: id("setup1"), to: id("after"), drop: [id("payoff")], payoff: id("payoff") }, lines, words, { min: 20, max: 60 }).problem, /payoff/);
-  assert.match(buildShape({ lead: id("claim"), from: id("setup5"), to: id("payoff"), payoff: id("payoff") }, lines, words).problem, /under 35 s/);
+  assert.match(buildShape({ lead: id("claim"), from: id("setup5"), to: id("payoff"), payoff: id("payoff") }, lines, words).problem, /under 30 s/);
   assert.match(buildShape({ lead: id("setup1"), from: id("setup1"), to: id("after"), payoff: id("payoff") }, lines, words, { min: 10, max: 20 }).problem, /over 20 s/);
 });
 
@@ -104,7 +104,7 @@ test("shapes resolve best first, never with overlapping ranges; the prompts carr
   assert.ok(clips[0].keeps.length >= 1 && clips[0].payoff.line === S.payoff);
   assert.match(dropped[0].why, /overlaps/);
   const p = shapesPrompt(regions);
-  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /35 to 60 seconds/); assert.match(p, /chat/);
+  assert.match(p, /lead/); assert.match(p, /payoff/); assert.match(p, /30 to 60 seconds/); assert.match(p, /chat/);
   assert.match(momentsPrompt({ lines, count: 2, duration: 600, minLen: 35, maxLen: 60 }), /35-60 second reel/);
 });
 

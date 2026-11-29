@@ -234,12 +234,13 @@ const familyOf = (o) => (o.card ? CARDS[o.type]?.family : { correction: "distinc
 const surfaceOf = (o) => (o.card ? CARDS[o.type]?.surface : o.surface) || "obsidian";
 
 /**
- * A card holds PRO_RULES.hold past its last word, but not on into a new thought: once the next sentence starts it
- * leaves PRO_HOLD.lag later, never sooner than PRO_HOLD.read after its words are in. IMG_4766 N8 (Nov 28): the
- * crossed-out "Weak guys want the easy leads." stayed up 2 s into "After a win you don't ease up" and read as stuck.
+ * A card holds PRO_RULES.hold past its last word, but not on into a new thought: it is gone by the time the next
+ * sentence starts (PRO_HOLD.lag, after its exit), never sooner than PRO_HOLD.read after its words are in. IMG_4766 N8
+ * (Nov 28): the crossed-out "Weak guys want the easy leads." stayed up 2 s into "After a win you don't ease up"; v4
+ * N2's 1/2/3 card, 0.3 s after the next line started, still read as late, so the lag is now 0.
  * Only shortens; cards and the built-in types alike, never a word mark or a label.
  */
-export const PRO_HOLD = Object.freeze({ read: 0.8, lag: 0.3 });
+export const PRO_HOLD = Object.freeze({ read: 0.8, lag: 0 });
 const SENTENCE_END = /[.!?]["'”’)\]]*$/;
 export function fitHolds(overlays, words) {
   return overlays.map((o) => {
@@ -249,9 +250,24 @@ export function fitHolds(overlays, words) {
     let k = last + 1;
     while (k < words.length && !SENTENCE_END.test(String(words[k - 1].text).trim())) k++;
     if (k >= words.length) return o;
-    const hold = Math.max(o.complete + PRO_HOLD.read, Math.min(o.end - PRO_MOTION.exit, words[k].start + PRO_HOLD.lag));
+    const hold = Math.max(o.complete + PRO_HOLD.read, Math.min(o.end - PRO_MOTION.exit, words[k].start + PRO_HOLD.lag - PRO_MOTION.exit));
     const end = r3(hold + PRO_MOTION.exit);
     return end < o.end ? { ...o, end, duration: r3(end - o.start) } : o;
+  });
+}
+
+// A word that means nothing alone ("Nothing" of "Nothing is happening", IMG_4766 v4 N4): a big word only slams when
+// it is not one of these, or when it ends its phrase (punctuation or a pause after it).
+const LONE_VAGUE = new Set(["nothing", "everything", "something", "anything", "this", "that", "it", "these", "those", "nobody", "everybody", "everyone", "someone", "here", "there", "what", "which", "who", "when", "how", "why", "just", "really", "very", "so", "then", "now", "you", "they", "we", "i"]);
+/** Big-word cards on a word that only means something with the words after it are left out. */
+export function dropFragments(overlays, words) {
+  return overlays.filter((o) => {
+    if (!o.card || rootOf(o.type) !== "big-word") return true;
+    const item = Object.values(o.slots || {}).flat()[0];
+    if (!item || !Number.isInteger(item.to)) return true;
+    const w = words[item.to], next = words[item.to + 1];
+    const ends = /[.,!?;:]["'”’)]*$/.test(String(w?.text || "").trim()) || !next || next.start - w.end >= 0.25;
+    return ends || !LONE_VAGUE.has(String(item.text).toLowerCase().replace(/[^a-z]/g, ""));
   });
 }
 
@@ -319,7 +335,7 @@ export async function makeProGraphics({ workDir, words, groups = [], duration, h
     catch (e) { warn(`pro graphics: ${String(e.message).split("\n")[0]}; keeping grounded beats`); }
   }
   direction ||= [];
-  candidates = fitHolds([...candidates, ...direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean)], words);
+  candidates = fitHolds(dropFragments([...candidates, ...direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean)], words), words);
   const overlays = budgetProOverlays(candidates, { duration, hookEnd: hook ? hook.start + hook.duration : 2.6 });
   writeJSON(file, { schema: 2, key, direction, overlays });
   return overlays;

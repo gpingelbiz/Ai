@@ -33,3 +33,20 @@ test("word marks, labels and the last card of the transcript are left alone", ()
   const tail = { type: "x", card: true, start: 44.6, end: 49, complete: 46, phrases: [{ from: 12, to: words.length - 1 }] };
   assert.deepEqual(fitHolds([mark, label, tail], words), [mark, label, tail]);
 });
+
+test("a card is gone by the time the next sentence starts (v4 N2's 1/2/3 card), unless it still needs reading time", () => {
+  const card = groundProOverlay({ type: "crossed-out", design: "crossed-out", habit: { from: 0, to: 5 } }, words);
+  const [fit] = fitHolds([card], words);
+  const next = 42.0;
+  assert.ok(fit.end <= Math.max(card.complete + PRO_HOLD.read + PRO_MOTION.exit, next) + 0.001, `${fit.end} by ${next}`);
+});
+
+test("a big word that means nothing alone, mid-phrase, is left out; the same word ending its phrase stays", async () => {
+  const { dropFragments } = await import("../src/pro.mjs");
+  const ws = [...say("Nothing is happening at all.", 10), ...say("Then nothing.", 14), ...say("Volume beats skill.", 16)];
+  const mid = groundProOverlay({ type: "big-word", design: "big-word", word: { from: 0, to: 0 } }, ws);
+  const end = groundProOverlay({ type: "big-word", design: "big-word", word: { from: 6, to: 6 } }, ws);
+  const real = groundProOverlay({ type: "big-word", design: "big-word", word: { from: 7, to: 7 } }, ws);
+  assert.ok(mid && end && real);
+  assert.deepEqual(dropFragments([mid, end, real], ws).map((o) => o.slots.word[0].text), ["nothing.", "Volume"]);
+});

@@ -173,3 +173,27 @@ test("a trimmed lead may run up to a second under the minimum length", () => {
   assert.equal(buildShape(shape, lines, words, { min: full.length + 0.5, max: 60 }).problem, undefined, "within a second");
   assert.match(buildShape(shape, lines, words, { min: full.length + 1.5, max: 60 }).problem, /under/);
 });
+
+test("pass 2 never pads: the body starts where the idea starts, 30 s is the floor, and a short idea is given up", async () => {
+  const { SHAPE_RULES } = await import("../src/moments.mjs");
+  assert.equal(SHAPE_RULES.min, 30);
+  const prompt = shapesPrompt([{ ...shapeRegion(lines, id("claim")), hook: "the heat you added was never *wasted*" }]);
+  assert.match(prompt, /Start where this idea starts/);
+  assert.match(prompt, /Never pad/);
+  assert.match(prompt, /set ok to false/);
+  assert.match(prompt, /write a new hook from the payoff line/);
+});
+
+test("a pass-2 hook rewritten from the payoff replaces the moment's hook when the region says it", () => {
+  const moments = [{ anchor: id("claim"), hook: "closing is a *numbers game*", score: 80 }];
+  const regions = moments.map((m) => shapeRegion(lines, m.anchor));
+  const base = { region: 1, lead: id("list"), from: id("list"), to: id("payoff"), drop: [], payoff: id("payoff"), ok: true };
+  const [clip] = resolveShapes({ moments, regions, shapes: [{ ...base, hook: "if it is not on the calendar, it is a *wish*" }], lines, words, count: 1, rules: { min: 5, max: 60 } });
+  assert.equal(clip.hook, "if it is not on the calendar, it is a *wish*");
+  assert.equal(clip.hookWas, "closing is a *numbers game*");
+  assert.equal(clip.saysHook, true);
+  assert.ok(clip.lead.startsWith("If it is not on the calendar"), clip.lead);
+  // A rewrite the region never says is ignored.
+  const [kept] = resolveShapes({ moments, regions, shapes: [{ ...base, hook: "always ask for the *referral*" }], lines, words, count: 1, rules: { min: 5, max: 60 } });
+  assert.equal(kept?.hook ?? "closing is a *numbers game*", "closing is a *numbers game*");
+});
