@@ -22,6 +22,23 @@ export function sentenceLines(groups) {
   return out.map((s, i) => ({ i, start: r3(s.start), text: s.text.replace(/\s+/g, " ").trim() }));
 }
 
+/**
+ * The three title + thumbnail pairs for YouTube's A/B test (up to 3 options, judged by watch time share). Each title has
+ * its own job (lanes 02 and 08, 2026-11-29: YouTube's searchable versus intriguing split is real, "titles need a number"
+ * is opinion) and each thumbnail its own concept from real frames (lane 03): the speaker answering, the sales problem on
+ * screen, the fix. Pair 1 goes first because YouTube keeps the first option when a test has no clear winner.
+ */
+export const PACKAGE_JOBS = Object.freeze([
+  Object.freeze({ job: "answer", concept: "answer", title: "answers a question a coach has", thumb: "the speaker answering it" }),
+  Object.freeze({ job: "problem", concept: "problem", title: "names a problem a coach recognizes", thumb: "the sales problem on screen" }),
+  Object.freeze({ job: "now", concept: "fix", title: "gives a reason to watch now", thumb: "the fix" }),
+]);
+
+/** Saved structures from before the pairs (titles only) are asked again once, so every package has its three jobs. */
+export const STRUCTURE_VERSION = 2;
+
+const GREG_HANDLE = "@officialgregpingel";
+
 export function structurePrompt({ sentences, duration, handle = "", voice = "" }) {
   const mins = Math.round(duration / 60);
   return [
@@ -32,17 +49,24 @@ export function structurePrompt({ sentences, duration, handle = "", voice = "" }
     '- promise: the on-screen hook for the first 3 seconds, 4-8 words, the key phrase in *asterisks*, true to the opening.',
     `- chapters: 3 to ${Math.max(3, Math.min(12, Math.round(duration / 120)))} chapters that follow the real topic changes. Each {sentence: <index where it starts>, title: 2-6 words, keyworded, plain language}. The first chapter starts at sentence 0. Chapters are at least 40 seconds apart.`,
     "- rehooks: 2 to 5 moments where the speaker opens a new problem or stake, near minute 3 and minute 6 and then every 2-3 minutes: {sentence, text: the line as a 4-8 word on-screen callout with the key phrase in *asterisks*}.",
-    "- titles: 3 YouTube title options, at most 70 characters, key words first, no clickbait the video does not deliver.",
+    "- packages: exactly 3 title + thumbnail pairs for YouTube's A/B test, in this order, each with a different job:",
+    '  1. job "answer": the title answers a question a coach already has, in the words they would type into search.',
+    '  2. job "problem": the title names a problem a coach recognizes in their own sales, the kind they would stop for on the home page.',
+    '  3. job "now": the title gives a reason to watch this now: what they can do right after, or what it costs them to wait (no fake urgency).',
+    "  Each pair: {job, title: at most 70 characters, plain words, key words first, a promise the video delivers; why: one line on why the right coach clicks; proof: the index of the sentence where the video delivers that promise; thumb: {words: 1 to 3 words for the thumbnail that tell the same story as the title from the picture's side (answer: the answer in short, what the coach needs to hear; problem: the problem the way a coach would say it about their own sales; now: the fix as a short command), in the speaker's own words where you can, never the title repeated word for word, and never a word a viewer could not tie to the title at a glance; short: the same idea in 1 or 2 words; gold: the one word of those to color; sentence: the index of the moment to take the picture from (answer: the speaker answering the question on camera; problem: where the speaker names the problem; now: where the speaker gives the fix)}}.",
+    "  The three titles must say clearly different things, and so must the three thumbnails. Never a dash of any kind, an income or money result, a number the speaker did not say, or a promise the video does not keep.",
+    "- opening: the index of the sentence in the first 30 seconds that confirms what the titles promise.",
     "- description: 1-2 lines in the speaker's voice that say what the viewer gets (no links, no hashtags; the chapters are added after).",
     "- hashtags: 3.",
     "- pinned: one line for a pinned comment that asks the question the video raises.",
+    String(handle).toLowerCase() === GREG_HANDLE ? "Never use the word AI in a title or a thumbnail, and never: unlock, game changer, elevate, leverage, 10x, grind, hack, autopilot, effortless, done for you, transform, journey, A to Z, runs without you, 3 to 5x." : "",
     voice ? `\nVoice:\n${voice.trim()}` : "",
     handle ? `\nThe speaker's handle: ${handle}` : "",
     "",
     "Sentences with start times (index: time text):",
     ...sentences.map((s) => `${s.i}: ${s.start.toFixed(1)}s ${s.text}`),
     "",
-    'Reply: {"promise":"...","chapters":[{"sentence":0,"title":"..."}],"rehooks":[{"sentence":12,"text":"..."}],"titles":["..."],"description":"...","hashtags":["#a","#b","#c"],"pinned":"..."}',
+    'Reply: {"promise":"...","chapters":[{"sentence":0,"title":"..."}],"rehooks":[{"sentence":12,"text":"..."}],"packages":[{"job":"answer","title":"...","why":"...","proof":4,"thumb":{"words":"...","short":"...","gold":"...","sentence":4}},{"job":"problem",...},{"job":"now",...}],"opening":1,"description":"...","hashtags":["#a","#b","#c"],"pinned":"..."}',
   ].join("\n");
 }
 
@@ -76,15 +100,48 @@ export function normalizeStructure(raw, sentences, duration, { minChapter = 10, 
     .filter((h, i, arr) => !i || h.start - arr[i - 1].start >= 90)
     .slice(0, 5)
     .map((h) => ({ ...h, start: r3(h.start) }));
+  const packages = normalizePackages(raw.packages, sentences);
   return {
     promise: clean(raw.promise, 60),
     chapters,
     rehooks,
-    titles: (Array.isArray(raw.titles) ? raw.titles : []).map((t) => clean(t, 100)).filter(Boolean).slice(0, 3),
+    packages,
+    titles: packages.length ? packages.map((p) => p.title) : (Array.isArray(raw.titles) ? raw.titles : []).map((t) => clean(t, 100)).filter(Boolean).slice(0, 3),
+    opening: Number.isFinite(at(raw.opening)) ? r3(at(raw.opening)) : null,
     description: clean(raw.description, 400),
     hashtags: (Array.isArray(raw.hashtags) ? raw.hashtags : []).map((h) => (String(h).startsWith("#") ? String(h) : `#${h}`).replace(/\s+/g, "")).slice(0, 3),
     pinned: clean(raw.pinned, 200),
   };
+}
+
+/** Thumbnail words: the speaker's own, at most `max`, letters, digits and apostrophes only. */
+export function thumbWords(text, max = 3) {
+  const words = String(text ?? "").replace(/\*/g, "").replace(/[^\p{L}\p{N}'’\s]/gu, " ").split(/\s+/).filter(Boolean);
+  return words.length <= max ? words : null;
+}
+
+/**
+ * The three pairs in job order (answer, problem, now). A reply that skips a job or leaves its job off fills it from
+ * the unused packages in order. Thumbnail words over 3 fall back to the short form, then to none.
+ */
+export function normalizePackages(raw, sentences) {
+  const at = (i) => { const t = sentences[Number(i)]?.start; return Number.isFinite(t) ? r3(t) : null; };
+  const list = (Array.isArray(raw) ? raw : []).filter((p) => p && typeof p === "object" && clean(p.title, 100));
+  const used = new Set();
+  const out = [];
+  for (const spec of PACKAGE_JOBS) {
+    let i = list.findIndex((p, k) => !used.has(k) && String(p.job || "").toLowerCase() === spec.job);
+    if (i < 0) i = list.findIndex((p, k) => !used.has(k) && !PACKAGE_JOBS.some((j) => j.job === String(p.job || "").toLowerCase()));
+    if (i < 0) continue;
+    used.add(i);
+    const p = list[i], th = p.thumb && typeof p.thumb === "object" ? p.thumb : {};
+    const words = thumbWords(th.words) || thumbWords(th.short, 2) || [];
+    const short = thumbWords(th.short, 2) || [];
+    const goldWord = String(th.gold || "").replace(/[^\p{L}\p{N}'’]/gu, "").toLowerCase();
+    const gold = words.find((w) => w.toLowerCase() === goldWord) || words.at(-1) || "";
+    out.push({ job: spec.job, concept: spec.concept, title: clean(p.title, 100), why: clean(p.why, 160), proof: at(p.proof), proofText: clean(sentences[Number(p.proof)]?.text, 160), thumb: { words, short, gold, at: at(th.sentence) } });
+  }
+  return out;
 }
 
 export async function makeStructure({ workDir, groups, duration, handle = "", voice = "", force = false, endSafe = 20 }) {
@@ -93,7 +150,8 @@ export async function makeStructure({ workDir, groups, duration, handle = "", vo
   const key = sentences.map((s) => `${s.start}:${s.text}`).join("|");
   if (!force && fs.existsSync(planPath)) {
     const saved = readJSON(planPath);
-    if (saved.key === key && saved.structure) { log(`structure: reusing ${saved.structure.chapters.length} chapters from ${planPath}`); return saved.structure; }
+    if (saved.key === key && saved.structure && saved.version === STRUCTURE_VERSION) { log(`structure: reusing ${saved.structure.chapters.length} chapters from ${planPath}`); return saved.structure; }
+    if (saved.key === key && saved.structure) log("structure: the saved one has no title + thumbnail pairs; asking again");
   }
   if (!hasClaude()) { warn("the structure (chapters, titles) needs the Claude Code CLI; skipped"); return null; }
   try {
@@ -101,8 +159,8 @@ export async function makeStructure({ workDir, groups, duration, handle = "", vo
     const reply = await claudeText(structurePrompt({ sentences, duration, handle, voice }), { timeoutMs: 300000 });
     const structure = normalizeStructure(firstJSON(reply), sentences, duration, { endSafe });
     if (!structure) throw new Error("unusable reply");
-    writeJSON(planPath, { key, structure });
-    log(`structure: ${structure.chapters.length} chapters, ${structure.rehooks.length} re-hooks, ${structure.titles.length} titles${structure.chapters.map((c) => `\n  ${fmt(c.start)} ${c.title}`).join("")}`);
+    writeJSON(planPath, { version: STRUCTURE_VERSION, key, structure });
+    log(`structure: ${structure.chapters.length} chapters, ${structure.rehooks.length} re-hooks, ${structure.packages.length} title + thumbnail pairs${structure.chapters.map((c) => `\n  ${fmt(c.start)} ${c.title}`).join("")}`);
     return structure;
   } catch (e) {
     warn(`structure: ${String(e.message).split("\n")[0]}; no chapters this time`);
@@ -243,9 +301,30 @@ export function validChapters(chapters, duration, { min = 10 } = {}) {
 /** YouTube shows end screens only on videos of at least 25 s. */
 export const END_SCREEN_MIN = 25;
 
-/** End-screen plan: the last 20 s stay clean; one recommendation plus subscribe. A video under 25 s gets none. */
-export function endScreenPlan(duration, { seconds = 20 } = {}) {
-  if (!(duration >= END_SCREEN_MIN)) return { start: null, end: r3(duration || 0), elements: [], note: `No end screen: YouTube needs a video of at least ${END_SCREEN_MIN} s.` };
+/**
+ * The next lesson for the end screen: a YouTube link or 11-character video ID, or a title until it is up. Anything
+ * else (empty, a link to another site) is no next lesson.
+ */
+export function parseNextLesson(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const id = /^[A-Za-z0-9_-]{11}$/.test(text) ? text : (/(?:youtu\.be\/|youtube\.com\/(?:watch\?(?:.*&)?v=|shorts\/|live\/|embed\/))([A-Za-z0-9_-]{11})/.exec(text) || [])[1];
+  if (id) return { id, url: `https://www.youtube.com/watch?v=${id}` };
+  if (/^https?:\/\//i.test(text) || /[<>]/.test(text)) return null;
+  return { title: text.replace(/\s+/g, " ").slice(0, 100) };
+}
+
+/**
+ * End-screen plan: the last 20 s stay clean; the next lesson when there is one (else YouTube's best for the viewer)
+ * plus subscribe. A video under 25 s gets none.
+ */
+export function endScreenPlan(duration, { seconds = 20, next = null } = {}) {
+  if (!(duration >= END_SCREEN_MIN)) return { start: null, end: r3(duration || 0), elements: [], next: null, note: `No end screen: YouTube needs a video of at least ${END_SCREEN_MIN} s.` };
   const start = r3(Math.max(0, duration - seconds));
-  return { start, end: r3(duration), elements: [{ type: "video", source: "best_for_viewer", position: "right" }, { type: "subscribe", position: "left" }], note: "Set in YouTube Studio: End screen -> start at the time above. The video keeps the last 20 s free of overlays." };
+  const lesson = next && (next.id || next.title) ? next : null;
+  const video = lesson ? { type: "video", source: "specific", ...(lesson.id ? { videoId: lesson.id, url: lesson.url } : { title: lesson.title }), position: "right" } : { type: "video", source: "best_for_viewer", position: "right" };
+  const how = lesson
+    ? `Set in YouTube Studio: End screen -> start at the time above -> Video -> Choose specific video: ${lesson.url || `"${lesson.title}" (pick it once it is up)`}.`
+    : "Set in YouTube Studio: End screen -> start at the time above -> Video -> Best for viewer (no next lesson named; give one with --next).";
+  return { start, end: r3(duration), elements: [video, { type: "subscribe", position: "left" }], next: lesson, note: `${how} The video keeps the last ${seconds} s free of overlays.` };
 }

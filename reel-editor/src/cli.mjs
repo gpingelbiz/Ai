@@ -55,10 +55,12 @@ Usage
   reel render <workdir> [-o out.mp4] render the project in <workdir> again
   reel transcribe <video> [-o words.json] [--engine auto|faster-whisper|whisper-cpp|elevenlabs|hyperframes] [--model large-v3-turbo]
   reel batch <folder> [options]     edit every video in a folder that has no render yet
-  reel youtube <long video> [edit options]  the whole video for YouTube: cuts, chapters with title cards, re-hooks,
-                                    sparse cards and b-roll, 112% punch-ins, end-screen-safe ending, and the package
-                                    (description with chapters, titles, captions.srt, thumbnails, endscreen.json,
-                                    edit.v3.json). Captions off by default (--captions burns them in)
+  reel youtube <long video> [edit options] [--next <YouTube link or title>]  the whole video for YouTube: cuts,
+                                    chapters with title cards, re-hooks, sparse cards and b-roll, 112% punch-ins,
+                                    end-screen-safe ending, and the package (description with chapters, three title +
+                                    thumbnail pairs for Studio's A/B test checked at phone size, captions.srt,
+                                    endscreen.json pointing to --next, edit.v3.json). Upload in Studio. Captions off by
+                                    default (--captions burns them in)
   reel broll-fill [--subjects <file>] [--max-new 20] [--dry-run]  fill the free stock library
   reel broll-generate --prompts <file> [--generate-only] [--dry-run]  generate local library candidates
   reel broll-generate --admit <batch folder>  inspect an existing batch for the local library
@@ -702,7 +704,7 @@ export async function main(argv, deps = {}) {
       return;
     }
     case "youtube": {
-      const { opts, positionals } = parse(rest);
+      const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, next: { type: "string" } });
       if (opts.help || !positionals[0]) return console.log(USAGE);
       const { makeYouTube } = await import("./youtube.mjs");
       const r = await makeYouTube(positionals[0], opts);

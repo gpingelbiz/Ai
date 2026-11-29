@@ -48,6 +48,9 @@ function displayFont() {
   return activeFont;
 }
 
+/** Cap height of the active display font as a share of its size (Anton: 0.86). */
+export const displayCapRatio = () => displayFont().cap;
+
 /** Width at cap height T. Starred emphasis is slightly wider, matching the cover CSS. */
 export function lineWidthPx(line, T) {
   const { cap, width } = displayFont();
@@ -485,13 +488,13 @@ export function makeCoverManifest({ variantId, template, frameTimeMs, title, tar
   };
 }
 
-function fontSource(file) {
+export function fontSource(file) {
   if (!file) return null;
   if (path.isAbsolute(file)) return file;
   return [path.resolve(PKG_ROOT, file), path.resolve(file)].find((candidate) => fs.existsSync(candidate)) || null;
 }
 
-function prepareCoverAssets(dir, plan, tokens) {
+export function prepareCoverAssets(dir, plan, tokens) {
   const assets = ensureDir(path.join(dir, "assets")), fonts = ensureDir(path.join(assets, "fonts")), vendor = ensureDir(path.join(assets, "vendor"));
   const local = structuredClone(tokens);
   for (const role of ["display", "body", "editorial", "mono"]) {
@@ -511,7 +514,7 @@ async function extractFrame(video, frameTimeMs, out) {
   await run("ffmpeg", ["-y", "-loglevel", "error", "-ss", String(frameTimeMs / 1000), "-i", video, "-frames:v", "1", out], { quiet: true });
 }
 
-async function snapshotProject(projectDir, out) {
+export async function snapshotProject(projectDir, out) {
   const shots = ensureDir(path.join(projectDir, "shots"));
   for (const file of fs.readdirSync(shots)) fs.rmSync(path.join(shots, file), { force: true });
   const bin = hyperframesBin();
