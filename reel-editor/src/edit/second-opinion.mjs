@@ -1,0 +1,42 @@
+import { applyCorrections } from "../transcribe.mjs";
+import { compareTranscripts, secondEngine } from "../review.mjs";
+import fs from "node:fs";
+import { hyperframesBin } from "../render.mjs";
+import { log, warn } from "../util.mjs";
+import path from "node:path";
+import { readJSONSafe } from "./shared.mjs";
+
+/**
+ * Second opinion: a different transcription engine hears the same audio, and where the two disagree goes on the
+ * review list (review.txt). It uses the transcript the words step started alongside, else the saved
+ * words-second.json when the words were reused (unless --force), else runs the other engine now. Off with
+ * --no-verify, with an imported transcript, or when the preset does not verify. Returns `review` (null when off).
+ */
+export async function secondOpinionStep({ dict, early, input, opts, preset, primaryEngine, reusedWords, svc, words, workDir }) {
+  let review = null;
+  if (preset.transcribe.verify && !opts.transcript && !opts.noVerify && words.length) {
+    const other = secondEngine(primaryEngine || "faster-whisper");
+    const secondPath = path.join(workDir, "words-second.json");
+    let second = null;
+    if (early.second) second = await early.second;
+    else if (fs.existsSync(secondPath) && !opts.force && reusedWords) second = readJSONSafe(secondPath)?.words || null;
+    else if (other) {
+      log(`second opinion from ${other === "elevenlabs" ? "ElevenLabs Scribe" : `faster-whisper (${preset.transcribe.verifyModel || preset.transcribe.model})`}…`);
+      try {
+        second = await svc.transcribe(input, {
+          engine: other,
+          model: preset.transcribe.verifyModel || preset.transcribe.model,
+          language: preset.transcribe.language,
+          prompt: (dict.terms || []).slice(0, 40).join(", "),
+          out: secondPath,
+          hyperframesBin: hyperframesBin(),
+        });
+      } catch (e) {
+        warn(`second opinion failed: ${String(e.message).split("\n")[0]}`);
+      }
+    }
+    if (second) second = applyCorrections(second, dict.corrections);
+    review = { items: compareTranscripts(words, second, { minProb: preset.transcribe.minProb ?? 0.5 }), primaryEngine, secondEngineName: second ? other || "saved" : null };
+  }
+  return { review };
+}
