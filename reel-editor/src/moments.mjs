@@ -246,7 +246,9 @@ export function describeEdges(c) {
  * 4.9 vs 3.4 and kept one idea 4.75 vs 2.4. Claude points at line labels; code builds the ranges and enforces the
  * hard rules: no opener that refers back or reads the chat, the payoff inside the clip, 35 to 60 s in all.
  */
-export const SHAPE_RULES = Object.freeze({ min: 35, max: 60, maxKeeps: 3, before: 60, after: 75, padIn: 0.08, padOut: 0.12 });
+// min 30 (was 35, Nov 28): a 35 s floor made pass 2 pad short ideas with another point's setup (IMG_4766 v4 N8 played
+// 20 s of "31 degrees / let me walk you through" before its calendar point). Herk: as long as the idea needs.
+export const SHAPE_RULES = Object.freeze({ min: 30, max: 60, maxKeeps: 3, before: 60, after: 75, padIn: 0.08, padOut: 0.12 });
 
 // An opener that leans on the talk around it: a cold viewer never saw "this whole segment" or "those lies".
 const REFERS_BACK = /\b(this whole (segment|section|talk|thing|training|call|video)|(that|what) i just (went through|said|showed|covered|mentioned|talked about)|as i (said|mentioned)|like i said|earlier|before the break|those (lies|three|four|five|things|steps|points)|the three lies|we (just )?(talked|went) (about|over|through)|remember (when|what) i|going back to|last (week|time) (i|we))\b/i;
@@ -298,14 +300,15 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
     "You are cutting Instagram reels for a cold viewer out of a long talking-head recording. Reply with JSON only; use no tools.",
     "For each region below, the line marked >> is the moment's anchor. Lines are labelled L###, with their length in seconds. Shape one reel:",
     "- lead: the line the reel OPENS on: the line that says the region's hook (shown on screen at the start), usually the anchor. The claim or the value, a complete sentence a cold viewer understands in the first 3 seconds. It may be said later in the region: it is moved to the front and taken out of the body. Never a line that refers back to the talk (\"this whole segment\", \"earlier\", \"those lies\", \"like I said\"), never the live room (reading the chat, answering viewers, \"raise your hand\"), never a question to the audience.",
-    "- from and to: the body, in the recording's order: the lines that set up, prove and land that one idea. Stop when the idea has landed; never run on into the next topic or the talk's recap.",
+    "- from and to: the body, in the recording's order: only the lines that prove and land THIS claim (its example, story or steps). Start where this idea starts: never on setup for a different point, an earlier story or analogy about something else, or housekeeping (\"let me walk you through\", \"go Google...\"). Stop when the idea has landed; never run on into the next topic or the talk's recap.",
     "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice.",
     "- payoff: the line where the promised lesson lands. It must be kept (inside the body, not dropped). If the lesson never lands in the region, set ok to false.",
-    `- The kept lines run ${min} to ${max} seconds in all.`,
+    `- The kept lines run ${min} to ${max} seconds in all. Never pad: a ${min} s reel that says one idea beats a longer one with other material. If this idea alone runs under ${min} s, set ok to false.`,
+    "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
     "",
     ...regions.map((r, i) => `=== Region ${i + 1} (anchor ${r.anchor}${r.hook ? `, hook "${String(r.hook).replace(/"/g, "'")}"` : ""})\n${r.text}`),
     "",
-    'Reply: {"shapes":[{"region":1,"lead":"L042","from":"L036","to":"L051","drop":["L040"],"payoff":"L050","ok":true,"note":"one line"}]}',
+    'Reply: {"shapes":[{"region":1,"lead":"L042","from":"L036","to":"L051","drop":["L040"],"payoff":"L050","ok":true,"note":"one line"}]} (add "hook" only when you rewrite it)',
   ].join("\n");
 }
 
@@ -513,12 +516,16 @@ export function resolveShapes({ moments, regions, shapes, lines, words, count, d
     const s = (shapes || []).find((x) => Number(x.region) === k + 1);
     if (!s) return drop("no shape came back");
     if (s.ok === false) return drop(`Claude: ${s.note || "the lesson never lands"}`);
-    const built = buildShape(s, lines, words, { ...rules, hook: m.hook, regionIds: r.ids, anchor: r.anchor });
+    // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
+    // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
+    const rewrite = String(s.hook || "").trim();
+    const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
+    const built = buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor });
     if (built.problem) return drop(built.problem);
     const overlaps = out.some((o) => o.keeps.some((a) => built.keeps.some((b) => a.start < b.end && b.start < a.end)));
     if (overlaps) return drop("overlaps a better clip");
     out.push({ start: r3(Math.min(...built.keeps.map((x) => x.start))), end: r3(Math.max(...built.keeps.map((x) => x.end))), keeps: built.keeps, lifted: built.lifted, payoff: built.payoff, length: built.length,
-      hook: String(m.hook || "").trim(), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] });
+      hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] });
   });
   return out.sort((a, b) => b.score - a.score).slice(0, count);
 }

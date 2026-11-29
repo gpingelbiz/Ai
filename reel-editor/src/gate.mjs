@@ -25,7 +25,7 @@ import { PNG } from "pngjs";
 import { hyperframesBin, renderEnv } from "./render.mjs";
 import { editDistance, textTokens } from "./slide-preflight.mjs";
 import { fontFile, readJSON, run, writeJSON } from "./util.mjs";
-import { loadProMeasure, proLineBreaks, splitProPhrases, PRO_CAPTION_PLATE } from "./pro-captions.mjs";
+import { loadProMeasure, proLineBreaks, splitProPhrases, PRO_CAPTION_PLATE, PRO_HOOK_LINE } from "./pro-captions.mjs";
 import { attachProWordMarks } from "./pro.mjs";
 import { shownText } from "./textcheck.mjs";
 import { detectFaces } from "./placement.mjs";
@@ -570,7 +570,7 @@ export function gateFixes(problems = [], plan = {}, { frames = [], layers = [], 
     const m = layer && f.layers?.[layer.index];
     return m?.count && m.coverage < rules.full ? [m.box] : [];
   });
-  let movedText = false, rebroke = false;
+  let movedText = false, rebroke = false, movedHook = false;
   for (const p of problems) {
     if (p.code === "safe-zone" && p.kinds[0] === "captions" && next.style?.captions?.pro && Array.isArray(next.captions) && p.edges.every((e) => ["left", "right", "buttons"].includes(e))) {
       // Pro captions broken for an older, wider plate (a plan made before the 150 px side strips, Nov 26) reach the
@@ -622,6 +622,37 @@ export function gateFixes(problems = [], plan = {}, { frames = [], layers = [], 
           hookStyle.position = pos;
           applied.push(`hook moved up ${Math.round(-hookShift)} px (to ${Math.round(pos * 100)}% of the height) to clear the captions`);
           movedText = true;
+          continue;
+        }
+      }
+      unfixable.push(p);
+      continue;
+    }
+    if (p.code === "hook-face" && next.hook && !movedHook) {
+      // Clear the face (the text check's face box grows 10% upward). Above it first: move the hook up into the safe
+      // top, stepping its size down (88 to 64 px, its words re-broken) until its plate ends a gap above the forehead.
+      // A head that fills the top (IMG_4766: the face from 11-15% of the height) gets the hook under the chin
+      // instead, as the proof reels do, a gap clear of the captions shown with it.
+      const box = unionBox(faces.map((f) => ({ x: f.x, y: f.y - f.h * 0.1, w: f.w, h: f.h * 1.1 })));
+      const hookStyle = next.style?.hook || {};
+      const at = Number.isFinite(Number(hookStyle.proPosition)) ? Number(hookStyle.proPosition) * H : 176;
+      let measure = null;
+      try { measure = loadProMeasure(fontFile(next.style, "Anton-Regular.ttf"), { size: 108, weight: 400, tracking: 0 }); } catch {}
+      if (box && measure && next.hook.words?.length) {
+        const plate = (lines, px) => lines * Math.round(px * 1.06) + 32;
+        const high = Math.max(safe.top * H, 134);
+        const sizes = [n(next.hook.fontSize, 100), 88, 80, 72, 64].filter((px, i, all) => i === 0 || px < all[0]);
+        const broken = sizes.map((px) => ({ px, lines: proLineBreaks(next.hook.words.map((w) => ({ text: w.text })), { measure, maxWidth: PRO_HOOK_LINE * 108 / px }) })).filter((o) => o.lines);
+        const shown = (next.captions || []).filter((g) => n(g.start, 0) < n(next.hook.duration, 2.4) && Number.isFinite(Number(g.y)));
+        const floor = shown.length ? Math.min(...shown.map((g) => Number(g.y))) - rules.gap : safe.bottom * H;
+        const above = broken.map((o) => ({ ...o, y: Math.max(high, Math.min(at, box.y - rules.gap - plate(o.lines.length, o.px))) })).find((o) => o.y + plate(o.lines.length, o.px) + rules.gap <= box.y);
+        const below = above ? null : broken.map((o) => ({ ...o, y: box.y + box.h + rules.gap, under: true })).find((o) => o.y + plate(o.lines.length, o.px) <= floor);
+        const fit = above || below;
+        if (fit) {
+          next.style.hook = { ...hookStyle, proPosition: r3(fit.y / H) };
+          next.hook = { ...next.hook, fontSize: fit.px, lines: fit.lines.map((l) => l.length) };
+          applied.push(`hook ${fit.px !== n(plan.hook.fontSize, 100) ? `set at ${fit.px} px and ` : ""}moved ${fit.under ? "under the chin" : "up"} to ${Math.round(fit.y)} px from the top to clear the face`);
+          movedHook = true;
           continue;
         }
       }
@@ -862,6 +893,13 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
   // Captions over a face are the gate's to fix; the text check's other holds stand as they are.
   const onFace = (textcheck?.problems || []).filter((p) => p.code === "text-face" && /^caption-/.test(String(p.sample || "")));
   if (onFace.length) problems.push({ code: "caption-face", level: "hold", at: onFace[0].at, times: onFace.map((p) => p.at), layers: ["captions"], kinds: ["captions"], message: `captions sit on the face at ${[...new Set(onFace.map((p) => `${Number(p.at).toFixed(2)}s`))].slice(0, 4).join(", ")}` });
+  // The pro hook over the face is the gate's to fix too (IMG_4766 v4, Nov 28: N1, N5 and N6 held on two-line hooks
+  // over a head that sits high in the frame): it moves up into the safe top, or shrinks, until it clears the forehead.
+  const hookOnFace = (textcheck?.problems || []).filter((p) => p.code === "text-face" && /^hook/.test(String(p.sample || "")));
+  if (hookOnFace.length && plan.hook && plan.style?.hook?.pro) {
+    problems.push({ code: "hook-face", level: "hold", at: hookOnFace[0].at, times: hookOnFace.map((p) => p.at), layers: ["hook"], kinds: ["hook"], message: `the hook sits on the face at ${Number(hookOnFace[0].at).toFixed(2)}s` });
+    onFace.push(...hookOnFace);
+  }
   if (textcheck?.verdict === "hold") {
     // The text check's own rule: a few quick caption lines are a note; only a systemic run of them holds.
     const own = (textcheck.problems || []).filter((p) => !onFace.includes(p));
@@ -873,13 +911,13 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
   }
 
   const holds = problems.filter((p) => p.level === "hold");
-  const fixable = holds.filter((p) => ["text-overlap", "safe-zone", "caption-double", "caption-face", "caption-contrast"].includes(p.code));
+  const fixable = holds.filter((p) => ["text-overlap", "safe-zone", "caption-double", "caption-face", "caption-contrast", "hook-face"].includes(p.code));
   let result;
   if (holds.length && fixable.length && round < rules.maxRounds) {
     let faceBoxes = [];
-    const faceProblem = fixable.find((p) => p.code === "caption-face");
-    if (faceProblem && textcheck?.video) {
-      const det = await findFaces(textcheck.video, faceProblem.times).catch(() => null);
+    const faceTimes = fixable.filter((p) => p.code === "caption-face" || p.code === "hook-face").flatMap((p) => p.times);
+    if (faceTimes.length && textcheck?.video) {
+      const det = await findFaces(textcheck.video, [...new Set(faceTimes)]).catch(() => null);
       const W = n(plan.canvas?.width, 1080), H = n(plan.canvas?.height, 1920);
       faceBoxes = (det?.frames || []).flatMap((f) => f.faces || []).map((b) => ({ x: b.x * W, y: b.y * H, w: b.w * W, h: b.h * H }));
     }
