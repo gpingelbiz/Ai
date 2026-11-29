@@ -27,7 +27,7 @@ export async function cutPlanStep({ early, meta, opts, preset, sourceScenes, wor
     if (fit.fitted.length) {
       words = fit.words;
       const most = fit.fitted.reduce((a, f) => Math.max(a, (f.from[1] - f.from[0]) - (f.to[1] - f.to[0])), 0);
-      log(`audio check: ${fit.fitted.length} word${fit.fitted.length === 1 ? " was" : "s were"} timed over a pause (up to ${r3(most)} s, "${fit.fitted[0].text}" at ${r3(fit.fitted[0].from[0])} s); fitted to the sound, so the pause is cut like any other`);
+      log(`audio check: ${fit.fitted.length} word${fit.fitted.length === 1 ? " was" : "s were"} timed over a pause (up to ${r3(most)} s, "${String(fit.fitted[0].text).replace(/["“”]/g, "")}" at ${r3(fit.fitted[0].from[0])} s); fitted to the sound, so the pause is cut like any other`);
     }
   }
   let cuts = sourceScenes && cutsOn ? planSceneCuts(words, meta.duration, sourceScenes, { ...preset.cuts, ...(endingOverride != null ? { signOff: false } : {}) }) : cutsOn
