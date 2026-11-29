@@ -102,6 +102,7 @@ Usage
                                     resolved brand tokens as JSON, reusable CSS, or validation problems
   reel presets                      list presets
   reel doctor                       check ffmpeg, whisper, hyperframes, chrome, keys
+  reel checkin [show|on|off]        client kits: the daily check-in to Greg (what it sends, turn it off or on)
 
 Options (edit / batch)
   --out <dir>              work dir (default videos/<name>)
@@ -803,6 +804,12 @@ export async function main(argv, deps = {}) {
     case "doctor":
       if (rest.includes("--release-only")) { if (!releaseOnly()) process.exitCode = 1; return; }
       return doctor();
+    case "checkin": {
+      const { checkinCommand } = await import("./checkin.mjs");
+      const code = checkinCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
     default:
       console.log(USAGE);
       throw new Error(`unknown command: ${cmd}`);
