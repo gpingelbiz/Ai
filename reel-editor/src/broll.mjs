@@ -198,7 +198,14 @@ function checkStillContent(pick, spoken) {
   const description = [pick.scene, pick.action, pick.motion, pick.endScene, pick.visibleSubject].filter(Boolean).join(" ");
   const dark = description.match(/\b(rope|cord|strap|noose|lasso|cable|chain)s?\b/i);
   if (dark) return `dark-read word: ${dark[0]}`;
-  const weapon = `${spoken} ${description}`.match(/\b(knife|knives|gun|guns|pistol|rifle|sword|swords|machete|blade|blades|axe|dagger|two[ -]by[ -]four|2x4)\b/i);
+  const text = `${spoken} ${description}`;
+  // A blade that is not a weapon: a hockey stick or skate blade, a blade of grass, a fan or turbine blade (IMG_4766 N6,
+  // Nov 29: "like a hockey stick it starts to flatten out" lost its only insert to "blade", and the reel failed the
+  // B-roll floor).
+  // The drawn description itself must name the harmless thing ("a worn hockey stick... its angled blade"): a spoken
+  // hockey line does not excuse a blade drawn on its own.
+  const harmlessBlade = /\b(hockey|skates?|skating|grass|turbines?|windmills?|fans?|rotors?|propellers?|oars?|shoulder|wipers?)\b/i.test(description);
+  const weapon = text.match(harmlessBlade ? /\b(knife|knives|gun|guns|pistol|rifle|sword|swords|machete|axe|dagger|two[ -]by[ -]four|2x4)\b/i : /\b(knife|knives|gun|guns|pistol|rifle|sword|swords|machete|blade|blades|axe|dagger|two[ -]by[ -]four|2x4)\b/i);
   return weapon ? `weapon stays on the speaker: ${weapon[0]}` : null;
 }
 
@@ -644,12 +651,14 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
   for (const f of fs.readdirSync(dir)) if (/^broll-\d+(?:-finished)?\.(png|jpe?g|webp)$/i.test(f)) fs.rmSync(path.join(dir, f), { force: true });
   let picks;
   const discarded = [];
+  const minPicks = !sourcesFirst && duration >= (settings.minOneAfter ?? Infinity) ? 1 : 0;
+  let request;
   try {
     const count = max - shots.length;
     log(`b-roll: Codex is picking up to ${count} moment${count === 1 ? "" : "s"}${sourcesFirst ? " for library and stock" : " for stills"}…`);
     const transcript = groups.map((g) => g.text).join(" ");
-    const minPicks = !sourcesFirst && duration >= (settings.minOneAfter ?? Infinity) ? 1 : 0;
-    picks = await codexPicks({ minPicks, candidates: remaining, groups, transcript, hook: hook?.text, count, spacing: gap, duration: len, minDuration, maxDuration, style: settings.style || "", recent: readRecent(recentFile(deps.env)), sourcesFirst, aspect: settings.aspect || "9:16", world: settings.worldInPrompt ? settings.world || "" : "" }, { dir, exec, onDiscard: (pick, reason) => discarded.push({ pick, reason }) });
+    request = { minPicks, candidates: remaining, groups, transcript, hook: hook?.text, count, spacing: gap, duration: len, minDuration, maxDuration, style: settings.style || "", recent: readRecent(recentFile(deps.env)), sourcesFirst, aspect: settings.aspect || "9:16", world: settings.worldInPrompt ? settings.world || "" : "" };
+    picks = await codexPicks(request, { dir, exec, onDiscard: (pick, reason) => discarded.push({ pick, reason }) });
   } catch (e) {
     warn(`b-roll: ${String(e.message).split("\n")[0]}; rendering without it`);
     return finish("Footage planning failed; see the reel log.");
@@ -669,7 +678,24 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
     recordPick(pick, rank);
     reject({ ...pick, rank }, reason);
   }
-  const valid = validateBrollPicks(picks, remaining, groups, timing, sourcesFirst ? settings : { rapidLists: false }, { onReject: reject, stock: sourcesFirst });
+  let valid = validateBrollPicks(picks, remaining, groups, timing, sourcesFirst ? settings : { rapidLists: false }, { onReject: reject, stock: sourcesFirst });
+  // The floor: a reel long enough to need an insert, whose every pick was refused (a safety word, no room, a repeated
+  // motif), asks Codex once more with those lines left out, so the insert is still something this reel says
+  // (IMG_4766 N6, Nov 29: its one pick was refused and the master check failed broll-present twice).
+  if (!sourcesFirst && minPicks > 0 && !valid.length && picks.length + discarded.length > 0) {
+    const refused = new Set([...picks, ...discarded.map((d) => d.pick)].map((p) => p.line));
+    const others = remaining.filter((c) => !refused.has(c.i));
+    if (others.length) {
+      log(`b-roll: every pick was refused; asking Codex once more without line${refused.size === 1 ? "" : "s"} ${[...refused].join(", ")}`);
+      try {
+        const recentScenes = readRecent(recentFile(deps.env));
+        const again = (await codexPicks({ ...request, candidates: others }, { dir, exec })).filter((p) => !refused.has(p.line) && !repeatedMotif(p, recentScenes));
+        const base = records.length;
+        again.forEach((p, i) => recordPick(p, base + i + 1));
+        valid = validateBrollPicks(again, others, groups, timing, { rapidLists: false }, { onReject: reject, stock: false, rankFrom: base });
+      } catch (e) { warn(`b-roll: second pick failed: ${String(e.message).split("\n")[0]}`); }
+    }
+  }
   const imageFor = (p) => p.file ? savedImage(dir, path.basename(String(p.file))) : null;
   const search = deps.stockSearch || createStockSearch({ env: deps.env, fetchFn: deps.fetchFn, now: deps.now, maxSearches: settings.stockMaxSearches ?? 20, stockCandidates: settings.stockCandidates ?? 12 });
   const placement = { gap, max: max - shots.length, timing };

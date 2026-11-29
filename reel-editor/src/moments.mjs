@@ -262,6 +262,33 @@ const NAME_HERE = /(?:^|[.!?]\s+|\b(?:[Hh]ey|[Hh]i|[Oo]h|[Oo]kay|OK|[Yy]eah),?\s
 /** The live room: reading the chat, answering viewers, greeting one by name. */
 export const readsChat = (text) => READS_CHAT.test(String(text)) || NAME_HERE.test(String(text).trim());
 
+// Someone the viewer has not met: "he", "his", "she", "her" (or "that book") with nobody named before it in the line
+// (IMG_4766 N6, Nov 29: "Valley of disappointment, I think is what he calls it in his book." opened the reel two lines
+// before James Clear is named). A capitalised word that is not a sentence start, or a person phrase ("my dad", "a
+// client"), names who it is.
+const PERSON_WORD = /\b(he|him|his|himself|she|her|hers|herself)\b/i;
+const BOOK_WORD = /\b(that|this|the|their) book\b/i;
+const PERSON_PHRASE = /\b(?:my|a|an|one|this|that|our|your|the)\s+(?:\w+\s+)?(?:dad|father|mom|mother|wife|husband|son|daughter|brother|sister|friend|buddy|client|coach|guy|man|woman|girl|boy|rep|kid|boss|mentor|author|partner|student|lady|dude|grandpa|grandma|uncle|aunt|neighbor|manager|closer|setter|teacher|pastor|trainer|prospect|buyer|customer|lead|seller|agent|owner|player|athlete)s?\b|\b(?:someone|somebody|anyone|anybody|everyone|everybody|nobody)\b/i;
+const NOT_A_NAME = new Set(["I", "I'm", "I've", "I'll", "I'd", "So", "And", "But", "Or", "The", "A", "An", "It", "It's", "That", "That's", "This", "There", "Here", "What", "When", "Now", "Then", "If", "You", "We", "They", "Okay", "OK", "Yeah", "Like", "Right"]);
+export function namesLater(text) {
+  const t = String(text || "");
+  const m = t.match(PERSON_WORD) || t.match(BOOK_WORD);
+  if (!m) return null;
+  const before = t.slice(0, m.index);
+  if (PERSON_PHRASE.test(before)) return null;
+  const tokens = before.split(/\s+/).filter(Boolean);
+  for (let k = 1; k < tokens.length; k++) {
+    const w = tokens[k].replace(/^["'“‘(]+/, "").replace(/[,.;:!?"'”’)]+$/, "");
+    if (/[.!?]["'”’)]*$/.test(tokens[k - 1]) || NOT_A_NAME.has(w)) continue;
+    if (/^[A-Z][a-z]/.test(w)) return null;
+  }
+  return m[0];
+}
+
+// A short line that only announces the next part ("Start with a win.", "Here's the move.", "Let me explain.").
+const LONE_SETUP = /^(?:(?:so|okay|ok|alright|now),?\s+)?(?:start(?:ing)? with|let'?s start with|let me start with|first(?:,|\s+up|\s+off|\s+one)|here'?s the (?:move|thing|deal|point|key|secret|truth|first one)|here'?s what (?:i mean|happens|you do)|let me (?:explain|show you|tell you|give you)|let'?s (?:talk about|look at|go with)|number one)\b/i;
+export const loneSetup = (text) => { const t = String(text || "").trim(); return t.split(/\s+/).length <= 6 && LONE_SETUP.test(t); };
+
 /** Problems with a line as the clip's first words ([] = it can open a reel). `next` is the line after it. */
 export function openerProblems(line, next = null) {
   const out = [];
@@ -274,6 +301,8 @@ export function openerProblems(line, next = null) {
   // follows ("So I...", "Like it or not"). Nov 28: three new clips of the Nov 18 training failed it on "Like," / "So".
   else if (OPEN_FILLER.test(firstWord(text)) && !CLEAR_OPEN.test(text.replace(/^["'“‘([{]+/, ""))) out.push({ code: "leans-back", message: `opens on the filler "${text.split(/\s+/)[0]}"` });
   if (REFERS_BACK.test(text)) out.push({ code: "refers-back", message: `opens by referring back ("${text.match(REFERS_BACK)[0]}")` });
+  const who = namesLater(text);
+  if (who) out.push({ code: "names-later", message: `opens on "${who}", someone the viewer has not met yet` });
   if (readsChat(text)) out.push({ code: "reads-chat", message: `opens on the live room ("${(text.match(READS_CHAT) || text.match(NAME_HERE))[0].replace(/^[.!?]\s+/, "")}")` });
   // The middle of a list ("Third, you start with your body...") leans on the items before it.
   // "One is right after a win, the other is..." points at a list set up before it (IMG_4766, Nov 28).
@@ -301,7 +330,7 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
     "For each region below, the line marked >> is the moment's anchor. Lines are labelled L###, with their length in seconds. Shape one reel:",
     "- lead: the line the reel OPENS on: the line that says the region's hook (shown on screen at the start), usually the anchor. The claim or the value, a complete sentence a cold viewer understands in the first 3 seconds. It may be said later in the region: it is moved to the front and taken out of the body. Never a line that refers back to the talk (\"this whole segment\", \"earlier\", \"those lies\", \"like I said\"), never the live room (reading the chat, answering viewers, \"raise your hand\"), never a question to the audience.",
     "- from and to: the body, in the recording's order: only the lines that prove and land THIS claim (its example, story or steps). Start where this idea starts: never on setup for a different point, an earlier story or analogy about something else, or housekeeping (\"let me walk you through\", \"go Google...\"). Stop when the idea has landed; never run on into the next topic or the talk's recap.",
-    "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice.",
+    "- drop: lines inside the body to leave out: reading the chat or answering viewers, asides, false starts and abandoned takes, a line said twice, and a story or example told a second time (the same point retold with new words: keep the clearer telling and drop every line of the other).",
     "- payoff: the line where the promised lesson lands. It must be kept (inside the body, not dropped). If the lesson never lands in the region, set ok to false.",
     `- The kept lines run ${min} to ${max} seconds in all. Never pad: a ${min} s reel that says one idea beats a longer one with other material. If this idea alone runs under ${min} s, set ok to false.`,
     "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
@@ -398,7 +427,12 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     for (let j = k - 1; j >= Math.max(0, k - 2); j--) {
       if (readsChat(lines[j].text) || lines[k].end - lines[j].start > 15) break;
       const o = opener(lines[j], lines[j + 1], true);
-      if (o) return { ...lines[k], i0: o.i0, start: o.start, text: [o.text, ...lines.slice(j + 1, k + 1).map((l) => l.text)].join(" "), span: [j, k], ...(o.trimmed ? { trimmed: o.trimmed } : {}) };
+      if (!o) continue;
+      const text = [o.text, ...lines.slice(j + 1, k + 1).map((l) => l.text)].join(" ");
+      // The joined opening must not still point at someone nobody named (N6: the lines before "what he calls it in
+      // his book" do not open, so the lead moves on to another line that says the hook).
+      if (namesLater(text)) continue;
+      return { ...lines[k], i0: o.i0, start: o.start, text, span: [j, k], ...(o.trimmed ? { trimmed: o.trimmed } : {}) };
     }
     return null;
   };
@@ -444,7 +478,7 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   }
   return first;
 
-  function assemble(lead, start) {
+  function assemble(lead, start, keepSetup = false, skipLine = null) {
     // The lead's lines: one, or a hook line with the setup it leans on.
     const [L0, L1] = lead.span || [at(lead.id), at(lead.id)];
     const inLead = (k) => k >= L0 && k <= L1;
@@ -455,6 +489,14 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     const end = pi;
     const body = [];
     for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k))) body.push(k);
+    // With the claim lifted to the front, a lone setup line right after it ("Start with a win." after "The best time to
+    // prospect... is immediately after a win.", IMG_4766 N3, Nov 29) only announces what was just said: it goes,
+    // unless the clip would then run under the minimum.
+    if (lifted && keepSetup !== true && body.length > 1 && body[0] !== pi && loneSetup(lines[body[0]].text)) {
+      const without = assemble(lead, start, true, body[0]);
+      if (!without.problem) return without;
+    }
+    if (skipLine != null) body.splice(body.indexOf(skipLine), 1);
     // Runs of consecutive kept lines become ranges; the lead is its own range when lifted.
     const runs = [];
     if (lifted) runs.push(Array.from({ length: L1 - L0 + 1 }, (_, n) => L0 + n));

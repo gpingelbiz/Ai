@@ -477,7 +477,7 @@ export function rapidListPicks(picks, candidates, groups) {
 
 /** Validate and rank the same spoken ideas for either first-frame engine. */
 export function validateBrollPicks(picks, candidates, groups, timing, settings = {}, deps = {}) {
-  const ranked = picks.map((p, i) => ({ ...p, rank: i + 1 }));
+  const ranked = picks.map((p, i) => ({ ...p, rank: (deps.rankFrom || 0) + i + 1 }));
   const planned = settings.rapidLists === false ? ranked : rapidListPicks(ranked, candidates, groups);
   return planned.filter((p) => {
     let timingReason;
