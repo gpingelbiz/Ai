@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   GATE_RULES, GATE_SAFE, captionProblems, ctaNotes, ctaProblems, gateFixes, gateText, gateTimes, isolationHtml, layerMask, layoutProblems,
   contrastProblems, silentCaptions, fillerCard, letterContrast, measureLayers, overlapCount, planFixes, tidyCardText, rootLayers, runGate, safeZoneSpill, spokenNearMiss,
+  openingStats, openingProblems, openingMotion,
 } from "../src/gate.mjs";
 import { findSignOff } from "../src/cuts.mjs";
 import { autoCta } from "../src/hook.mjs";
@@ -410,4 +411,72 @@ test("a CTA pill too wide for the frame gets smaller text instead of holding the
   assert.match(applied[0], new RegExp(`CTA text made ${Math.round((1 - factor) * 100)}% smaller so it clears the button column`));
   assert.deepEqual(unfixable, []);
   assert.equal(fixed.cta.text, "Comment BOOTCAMP", "the ask stays");
+});
+
+// A reel must not open on a still (2026-11-29): two proof reels held a hook over a wall dimmed to 7% and kept 6 to 8%
+// of viewers past 3 s. Frames here are 20 x 20 grey, 16 of them (1.5 s at 10 a second).
+const openingFrames = (paint, count = 16) => Array.from({ length: count }, (_, k) => { const f = new Uint8Array(400).fill(20); paint(f, k); return f; });
+const block = (f, x0, y0, w, h, v) => { for (let y = y0; y < y0 + h; y++) for (let x = x0; x < x0 + w; x++) f[y * 20 + x] = v; };
+
+test("the opening is measured: how much of the picture moves, how much of what is lit moves, how bright it is", () => {
+  // A frozen frame: a title card held still.
+  const frozen = openingStats(openingFrames((f) => block(f, 4, 4, 12, 4, 240)));
+  assert.deepEqual(frozen, { steps: 15, moved: 0, lit: 0, luma: 46 });
+  assert.match(openingProblems(frozen)[0].message, /^the first 1\.5 s is a still frame \(0% of the picture changes/);
+  // The first proof reels: bright words held still, and a dark wall scrolling behind them.
+  const dimWall = openingStats(openingFrames((f, k) => { block(f, 4, 4, 12, 4, 240); block(f, 2, 10 + (k % 2), 16, 1, 70); }));
+  assert.ok(dimWall.moved > 0.05 && dimWall.lit === 0 && dimWall.luma < 60, JSON.stringify(dimWall));
+  const held = openingProblems(dimWall);
+  assert.deepEqual(held.map((p) => [p.code, p.level]), [["still-open", "hold"]]);
+  assert.match(held[0].message, /reads as a still: it is dark \(brightness \d+ of 255\) and nothing lit moves/);
+  // The rebuilt opening: a bright card sliding in.
+  const card = openingStats(openingFrames((f, k) => { block(f, 4, 2, 12, 3, 240); block(f, 3, 8 + (k % 6), 14, 4, 235); }));
+  assert.ok(card.lit > 0.02, JSON.stringify(card));
+  assert.deepEqual(openingProblems(card), []);
+  // A lit room where only something darker moves is not a dark still: nothing is held.
+  const room = openingStats(openingFrames((f, k) => { f.fill(150); block(f, 6 + (k % 2), 8, 4, 8, 60); }));
+  assert.ok(room.luma >= 60);
+  assert.deepEqual(openingProblems(room), []);
+  // Too short to judge, or not measured at all: no hold.
+  assert.deepEqual(openingProblems(openingStats(openingFrames((f) => f, 4))), []);
+  assert.deepEqual(openingProblems(null), []);
+  assert.equal(openingStats([new Uint8Array(400)]), null);
+});
+
+test("the opening of a real file is read through ffmpeg, and a missing file is no measurement", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gate-open-"));
+  const still = path.join(dir, "still.mp4"), moving = path.join(dir, "moving.mp4");
+  const { run } = await import("../src/util.mjs");
+  const ffmpeg = (...args) => run("ffmpeg", ["-v", "error", "-nostdin", "-y", ...args], { capture: true });
+  await ffmpeg("-f", "lavfi", "-i", "color=c=0x202020:s=108x192:r=30:d=2", "-pix_fmt", "yuv420p", still);
+  await ffmpeg("-f", "lavfi", "-i", "testsrc2=s=108x192:r=30:d=2", "-pix_fmt", "yuv420p", moving);
+  const a = await openingMotion(still), b = await openingMotion(moving);
+  assert.equal(a.steps, 15);
+  assert.equal(a.moved, 0);
+  assert.equal(openingProblems(a)[0].code, "still-open");
+  assert.ok(b.moved > 0.01 && b.lit > 0.001, JSON.stringify(b));
+  assert.deepEqual(openingProblems(b), []);
+  assert.equal(await openingMotion(path.join(dir, "none.mp4")), null);
+  assert.equal(await openingMotion(undefined), null);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test("runGate holds a reel that opens on a still and records what it measured", async () => {
+  const quiet = { layers: layersForFix, times: [9], frames: [{ t: 9, layers: { 5: mask([{ x: 215, y: 1200, w: 595, h: 75 }]) } }] };
+  const plan = { ...basePlan(), video: { duration: 25 }, captions: [] };
+  const dir = workFolder(plan, { "textcheck.json": { verdict: "schedule", notes: [], problems: [], video: "/renders/reel.mp4" } });
+  const asked = [];
+  const held = await runGate(dir, { measure: async () => quiet, opening: async (video) => { asked.push(video); return { steps: 15, moved: 0.029, lit: 0, luma: 34 }; } });
+  assert.deepEqual(asked, ["/renders/reel.mp4"], "the finished file the text check read");
+  assert.equal(held.verdict, "hold");
+  assert.deepEqual(held.problems.filter((p) => p.level === "hold").map((p) => p.code), ["still-open"]);
+  const saved = JSON.parse(fs.readFileSync(path.join(dir, "gate.json"), "utf8"));
+  assert.deepEqual(saved.opening, { steps: 15, moved: 0.029, lit: 0, luma: 34 });
+  assert.match(JSON.parse(fs.readFileSync(path.join(dir, "textcheck.json"), "utf8")).notes.at(-1), /^gate-still-open: the first 1\.5 s reads as a still/);
+  assert.match(fs.readFileSync(path.join(dir, "gate.txt"), "utf8"), /Why it's held:\n- the first 1\.5 s reads as a still/);
+  // An opening that moves passes, and a measurement that fails is no hold.
+  fs.writeFileSync(path.join(dir, "textcheck.json"), JSON.stringify({ verdict: "schedule", notes: [], problems: [], video: "/renders/reel.mp4" }));
+  assert.equal((await runGate(dir, { measure: async () => quiet, opening: async () => ({ steps: 15, moved: 0.146, lit: 0.006, luma: 52 }) })).verdict, "ok");
+  assert.equal((await runGate(dir, { measure: async () => quiet, opening: async () => { throw new Error("ffmpeg missing"); } })).verdict, "ok");
+  fs.rmSync(dir, { recursive: true, force: true });
 });

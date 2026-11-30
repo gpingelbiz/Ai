@@ -847,6 +847,67 @@ export async function measureLayers(projectDir, { duration, rules = GATE_RULES, 
 }
 
 /** The human note: what was fixed, what holds the reel, what is only worth knowing. */
+/**
+ * How much the opening of the finished reel moves (2026-11-29). Two proof reels opened on a hook held still over a
+ * wall of texts dimmed to 7% and kept 6 to 8% of viewers past 3 s, against about 40% for the account. Frame for frame
+ * that opening changes as many pixels as a talking head, because the dark wall scrolls. What it lacks is anything lit
+ * that moves. So two numbers are read from the first `seconds` of the file, at `fps` frames a second, small and grey:
+ * - moved: the share of pixels that change by more than 24 of 255 from one frame to the next (the middle step);
+ * - lit: the same, counting only pixels at least half as bright as the brightest 2% of the frame (never under 48).
+ * Measured on 28 delivered reels: moved 1.0 to 15%, lit 0.3 to 9.4%, brightness 97 to 182 of 255. The two proof reels:
+ * lit 0.00%, brightness 34. The rebuilt opening: lit 0.6%.
+ */
+export function openingStats(frames, { change = 24 } = {}) {
+  const steps = [];
+  const mid = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const lumas = [];
+  for (let k = 0; k < frames.length; k++) {
+    const b = frames[k];
+    let sum = 0;
+    for (let i = 0; i < b.length; i++) sum += b[i];
+    lumas.push(sum / b.length);
+    if (!k) continue;
+    const a = frames[k - 1];
+    const sorted = Uint8Array.from(b).sort();
+    const floor = Math.max(48, 0.5 * sorted[Math.floor(sorted.length * 0.98)]);
+    let moved = 0, lit = 0;
+    for (let i = 0; i < b.length; i++) {
+      if (Math.abs(a[i] - b[i]) <= change) continue;
+      moved++;
+      if (Math.max(a[i], b[i]) >= floor) lit++;
+    }
+    steps.push({ moved: moved / b.length, lit: lit / b.length });
+  }
+  if (!steps.length) return null;
+  // Brightness once the opening has settled (from a third of the way in).
+  const settled = lumas.slice(Math.floor(lumas.length / 3));
+  return { steps: steps.length, moved: r3(mid(steps.map((x) => x.moved)) * 100) / 100, lit: r3(mid(steps.map((x) => x.lit)) * 100) / 100, luma: Math.round(settled.reduce((x, y) => x + y, 0) / settled.length) };
+}
+
+/** The opening of a rendered file as small grey frames, read through ffmpeg. Null when it cannot be read. */
+export async function openingMotion(video, { seconds = 1.5, fps = 10, width = 108, height = 192 } = {}) {
+  if (!video || !fs.existsSync(video)) return null;
+  const tmp = path.join(os.tmpdir(), `reel-open-${process.pid}-${Date.now()}.raw`);
+  try {
+    await run("ffmpeg", ["-nostdin", "-y", "-loglevel", "error", "-t", String(seconds + 0.05), "-i", video, "-vf", `fps=${fps},scale=${width}:${height},format=gray`, "-f", "rawvideo", tmp], { capture: true });
+    const raw = fs.readFileSync(tmp), n = width * height, frames = [];
+    for (let at = 0; at + n <= raw.length; at += n) frames.push(raw.subarray(at, at + n));
+    return openingStats(frames);
+  } catch { return null; } finally { fs.rmSync(tmp, { force: true }); }
+}
+
+/**
+ * A reel must not open on a still. Held when the first 1.5 s does not change at all (a frozen frame or a title card),
+ * or when it is dark and nothing lit moves (the proof reels above). `minSteps` skips a file too short to judge.
+ */
+export function openingProblems(stats, { minMoved = 0.0015, minLit = 0.001, dark = 60, minSteps = 8 } = {}) {
+  if (!stats || stats.steps < minSteps) return [];
+  const pct = (x) => `${Math.round(x * 1000) / 10}%`;
+  if (stats.moved < minMoved) return [{ code: "still-open", level: "hold", at: 0, message: `the first 1.5 s is a still frame (${pct(stats.moved)} of the picture changes from one frame to the next): open on something that moves` }];
+  if (stats.lit < minLit && stats.luma < dark) return [{ code: "still-open", level: "hold", at: 0, message: `the first 1.5 s reads as a still: it is dark (brightness ${stats.luma} of 255) and nothing lit moves, only the background behind the words` }];
+  return [];
+}
+
 export function gateText(result) {
   const head = { hold: "HELD, not ready to post", fix: `fixing (round ${(result.round || 0) + 1})`, ok: "OK" }[result.verdict] || result.verdict;
   const lines = [`Master check: ${head}`, ""];
@@ -868,7 +929,7 @@ const brief = (p) => {
  * Run the gate on a rendered work folder. Returns { verdict: "ok" | "fix" | "hold", problems, fixes, plan? }.
  * "fix" carries the changed plan for the caller to rebuild; the caller runs the gate again on the new render.
  */
-export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RULES, measure = measureLayers, faces: findFaces = detectFaces } = {}) {
+export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RULES, measure = measureLayers, faces: findFaces = detectFaces, opening: measureOpening = openingMotion } = {}) {
   const planFile = path.join(workDir, "plan.json");
   const plan = readJSON(planFile);
   const read = (name) => { try { return readJSON(path.join(workDir, name)); } catch { return null; } };
@@ -890,6 +951,9 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
   problems.push(...cta);
   problems.push(...ctaNotes(plan));
   const textcheck = read("textcheck.json");
+  // The opening of the finished file: a reel that opens on a still is held (openingProblems).
+  const opened = await measureOpening(textcheck?.video).catch(() => null);
+  problems.push(...openingProblems(opened));
   // Captions over a face are the gate's to fix; the text check's other holds stand as they are.
   const onFace = (textcheck?.problems || []).filter((p) => p.code === "text-face" && /^caption-/.test(String(p.sample || "")));
   if (onFace.length) problems.push({ code: "caption-face", level: "hold", at: onFace[0].at, times: onFace.map((p) => p.at), layers: ["captions"], kinds: ["captions"], message: `captions sit on the face at ${[...new Set(onFace.map((p) => `${Number(p.at).toFixed(2)}s`))].slice(0, 4).join(", ")}` });
@@ -930,7 +994,7 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
     const retry = ask || gaps.length ? { ...(ask ? { endAfter: ask.endAfter } : {}), ...(gaps.length ? { cutGaps: gaps } : {}) } : null;
     result = { verdict: holds.length ? "hold" : "ok", round, problems, fixes, ...(retry ? { retry } : {}) };
   }
-  const saved = { verdict: result.verdict, round, fixes: result.fixes, retry: result.retry || null, problems: problems.map(brief), notes: problems.map((p) => `gate-${p.code}: ${p.message}`), times: measured.times };
+  const saved = { verdict: result.verdict, round, fixes: result.fixes, retry: result.retry || null, problems: problems.map(brief), notes: problems.map((p) => `gate-${p.code}: ${p.message}`), times: measured.times, ...(opened ? { opening: opened } : {}) };
   writeJSON(path.join(workDir, "gate.json"), saved);
   fs.writeFileSync(path.join(workDir, "gate.txt"), gateText(result));
   // Publish and the Content Studio already draft anything whose text check holds; a gate hold rides the same file.

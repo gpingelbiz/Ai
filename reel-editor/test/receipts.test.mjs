@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { RECEIPTS, alignTokens, cover, lineTimings, receiptsHTML, receiptsTimeline, splitSentences, statSlam, threadFont, threadMarkup, threadNeeds, tokenSpans } from "../src/receipts.mjs";
+import { RECEIPTS, alignTokens, cover, lineTimings, openingQuote, receiptsHTML, receiptsTimeline, splitSentences, statSlam, threadFont, threadMarkup, threadNeeds, tokenSpans } from "../src/receipts.mjs";
 import { DEFAULT_CLOSE, loadList, loadSpecs, pickCards, pickFromList, proofData, runProof, specText, specsFile, validateScript, wallSpecs } from "../src/proof.mjs";
 import { GATE_SAFE, rootLayers } from "../src/gate.mjs";
 import { projectHTML } from "../src/compose.mjs";
@@ -98,7 +98,10 @@ test("receipts page: no dates, wall marked as a backdrop, layers inside the Inst
   const date = shown.match(/\b20\d\d\b|\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d/);
   assert.equal(date, null, `no dates on screen (found ${date?.[0]})`);
   assert.ok(!/Andy/.test(html), "covered names never reach the page");
-  assert.ok(html.includes('Salespeople send me messages like this <span class="g">every week</span>'), "the last two hook words go gold, no sentence period");
+  // One span per hook word (each flashes gold as it is said); the last two sit in the gold block, no sentence period.
+  const hookWords = [...html.slice(html.indexOf('id="hook"'), html.indexOf('id="open"')).matchAll(/<span class="hw" id="h(\d+)">([^<]+)<\/span>/g)].map((m) => m[2]);
+  assert.deepEqual(hookWords, ["Salespeople", "send", "me", "messages", "like", "this", "every", "week"]);
+  assert.ok(html.includes('<span class="g"><span class="hw" id="h6">every</span> <span class="hw" id="h7">week</span></span>'), "the last two hook words go gold");
   const layers = rootLayers(html);
   assert.equal(layers.find((l) => l.id === "wall").backdrop, true);
   assert.ok(layers.filter((l) => l.text && !l.backdrop).every((l) => l.duration > 0), "every text layer is timed for the gate");
@@ -403,4 +406,82 @@ test("a long text steps its font down until label, typing dots and bubbles fit t
   // Short texts keep their size.
   assert.equal(threadFont([{ who: "them", text: "Yes finally working" }], true), 72);
   assert.equal(threadFont([{ who: "them", text: "Closed two more this week off the follow up script, thank you" }], true), 62);
+});
+
+
+// The opening (2026-11-29): the first two proof reels held the hook still over a wall dimmed to 7% and kept 6 to 8% of
+// viewers past 3 s. Frame one now holds the first text's quote on a bright card that is already arriving.
+test("the opening quote is the text's own words, with a mark where the text is cut", () => {
+  const first = openingQuote(DATA.items[0]);
+  assert.deepEqual(first.words, ["my", "sales", "percentage", "went", "from", "8%", "to", "a", "little", "over", "35%"]);
+  assert.deepEqual([first.before, first.after], [true, true], "the text has words on both sides of the quote");
+  const whole = openingQuote({ quote: "works book and the first 3 bonuses look perfect", messages: [{ who: "them", text: "Works! Book and the first 3 bonuses look perfect" }] });
+  assert.deepEqual(whole.words, ["Works!", "Book", "and", "the", "first", "3", "bonuses", "look", "perfect"], "capitals and punctuation as written");
+  assert.deepEqual([whole.before, whole.after], [false, false]);
+  const second = openingQuote({ quote: "Alright, call booked", messages: [{ who: "greg", text: "I’ll build you a funnel" }, { who: "them", text: "Alright, call booked" }, { who: "them", text: "Let’s gooooooo" }] });
+  assert.deepEqual(second.words, ["Alright,", "call", "booked"]);
+  assert.deepEqual([second.before, second.after], [false, false], "other messages in the thread are not a cut in this one");
+  assert.equal(openingQuote({ quote: "never said", messages: [{ who: "them", text: "Something else" }] }), null);
+});
+
+test("the opening: the card is on screen from frame one, marked by half a second, and gone with the hook", () => {
+  const T = receiptsTimeline(DATA, HEARD, 29.4);
+  assert.equal(T.open.words.length, 11);
+  assert.equal(T.open.marks.length, 11);
+  assert.ok(T.open.marks[0] <= 0.15, "the marker starts at once");
+  assert.ok(T.open.marks.at(-1) + T.open.per <= 0.75, `an 11-word quote is marked by ${T.open.marks.at(-1) + T.open.per} s`);
+  assert.equal(T.open.out, T.dive);
+  assert.ok(T.dive + 0.23 <= T.threads[0].into + 0.03, "the card has left before the first text rises");
+
+  const html = receiptsHTML({ data: DATA, heard: HEARD, duration: 29.4, footageMarkup: "" });
+  const layers = rootLayers(html);
+  const opening = layers.find((l) => l.id === "opening");
+  assert.ok(opening && opening.start === 0 && Math.abs(opening.duration - T.hook.end) < 0.002, "one layer holds the hook and the card, from 0 to the hook's end");
+  assert.ok(!layers.some((l) => l.id === "hook" || l.id === "open"), "the hook and the card are stacked inside it, so neither can sit on the other");
+  assert.match(html, /<div id="opening"[^>]*><div id="hook" style="font-size:104px">/);
+  assert.match(html, /<div id="open"><div class="ol"><i><\/i>Real text<\/div><div class="oq" style="font-size:64px">/);
+  assert.ok(html.includes('<span class="nb">…&nbsp;<span class="ow" id="o0">my<span class="hl"></span></span></span>'), "a cut mark stays on the line of its word");
+  assert.ok(html.includes('<span class="nb"><span class="ow" id="o10">35%<span class="hl"></span></span>&nbsp;…</span>'));
+  assert.equal((html.match(/class="ow"/g) || []).length, 11);
+  // The stack fits the safe zone.
+  const R = RECEIPTS;
+  assert.ok(R.openTop >= GATE_SAFE.top * 1920 && R.openTop + R.openHeight <= GATE_SAFE.bottom * 1920, "the opening box is inside the safe rows");
+  // The card's slow push keeps it clear of the side strip and the buttons (a 750 px card pushed 3.5% reached x 138 and
+  // 914, and the gate held the first rebuild).
+  const pushed = R.openCard * R.openPush, mid = R.textLeft + R.textWidth / 2;
+  assert.ok(mid - pushed / 2 >= GATE_SAFE.left && mid + pushed / 2 <= GATE_SAFE.iconRight, `pushed card spans ${mid - pushed / 2} to ${mid + pushed / 2}`);
+  assert.match(html, /"openPush":1\.03/);
+  // The wall is lit for the opening and dimmed for the closer; the hook and the card start visible, not from nothing.
+  assert.match(html, /<div id="dim"><\/div><div id="lit"><\/div>/);
+  assert.match(html, /tl\.fromTo\("#lit", \{ opacity: 1 \}/);
+  assert.match(html, /tl\.to\("#dim", \{ opacity: 1, duration: 0\.4 \}, P\.dive\)/);
+  assert.match(html, /tl\.fromTo\("#hook", \{ scale: 1\.07, opacity: 0\.7 \}/);
+  assert.match(html, /tl\.fromTo\("#open", \{ y: 150, opacity: 0\.9 \}/);
+  assert.match(html, /"hookWords":\[0\.127,0\.667,0\.827,0\.947,1\.387,1\.567,1\.807,2\.067\],"goldFrom":6/);
+});
+
+test("the opening: a long hook and a long quote step down in size, and a quote that is not in the text leaves the hook alone", () => {
+  const long = { ...DATA, hook: "Your coaching offer already sells every single month. Everything around it still runs through you and only you.", items: [{ ...DATA.items[0], quote: "Just thank you a thousand times. In the time since I bought this, my sales percentage went from 8% to a little over 35% I just found out" }, ...DATA.items.slice(1)] };
+  const html = receiptsHTML({ data: long, heard: HEARD, duration: 29.4, footageMarkup: "" });
+  assert.match(html, /<div id="hook" style="font-size:82px">/);
+  assert.match(html, /<div class="oq" style="font-size:48px">/);
+  const none = receiptsHTML({ data: { ...DATA, items: [{ ...DATA.items[0], quote: "words the text never says" }, ...DATA.items.slice(1)] }, heard: HEARD, duration: 29.4, footageMarkup: "" });
+  assert.ok(!none.includes('id="open"') && none.includes('id="hook"'));
+  assert.match(none, /"open":null/);
+});
+
+test("a proof-first opener still goes in ahead of the opening", () => {
+  const plan = { proofReel: true, proofData: DATA, words: HEARD, video: { duration: 29.4, hasAudio: true }, style: { render: { fps: 30 } }, opener: { src: "assets/proof-opener.png", kind: "image", duration: 2.5 } };
+  const html = projectHTML(plan, "assets/footage.mp4");
+  assert.ok(html.indexOf("proof-opener") > 0 && html.indexOf("proof-opener") < html.indexOf('<div id="opening"'));
+});
+
+test("the frame reviewer knows the opening: the hook over the card is the design, never a collision", async () => {
+  const { watchPrompt } = await import("../src/watch.mjs");
+  const base = { sheets: [{ file: "a.jpg", times: [0.5] }], exp: { plan: [], said: [] }, name: "proof" };
+  const prompt = watchPrompt({ ...base, proof: true, receipts: true });
+  assert.match(prompt, /the first text's quote on a light card under the hook/);
+  assert.match(prompt, /the hook above and the card below are the opening as designed, never a collision/);
+  assert.match(prompt, /each closer sentence ends on a gold word from the moment it appears/);
+  assert.ok(!/light card under the hook/.test(watchPrompt(base)));
 });

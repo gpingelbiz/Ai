@@ -242,7 +242,7 @@ export function projectHTML(plan, footage) {
       fxChain: deliveryFxAttr(plan),
       fps: plan.style?.render?.fps || 30,
     });
-    return plan.opener ? html.replace('      <div id="hook"', (hook) => `${proofOpenerHTML(plan.opener)}\n${hook}`) : html;
+    return plan.opener ? html.replace('      <div id="opening"', (hook) => `${proofOpenerHTML(plan.opener)}\n${hook}`) : html;
   }
   return renderHTML(plan, footage);
 }
