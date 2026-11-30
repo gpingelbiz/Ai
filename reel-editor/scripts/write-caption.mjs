@@ -13,7 +13,8 @@
  * Voice: REEL_CAPTION_VOICE (a .md file), else voice/greg.md for the pingel-brand preset, else voice/default.md.
  * Every caption gets plain punctuation (no dashes, semicolons or ellipses); Greg's also loses a "Yo" opener and any
  * line the Publish folder would hold back (the Ghost P&L, his wife).
- * CTA: REEL_WATCH_CTA (Greg uses one recipient-specific send line when empty).
+ * CTA: REEL_WATCH_CTA. Without one, Greg's captions ask for nothing and end on the reel's last real point (Greg 2026-11-30:
+ * the stock send lines are retired, the one ask a day lives on the 10 AM feed post).
  * Needs the Claude Code CLI signed in and the Sandcastles connector added on claude.ai. Exits 0 with a note when
  * either is missing, so a reel is never held up by its caption. REEL_CAPTION_SANDCASTLES=0 (a client without the
  * connector, set by the Content Studio) writes the caption and hooks from the transcript alone, with no tools.
@@ -112,7 +113,7 @@ export function buildPrompt({ transcript, hook, voice, cta, greg = false, auto =
         ? `- End the caption with ONE DM offer built around this call to action: ${cta}. Make clear what the reader gets. This is the only ask. No send line and no save, share, comment, follow or link asks. Never use AI as the ask or keyword.`
         : proof?.length
         ? "- No ask of any kind: a proof post (Brand Guide v11) ends on what happened, with no send line and no save, share, comment, DM, follow or link asks."
-        : '- End the caption with ONE line asking the reader to send this reel to a specific person they can picture, built from what THIS reel says, always a coach or offer owner, never a rep, setter or salesperson (a sales-call reel goes to "the coach who takes their own calls" or "the coach whose setter..."). Example for a reel about discounts: "Send this to the coach who still approves every discount." Do not reuse that recipient for an unrelated reel. No other save, send, share, comment, DM, follow or link asks. Never use AI as the ask or keyword.'
+        : "- No ask of any kind (Greg 2026-11-30: the stock sign-offs are retired). End the caption on the reel's last real point, the takeaway or rule in the speaker's own words, or one question the reader answers from their own work. Never a send, save, share, comment, DM, follow or link line, never \"Send this to the...\", \"Save this for...\" or \"One word: X or Y\". Never use AI as the ask or keyword."
       : cta
       ? `- End the caption with an offer built around this call to action: ${cta}. Phrase it as something the reader gets ("Want the exact words? ${cta} and I'll send them."), never as a bare instruction on its own: Instagram does not recommend posts that only ask people to comment a word.`
       : "- No call to action of any kind (no comment/DM/follow/share/save asks).",
@@ -161,15 +162,22 @@ export function parseReply(text) {
   return j;
 }
 
-/** Keep the final single ask line. Never write a recipient or an offer on the speaker's behalf. */
+/**
+ * Greg's caption asks for nothing unless a CTA is set (2026-11-30): every ask line goes. With a CTA, keep the final
+ * single DM line as the ending. Never write a recipient or an offer on the speaker's behalf.
+ */
 export function oneAsk(caption, { greg = true, cta = "" } = {}) {
   if (!greg) return caption;
+  if (!cta) {
+    const plainLines = String(caption || "").split(/\r?\n/);
+    return plainLines.filter((line) => !findAsks(line).length).join("\n");
+  }
   let last = -1;
   const lines = String(caption || "").split(/\r?\n/);
   const asks = lines.map(findAsks);
   for (let i = 0; i < lines.length; i++) {
-    // A stacked line or an AI keyword cannot be kept as the one ask. A CTA replaces the send line.
-    if (asks[i].length === 1 && !/\bAI\b/i.test(lines[i]) && (!cta || asks[i][0] === "dm")) last = i;
+    // A stacked line or an AI keyword cannot be kept as the one ask. Only the CTA's DM line stays.
+    if (asks[i].length === 1 && !/\bAI\b/i.test(lines[i]) && asks[i][0] === "dm") last = i;
   }
   const kept = lines.filter((line, i) => !asks[i].length || i === last);
   // The ask is the caption ending even if the model placed more body copy after it.
@@ -297,7 +305,6 @@ async function main() {
   // "comment and DM automations" setup was read as a DM ask and moved under the closer).
   else j.caption = oneAsk(j.caption, { greg, cta });
   j.caption = cleanCaption(j.caption, { greg: path.basename(voicePath) === "greg.md" });
-  if (greg && !cta && !findAsks(j.caption.split("\n").at(-1)).includes("send")) console.log("caption: no send line");
   fs.writeFileSync(path.join(workDir, "caption.json"), JSON.stringify(j, null, 2) + "\n");
   fs.writeFileSync(path.join(workDir, "post notes.txt"), formatCaptionFile(j, { title: (auto && j.best) || hook || plan.name, cta, sandcastles }));
   if (!j.caption) { console.log("caption: nothing left after the voice rules, skipped (see post notes.txt)"); return; }
