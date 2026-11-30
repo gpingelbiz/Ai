@@ -1,4 +1,5 @@
 import { r3 } from "./util.mjs";
+import { noDashes } from "./text.mjs";
 
 /**
  * Clean-edge clip picking (after jevcut, cutawan and ripeclips, all MIT). Claude never writes a timestamp: code
@@ -79,7 +80,7 @@ export function momentsPrompt({ lines, energy = [], count, duration, voice = "",
     "Each moment is named by its ANCHOR: the one line a viewer would quote. Point at lines by their label (L012); never write times.",
     "The anchor is said first in the reel, so it must be a full claim that makes sense on its own to someone who heard nothing else: never the answer to a question asked nearby, an item from a list, a recap of what was just explained (\"One change and keep the floor.\"), or a line about someone not named in it. Never anchor on the talk's own wrap-up or recap (after \"let me bring this home\", \"to recap\"): that stretch runs through several ideas.",
     "Lines marked [energy] were said louder or faster than usual: a hint, not a rule.",
-    "Score 0-100 for how well it would hold a cold viewer, and write a hook: 4-8 words, true to what is said, the key phrase in *asterisks* taken word for word from the anchor line (the reel opens on the line that says it).",
+    "Score 0-100 for how well it would hold a cold viewer, and write a hook: 4-8 words, true to what is said, the key phrase in *asterisks* taken word for word from the anchor line (the reel opens on the line that says it), and no dashes.",
     voice ? `\nVoice:\n${voice.trim()}` : "",
     "",
     ...lines.map(mark),
@@ -108,7 +109,7 @@ export function mergeMoments(runs, lines, { near = 25, voteNear = 45, limit = 24
       const k = index.get(m?.anchor);
       if (k == null || seen.has(m.anchor)) continue;
       seen.add(m.anchor);
-      all.push({ anchor: m.anchor, k, t: lines[k].start, score: Math.max(0, Math.min(100, Number(m.score) || 0)), hook: String(m.hook || "").trim(), why: String(m.why || "").trim(), run: r });
+      all.push({ anchor: m.anchor, k, t: lines[k].start, score: Math.max(0, Math.min(100, Number(m.score) || 0)), hook: noDashes(m.hook), why: String(m.why || "").trim(), run: r });
     }
   });
   all.sort((a, b) => b.score - a.score || a.k - b.k || a.run - b.run);
@@ -279,7 +280,7 @@ export function resolveClips({ moments, regions, edges, lines, words, duration, 
     const len = clip.end - clip.start;
     if (len < min || len > max + 5) return drop(`${r3(len)} s long`);
     if (out.some((o) => clip.start < o.end && clip.end > o.start)) return drop("overlaps a better clip");
-    out.push({ start: r3(clip.start), end: r3(clip.end), hook: String(m.hook || "").trim(), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), anchor: r.anchor, edges: { open: r.opens[oi].label, end: e.end, note: String(e.note || "") }, problems });
+    out.push({ start: r3(clip.start), end: r3(clip.end), hook: noDashes(m.hook), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), anchor: r.anchor, edges: { open: r.opens[oi].label, end: e.end, note: String(e.note || "") }, problems });
     if (problems.length) out[out.length - 1].problems = problems;
   });
   // A clip with an edge problem ranks 10 points lower per problem, so a clean spare beats it.
@@ -496,7 +497,7 @@ export function shapesPrompt(regions, { min = SHAPE_RULES.min, max = SHAPE_RULES
     // good moments down to 24 s. So it shapes for ${min} to ${max} s, never pads, and gives the lines either way: code
     // measures them and drops a reel under the minimum.
     `- The kept lines should run ${min} to ${max} seconds in all: the claim, its full proof (the example, story or steps that belong to it) and the landing. Never pad: do not add another point, another story or the talk's recap to reach the length; a ${min} s reel that says one idea beats a longer one with other material. When this idea alone looks shorter than ${min} s, still give its own lines and nothing else: the lines are measured afterwards, and a reel that is too short is simply not made. Set ok to false only when the lesson never lands or no line can open it.`,
-    "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff.",
+    "- hook: leave it out when the region's hook names what the body proves. When the hook names something the body only mentions in passing (the body is about another idea), write a new hook from the payoff line: 4-8 words, true to what is said, its key phrase in *asterisks* word for word from the payoff, and no dashes.",
     "",
     ...regions.map((r, i) => `=== Region ${i + 1} (anchor ${r.anchor}${r.hook ? `, hook "${String(r.hook).replace(/"/g, "'")}"` : ""})\n${r.text}`),
     "",
@@ -909,7 +910,7 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
 export function shapeClip(s, m, r, lines, words, rules = {}) {
   // Pass 2 rewrites the hook from the payoff when the body proves another idea than the anchor's (IMG_4766 v4 N5:
   // "speed to respond" over a body about tracking daily numbers). The rewrite must be said in the region.
-  const rewrite = String(s.hook || "").trim();
+  const rewrite = noDashes(s.hook);
   const hook = rewrite && r.ids.some((id) => saysHook(lines.find((l) => l.id === id)?.text || "", rewrite)) ? rewrite : m.hook;
   return { hook, built: buildShape(s, lines, words, { ...rules, hook, regionIds: r.ids, anchor: r.anchor }) };
 }
@@ -942,7 +943,7 @@ export function majorityShapes({ moments, regions, rounds, lines, words, rules =
 /** The clip a built shape makes: its ranges, its hook, and where it came from. */
 function clipOf(m, r, s, hook, built) {
   return { start: r3(Math.min(...built.keeps.map((x) => x.start))), end: r3(Math.max(...built.keeps.map((x) => x.end))), keeps: built.keeps, lifted: built.lifted, payoff: built.payoff, length: built.length, playing: built.playing,
-    hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), ...(m.votes ? { votes: m.votes, asks: m.asks } : {}), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] };
+    hook: noDashes(hook), ...(hook !== m.hook ? { hookWas: noDashes(m.hook) } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), ...(m.votes ? { votes: m.votes, asks: m.asks } : {}), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] };
 }
 
 export function resolveShapes({ moments, regions, shapes, lines, words, count, dropped = [], rules = {} }) {

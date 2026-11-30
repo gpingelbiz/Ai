@@ -68,9 +68,10 @@ Usage
                                     bank your own footage (keeps an original copy; never moves your file)
   reel broll-shotlist [--missing]   filmable starter actions; --missing skips approved own actions
   reel usage                        what the paid generations (Runway b-roll) cost this month and last, and the balance
-  reel clips <long video> [--count N|auto] [--plan-only] [--replan] [--no-layout] [edit options]
+  reel clips <long video> [--count N|auto] [--plan-only] [--replan] [--no-layout] [--only 6,9] [edit options]
                                     one long recording into several reels: Claude picks 30-90 s windows with a
-                                    hook and a score, each is cut out and edited (clips.json lists them)
+                                    hook and a score, each is cut out and edited (clips.json lists them);
+                                    --only edits just those clips again and leaves the rest as they are
   reel hooks <workdir> "hook A" "hook B"  the first 4 s rendered once per hook, into <workdir>/hooks/
   reel review <workdir> --from 12 --to 20 [--quality draft|looks]
                                     render just that stretch of a built edit (seconds or m:ss) into <workdir>/review/
@@ -717,7 +718,7 @@ export async function main(argv, deps = {}) {
       return;
     }
     case "clips": {
-      const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, count: { type: "string" }, "plan-only": { type: "boolean" }, replan: { type: "boolean" }, "auto-hook": { type: "boolean" }, "no-layout": { type: "boolean" }, picker: { type: "string" } });
+      const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, count: { type: "string" }, "plan-only": { type: "boolean" }, replan: { type: "boolean" }, "auto-hook": { type: "boolean" }, "no-layout": { type: "boolean" }, picker: { type: "string" }, only: { type: "string" } });
       if (opts.help || !positionals[0]) return console.log(USAGE);
       const r = await makeClips(positionals[0], opts);
       for (const c of r.clips) if (c.output) console.log(c.output);

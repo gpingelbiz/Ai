@@ -1,6 +1,6 @@
 import { fitBlockHook, hookBlockHeight, BLOCK_HOOKS } from "./placement.mjs";
 import { proLineBreaks, PRO_HOOK_LINE } from "./pro-captions.mjs";
-import { norm } from "./text.mjs";
+import { noDashes, norm } from "./text.mjs";
 import { zoneFor, centredWidth } from "./safe-zone.mjs";
 
 /** A single readable title; long supplied titles are shortened at word boundaries at the same type size. */
@@ -57,7 +57,7 @@ export function proCaptionsUnderHook(groups, hook, { measure } = {}) {
 }
 
 function cleanHook(s) {
-  return s.replace(/[\p{Extended_Pictographic}️]/gu, "").replace(/\s+/g, " ").replace(/[,.;:\-]+$/, "").trim();
+  return noDashes(s.replace(/[\p{Extended_Pictographic}️]/gu, "").replace(/\s+/g, " ")).replace(/[,.;:\-]+$/, "").trim();
 }
 
 /** Face-safe geometry for the solid house hook plaque. Null means there was no usable head measurement. */

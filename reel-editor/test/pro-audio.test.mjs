@@ -51,7 +51,7 @@ test("pro history uses the environment override, persists atomically and does no
   recordProMusic({ reel: "one", track: "A", at: "date" }, file);
   recordProMusic({ reel: "two", track: "B", at: "date" }, file);
   recordProMusic({ reel: "one", track: "C", at: "date" }, file);
-  assert.deepEqual(readMusicHistory(file), [{ reel: "one", track: "C", at: "date" }, { reel: "two", track: "B", at: "date" }]);
+  assert.deepEqual(readMusicHistory(file), [{ reel: "two", track: "B", at: "date" }, { reel: "one", track: "C", at: "date" }], "a rebuild with a new track counts from now, once");
   recordProMusic({ reel: "one", track: "C", at: "later date" }, file);
   assert.equal(readMusicHistory(file).length, 2);
   assert.equal(pickProTrack(library, { reel: "one", history: [{ reel: "one", track: "track-0" }, { reel: "two", track: "track-1" }], moods: ["Lofi"] }).name, "track-0");
