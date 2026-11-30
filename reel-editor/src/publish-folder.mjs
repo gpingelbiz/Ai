@@ -21,7 +21,10 @@ export const ROOT = process.env.REEL_PUBLISH_DIR || path.join(os.homedir(), "Ree
 export const SCHEDULED = "Scheduled";
 export const FAILED = "Not posted";
 const VIDEO = /\.(mp4|mov|m4v)$/i;
-const SKIP_VIDEO = /^(b-roll \d+|clip \d+ - cover)/i;
+// story-clip.mp4 is the short story cut the publish run makes inside a reel's folder: the reel's own file, never a
+// reel. Counted as a video, it left the folder behind when the reel was filed (as "a Clips folder with more videos
+// left"), and the next scan offered the story clip as a reel to post with the reel's caption (found Nov 30).
+const SKIP_VIDEO = /^(b-roll \d+|clip \d+ - cover|story-clip\.)/i;
 const STATE = process.env.REEL_PUBLISH_STATE || path.join(process.env.REEL_CACHE || path.join(os.homedir(), ".cache", "reel-editor"), "publish-serve.json");
 
 /** Caption text from a caption.txt the editor wrote (CAPTION / HASHTAGS sections) or a plain caption file. */
