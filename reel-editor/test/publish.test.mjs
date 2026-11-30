@@ -265,3 +265,27 @@ test("the Metricool poster refuses failed JSON and forwarded notes, leaves them 
   assert.equal(fs.existsSync(path.join(root, "Scheduled")), false);
   assert.equal(fs.existsSync(path.join(root, "Not posted")), false);
 });
+
+test("filing: the story clip made in a reel's folder goes with the reel and is never offered as a reel", () => {
+  // Nov 30: after each forwarded clip was scheduled, its folder stayed in Publish holding story-clip.mp4, the
+  // caption and the sidecars, and the next scan listed the story clip as a reel ready to post.
+  const root = tmp();
+  const entry = "Clip 4 - Urgency is not a function of importance";
+  const dir = path.join(root, entry);
+  fs.mkdirSync(dir);
+  for (const f of [`${entry}.mp4`, "story-clip.mp4"]) { fs.writeFileSync(path.join(dir, f), "x"); old(path.join(dir, f)); }
+  fs.writeFileSync(path.join(dir, "caption.txt"), "Cap.");
+  fs.writeFileSync(path.join(dir, ".reel.json"), "{}");
+  const item = readItem(entry, { root });
+  assert.equal(path.basename(item.video), `${entry}.mp4`, "the reel is the video, not its story clip");
+  const dest = fileItem(item, { status: "scheduled", receipt: "ok" });
+  assert.equal(fs.existsSync(dir), false, "nothing of the reel stays in Publish");
+  assert.deepEqual(fs.readdirSync(dest).sort(), [".reel.json", `${entry}.mp4`, "Scheduled.txt", "caption.txt", "story-clip.mp4"].sort());
+  assert.deepEqual(scan({ root }).filter((i) => i.video), [], "and nothing is left to post");
+  // A folder that holds only a story clip (left over from before this fix) is not a reel either.
+  const left = path.join(root, "Clip 5 - leftover");
+  fs.mkdirSync(left);
+  fs.writeFileSync(path.join(left, "story-clip.mp4"), "x"); old(path.join(left, "story-clip.mp4"));
+  fs.writeFileSync(path.join(left, "caption.txt"), "Cap.");
+  assert.deepEqual(scan({ root }).filter((i) => i.video), []);
+});
