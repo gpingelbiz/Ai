@@ -74,9 +74,12 @@ export function expandFaceUp(box) {
 }
 
 function relevantLines(sample, ocr) {
-  const wanted = new Set(textTokens(sample.text));
+  // A one-letter word ("I", "a") never makes a line ours: a poster line "TIMES I" at the frame edge matched the
+  // caption "Why did I buy that?" on its "I" and held a reel as clipped caption text (Nov 30).
+  const words = (text) => textTokens(text).filter((token) => !/^\p{L}$/u.test(token));
+  const wanted = new Set(words(sample.text));
   return (ocr.lines || []).filter((line) => {
-    const tokens = textTokens(line.text);
+    const tokens = words(line.text);
     return tokens.length && tokens.filter((token) => wanted.has(token)).length / tokens.length >= 0.5;
   });
 }

@@ -140,3 +140,45 @@ test("clips --only: the clip numbers to edit again", async () => {
   assert.equal(clipNumbers(undefined), null);
   assert.equal(clipNumbers("all"), null, "anything that is not a clip number names no clip");
 });
+
+test("music: a clip edited again with a new track does not collide with its old neighbours", async (t) => {
+  const { recordProMusic, readMusicHistory, pickProTrack } = await import("../src/pro-audio.mjs");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "clips-nov30-music-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "history.json");
+  // Fifteen clips of one call, then clip 9 is started over and picks again against the newest reels.
+  const tracks = ["A", "B", "C", "D", "E"].map((name) => ({ name, mood: "lofi" }));
+  for (let k = 1; k <= 15; k++) recordProMusic({ reel: `call-${k}`, track: tracks[(k - 1) % 5].name, at: "then" }, file);
+  const pick = pickProTrack(tracks, { history: readMusicHistory(file).filter((h) => h.reel !== "call-9"), reel: "call-9" });
+  assert.ok(!["C", "D", "E"].includes(pick.name), "the pick avoids the three newest reels");
+  // In its old place (between call-8 on C and call-10 on E, with A and B two and three back) either pick collided.
+  recordProMusic({ reel: "call-9", track: pick.name, at: "now" }, file);
+  const history = readMusicHistory(file);
+  assert.equal(history.length, 15, "still one entry a reel");
+  assert.deepEqual(history.at(-1), { reel: "call-9", track: pick.name, at: "now" });
+  // The stale-pick guard still stands for the newest entry.
+  assert.throws(() => recordProMusic({ reel: "call-16", track: pick.name }, file), /history changed/);
+});
+
+test("text check: a poster line sharing only a one-letter word with the caption is not our text", async () => {
+  const { evaluateTextSamples } = await import("../src/textcheck.mjs");
+  const frame = (lines) => JSON.stringify({ width: 1080, height: 1920, faces: [], lines: lines.map(([text, x, y, w, h]) => ({ text, confidence: 1, box: { x, y, w, h } })) });
+  const caption = { kind: "caption", id: "caption-24", text: "Why did I buy that?", at: 30.706, duration: 1.2 };
+  // Clip 10 at 30.7 s: a punch-in puts the poster's "TIMES I" on the right edge, as tall as the caption lines.
+  const poster = evaluateTextSamples([{ ...caption, ocr: frame([["Why did I", 0.3, 0.66, 0.4, 0.04], ["buy that?", 0.32, 0.71, 0.36, 0.04], ["TIMES I", 0.8, 0.53, 0.2, 0.04], ["MANY", 0.8, 0.48, 0.15, 0.04]]) }]);
+  assert.deepEqual([poster.verdict, poster.problems.filter((p) => p.code === "text-edge")], ["schedule", []]);
+  // A caption line that really runs off the frame is still caught, one-letter word and all.
+  const clipped = evaluateTextSamples([{ ...caption, ocr: frame([["Why did I", 0.62, 0.66, 0.38, 0.04], ["buy that?", 0.32, 0.71, 0.36, 0.04]]) }]);
+  assert.deepEqual([clipped.verdict, clipped.problems.filter((p) => p.code === "text-edge").length], ["hold", 1]);
+});
+
+test("cuts: a quoted line and its answer are not a restart", async () => {
+  const { findBadTakes } = await import("../src/cuts.mjs");
+  const say = (text) => text.split(" ").map((t, i) => ({ text: t, start: i * 0.2, end: i * 0.2 + 0.15 }));
+  // Clip 6's lead: "I need to have" is said twice on purpose, the first time inside a quote that closes.
+  const lead = say("\"I need to have a good month\" becomes \"I need to have 11 conversations today.\" Set your floor early.");
+  assert.deepEqual(findBadTakes(lead).filter(Boolean), []);
+  // The same words with no quote closed between them are still a restart: the first take goes.
+  const restart = say("I need to have a I need to have 11 conversations today.");
+  assert.deepEqual(findBadTakes(restart).map((d, i) => (d ? restart[i].text : null)).filter(Boolean), ["I", "need", "to", "have", "a"]);
+});

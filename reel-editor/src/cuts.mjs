@@ -114,9 +114,11 @@ export function findBadTakes(words, { minPhrase = 3, maxPhrase = 8, maxTail = 5,
         for (let m = 0; m < k; m++) if (drop[i + m] || drop[j + m] || toks[i + m] !== toks[j + m]) { ok = false; break; }
         if (!ok) continue;
         if (words[j].start - words[i].start > maxSpan) continue;
-        // A clause boundary anywhere in the abandoned span means a deliberate repetition, not a restart.
+        // A clause boundary anywhere in the abandoned span means a deliberate repetition, not a restart. So does a
+        // quote that closes there: "I need to have a good month" becomes "I need to have 11 conversations today."
+        // lost its first half as a false start (Nov 30).
         let clause = false;
-        for (let m = i; m < j; m++) if (endsClause(words[m].text)) { clause = true; break; }
+        for (let m = i; m < j; m++) if (endsClause(words[m].text) || /["”]$/.test(String(words[m].text).trim())) { clause = true; break; }
         if (clause) continue;
         // A joining word between a finished phrase and its copy is a parallel line, not a restart:
         // "what I wanted to do when I wanted to do it" (Greg's VSL, 2026-11-10, lost "I wanted to do when").

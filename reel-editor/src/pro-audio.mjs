@@ -44,7 +44,12 @@ export function proMoodChoice(transcript, available) {
   return { moods, none: !moods.length, why: moods.length ? "lesson mood (local fallback)" : "no matching lesson mood in the library" };
 }
 
-/** Count completed reels only. Rebuilding the same reel updates its entry without consuming another use. */
+/**
+ * Count completed reels only. Rebuilding the same reel with the same track changes nothing. Rebuilt with a new track
+ * (an edit started over), it leaves its old place and counts from now: pickProTrack chose that track against the
+ * newest reels, and kept in its old place a clip edited again an hour later collided with its old neighbours and
+ * failed at the very end of its render (Nov 30).
+ */
 export function recordProMusic({ reel, track, at = new Date().toISOString() }, file = musicHistoryPath()) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // Two renders may finish together; reject a stale pick instead of losing a writer or repeating a track.
@@ -55,13 +60,10 @@ export function recordProMusic({ reel, track, at = new Date().toISOString() }, f
     const history = readMusicHistory(file);
     const index = history.findIndex((h) => h.reel === reel);
     if (index >= 0 && history[index].track === track) return;
-    if (index >= 0) history[index] = { reel, track, at };
-    else history.push({ reel, track, at });
-    for (let i = 0; i < history.length; i++) {
-      const name = history[i].track;
-      if (name === null) continue;
-      if (history.slice(Math.max(0, i - 3), i).some((h) => h.track === name) || history.slice(Math.max(0, i - 6), i + 1).filter((h) => h.track === name).length > 2) throw new Error("pro music history changed during rendering; regenerate this reel's music before delivery");
-    }
+    if (index >= 0) history.splice(index, 1);
+    history.push({ reel, track, at });
+    const i = history.length - 1;
+    if (track !== null && (history.slice(Math.max(0, i - 3), i).some((h) => h.track === track) || history.slice(Math.max(0, i - 6), i + 1).filter((h) => h.track === track).length > 2)) throw new Error("pro music history changed during rendering; regenerate this reel's music before delivery");
     fs.writeFileSync(tmp, JSON.stringify(history, null, 2) + "\n");
     fs.renameSync(tmp, file);
   } finally {
