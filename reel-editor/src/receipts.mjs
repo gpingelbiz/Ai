@@ -2,9 +2,15 @@
 // the middle"). Research in ~/Reels/research/2026-11-25-proof-reel-flow: none of 8 top proof reels go back to a still;
 // the texts fill the screen and the proof piles up. So the photo footage stays hidden (it only carries the voice and
 // feeds the cover), and the picture is:
-//   hook over a moving wall of real texts -> each text full width as a thread, a gold marker filling word by word with
-//   the voice -> a number slam when the quote says "from X to Y" -> a phone-scroll swipe to the next text, the wall
-//   blurred and drifting behind -> back out to the wall for the closer, built line by line.
+//   hook over a moving wall of real texts, with the first client's quote on a bright card sliding in under it (the
+//   opening, below) -> each text full width as a thread, a gold marker filling word by word with the voice -> a number
+//   slam when the quote says "from X to Y" -> a phone-scroll swipe to the next text, the wall blurred and drifting
+//   behind -> back out to the wall for the closer, built line by line.
+// The opening (2026-11-29). The first version held the hook still over the wall dimmed to 7%: the only motion was in
+// the dark, and "Your offer sells. You're still the one closing every call" kept 7.9% and 6.2% of viewers past 3 s
+// (the account's normal is about 40%). Now frame one already has the proof in it: the first text's quote, word for
+// word, on a bone card that is sliding in, the marker sweeping across it by half a second, the wall lit and moving,
+// and each hook word flashing gold as it is said.
 // No dates anywhere (Greg 2026-11-25: "remove the dates of the texts"). Everything stays inside the Instagram safe
 // zone the master gate measures (x 70..1010, right edge 946 beside the buttons, bottom 83%).
 import { esc } from "./text.mjs";
@@ -15,6 +21,9 @@ export const RECEIPTS = Object.freeze({
   threadLeft: 175, threadWidth: 700, threadTop: 250, threadHeight: 1020, push: 1.05,
   capTop: 1330, capLeft: 150, capWidth: 750,
   textLeft: 150, textWidth: 750, hookTop: 600, closeTop: 600,
+  // The opening: the hook and the quote card stacked and centred in this box, so neither can sit on the other.
+  // The card is narrower than the box so its slow push (openPush) stays inside the safe zone: 716 x 1.03 = 738 px.
+  openTop: 270, openHeight: 1300, openGap: 54, openCard: 716, openPush: 1.03,
   minSlam: 0.9,
 });
 const GOLD = "#C8A24B", BONE = "#F5F1E8", INK = "#0B0B0D";
@@ -177,6 +186,40 @@ export function threadMarkup(messages, quote, redact = [], id = "t") {
   return { bubbles, marked: run >= 0 ? q.length : 0 };
 }
 
+/**
+ * The first text's quote for the opening card, as it is written in the text (its own capitals and punctuation), with
+ * "…" where the text has words before or after it. Null when the quote is not found in the messages.
+ */
+export function openingQuote(item) {
+  const messages = item?.messages || [];
+  const q = tokenSpans(item?.quote || "").map((t) => t.text);
+  const texts = messages.map((m) => String(m.text || "").trim().replace(/[ \t]*\n[\s]*\n\s*/g, "\n"));
+  const all = [];
+  texts.forEach((text, mi) => tokenSpans(text).forEach((t) => all.push({ ...t, mi })));
+  let run = -1;
+  outer: for (let i = 0; q.length && i <= all.length - q.length; i++) {
+    for (let j = 0; j < q.length; j++) if (all[i + j].text !== q[j]) continue outer;
+    run = i; break;
+  }
+  if (run < 0) return null;
+  const first = all[run], last = all[run + q.length - 1];
+  // Each quoted word as written, keeping what is attached to it inside the quote ("committed" + "," stays together).
+  const words = [];
+  for (let j = 0; j < q.length; j++) {
+    const t = all[run + j], next = j + 1 < q.length ? all[run + j + 1] : null;
+    // The last word keeps what is written against it ("35%", "sale..?"), up to the next space.
+    let end = next && next.mi === t.mi ? next.start : t.end;
+    if (!(next && next.mi === t.mi)) while (end < texts[t.mi].length && !/\s/.test(texts[t.mi][end])) end++;
+    words.push(texts[t.mi].slice(t.start, end).trim());
+  }
+  const before = all.some((t) => t.mi === first.mi && t.start < first.start);
+  const after = all.some((t) => t.mi === last.mi && t.start > last.start);
+  return { words, before, after };
+}
+/** The card's quote size: big for a few words, stepping down so a long quote still fits under the hook. */
+const openingFont = (words) => { const n = words.join(" ").length; return n <= 40 ? 74 : n <= 64 ? 64 : n <= 100 ? 56 : n <= 150 ? 48 : 42; };
+const hookFont = (text) => { const n = String(text || "").length; return n <= 62 ? 104 : n <= 84 ? 92 : 82; };
+
 /** Text escaped for HTML with every covered name replaced by a solid pill. */
 export function cover(text, redact = []) {
   let out = esc(text);
@@ -237,6 +280,13 @@ export function receiptsTimeline(data, heard, duration) {
   return {
     duration, dive,
     hook: { start: 0, end: r3(dive + 0.23), words: hook.words.map((w) => [w.text, r3(w.start)]) },
+    // The opening card: on screen from frame one, its marker done by about half a second, gone with the hook.
+    open: (() => {
+      const quote = openingQuote(items[0]);
+      if (!quote) return null;
+      const per = Math.max(0.05, Math.min(0.1, 0.42 / quote.words.length));
+      return { ...quote, marks: quote.words.map((_, j) => r3(0.12 + j * per)), per: r3(per), out: dive };
+    })(),
     setups: setups.map((s, i) => ({ a: r3(s.start), b: r3(s.end), show: r3(Math.max(s.start - 0.05, i === 0 ? dive + 0.25 : outs[i - 1] + OUT + IN - 0.05)), words: s.words.map((w) => [w.text, r3(w.start)]) })),
     threads,
     close: { start: r3(close.start), sentences: splitSentences(data.close).map((s) => ({ words: s.words, at: r3(close.words[s.first]?.start ?? close.start) })) },
@@ -273,8 +323,18 @@ html,body{margin:0;background:${INK}}
 .mb.them{background:#26252A;color:#fff}.mb.greg{background:#1F6FD1;color:#fff;margin-left:auto}
 .mc .red{width:2.2em}
 #dim{position:absolute;inset:0;background:radial-gradient(ellipse 90% 42% at 50% 46%,rgba(11,11,13,.93) 0%,rgba(11,11,13,.74) 65%,rgba(11,11,13,.6) 100%)}
-#hook{position:absolute;left:${R.textLeft}px;width:${R.textWidth}px;top:${R.hookTop}px;text-align:center;font-family:Anton;font-size:116px;line-height:1.04;color:${BONE};text-transform:uppercase;text-shadow:0 6px 30px rgba(0,0,0,.7);opacity:0}
+#lit{position:absolute;inset:0;background:linear-gradient(to bottom,rgba(11,11,13,.45) 0%,rgba(11,11,13,.74) 24%,rgba(11,11,13,.74) 46%,rgba(11,11,13,.18) 64%,rgba(11,11,13,.28) 100%);opacity:0}
+#opening{position:absolute;left:${R.textLeft}px;width:${R.textWidth}px;top:${R.openTop}px;height:${R.openHeight}px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:${R.openGap}px}
+#hook{width:100%;text-align:center;font-family:Anton;font-size:104px;line-height:1.04;color:${BONE};text-transform:uppercase;text-shadow:0 4px 0 rgba(0,0,0,.45),0 8px 34px rgba(0,0,0,.95);opacity:.7}
 #hook .g{display:block}
+#hook .hw{display:inline-block}
+#open{width:${R.openCard}px;box-sizing:border-box;background:${BONE};border-radius:36px;padding:30px 36px 40px;transform-origin:50% 0%}
+#open .ol{display:flex;align-items:center;gap:12px;font-weight:800;font-size:24px;letter-spacing:.14em;text-transform:uppercase;color:#8A6A1F;margin-bottom:12px}
+#open .ol i{width:14px;height:14px;border-radius:50%;background:${GOLD};display:block}
+#open .oq{font-family:-apple-system,"SF Pro Text",Inter,sans-serif;font-weight:700;line-height:1.22;color:${INK}}
+#open .ow{position:relative;isolation:isolate;display:inline-block}
+#open .nb{white-space:nowrap}
+#open .ow .hl{position:absolute;left:-7px;right:-7px;top:.1em;bottom:.02em;background:${GOLD};border-radius:8px;z-index:-1;clip-path:inset(0% 100% 0% 0%)}
 .thread{position:absolute;left:${R.threadLeft}px;width:${R.threadWidth}px;top:${R.threadTop}px;height:${R.threadHeight}px;display:flex;flex-direction:column;justify-content:center;opacity:0}
 .push{transform-origin:50% 40%}
 .meta{text-align:center;font-weight:600;font-size:30px;color:${GOLD};margin-bottom:28px}
@@ -321,7 +381,16 @@ export function receiptsHTML({ data, heard, duration, footageMarkup, audioMarkup
   // The hook and the setup captions drop sentence periods (captions never carry them); ? and ! stay.
   const hookWords = String(data.hook || "").replace(/[.,;:]+$/, "").split(/\s+/).filter(Boolean);
   const goldFrom = hookWords.length >= 4 ? hookWords.length - 2 : hookWords.length;
-  const hookHTML = esc(hookWords.slice(0, goldFrom).join(" ")) + (goldFrom < hookWords.length ? ` <span class="g">${esc(hookWords.slice(goldFrom).join(" "))}</span>` : "");
+  // One span per hook word: each flashes gold as it is said (the last two turn gold and stay).
+  const hw = (w, j) => `<span class="hw" id="h${j}">${esc(w)}</span>`;
+  const hookHTML = hookWords.slice(0, goldFrom).map(hw).join(" ") + (goldFrom < hookWords.length ? ` <span class="g">${hookWords.slice(goldFrom).map((w, k) => hw(w, goldFrom + k)).join(" ")}</span>` : "");
+  const open = T.open;
+  const openHTML = open ? `<div id="open"><div class="ol"><i></i>${esc(data.label || "Real text")}</div><div class="oq" style="font-size:${openingFont(open.words)}px">${open.words.map((w, j) => {
+    // A cut mark stays on the line of the word it belongs to.
+    const word = `<span class="ow" id="o${j}">${esc(w)}<span class="hl"></span></span>`;
+    const lead = j === 0 && open.before, tail = j === open.words.length - 1 && open.after;
+    return lead || tail ? `<span class="nb">${lead ? "…&nbsp;" : ""}${word}${tail ? "&nbsp;…" : ""}</span>` : word;
+  }).join(" ")}</div></div>` : "";
   const threadsHTML = (data.items || []).map((it, i) => {
     const th = T.threads[i];
     const { bubbles } = threadMarkup(it.messages || [], it.quote, it.redact || [], `t${i}`);
@@ -338,8 +407,10 @@ export function receiptsHTML({ data, heard, duration, footageMarkup, audioMarkup
   const capsHTML = T.setups.map((s, i) => `<div class="cap" id="cap${i}" ${win(s.show, s.b + 0.7)}>${s.words.map(([w], j) => `<span class="cw" id="c${i}-${j}">${esc(w.replace(/[.,;:]+$/, ""))}</span>`).join(" ")}</div>`).join("\n");
   const closeHTML = `<div id="close" ${win(T.close.start - 0.12, D)}>${T.close.sentences.map((s, i) => `<div id="cl${i}">${sentenceHTML(s.words)}</div>`).join("")}</div>`;
   const runtime = {
-    D, dive: T.dive, push: R.push,
+    D, dive: T.dive, push: R.push, openPush: R.openPush,
     hookGold: (T.hook.words[goldFrom] || [null, null])[1],
+    hookWords: T.hook.words.slice(0, hookWords.length).map(([, t]) => t), goldFrom,
+    open: open ? { marks: open.marks, per: open.per } : null,
     out: OUT, in: IN,
     threads: T.threads.map((t) => ({ into: t.into, out: t.out, gone: t.gone, typing: t.typing, pops: t.pops, quote: t.quote, qa: t.qa, qb: t.qb, last: t.last, slam: t.slam ? { at: t.slam.at } : null })),
     // A setup caption leaves as its text's quote starts, so the marker is never under a different line.
@@ -362,8 +433,8 @@ export function receiptsHTML({ data, heard, duration, footageMarkup, audioMarkup
   <body>
     <div id="root" data-composition-id="reel" data-start="0" data-width="1080" data-height="1920" data-duration="${D}" data-fps="${fps}"${fxChain}>
       <div id="video-wrap" data-layout-allow-overflow>${footageMarkup}</div>
-      <div id="wall" data-start="0" data-duration="${D}" data-gate="backdrop" data-layout-allow-overflow>${cols}<div id="dim"></div></div>
-      <div id="hook" ${win(0, T.hook.end)}>${hookHTML}</div>
+      <div id="wall" data-start="0" data-duration="${D}" data-gate="backdrop" data-layout-allow-overflow>${cols}<div id="dim"></div><div id="lit"></div></div>
+      <div id="opening" ${win(0, T.hook.end)}><div id="hook" style="font-size:${hookFont(data.hook)}px">${hookHTML}</div>${openHTML}</div>
 ${threadsHTML}
 ${statsHTML}
 ${capsHTML}
@@ -375,12 +446,30 @@ ${audioMarkup}
       window.__timelines = window.__timelines || {};
       const tl = gsap.timeline({ paused: true });
       const ir = { immediateRender: false };
-      // The wall moves from frame 0: three columns at different speeds.
-      [[0, -900], [-500, -1600], [-200, -1100]].forEach(([a, b], c) => tl.fromTo("#col" + c, { y: a }, { y: b, duration: P.dive + 0.5, ease: "none" }, 0));
-      tl.fromTo("#hook", { scale: 1.1, opacity: 0 }, { scale: 1, opacity: 1, duration: 0.25, ease: "expo.out" }, 0);
+      // The wall moves from frame 0, fastest at the start: three columns at different speeds. It is lit for the
+      // opening (#lit: shaded only behind the hook) and dimmed (#dim) for the closer.
+      [[0, -900], [-500, -1600], [-200, -1100]].forEach(([a, b], c) => tl.fromTo("#col" + c, { y: a }, { y: b, duration: P.dive + 0.5, ease: "power1.out" }, 0));
+      tl.fromTo("#dim", { opacity: 0 }, { opacity: 0, duration: 0.01 }, 0);
+      tl.fromTo("#lit", { opacity: 1 }, { opacity: 1, duration: 0.01 }, 0);
+      tl.to("#lit", { opacity: 0, duration: 0.4 }, P.dive);
+      tl.to("#dim", { opacity: 1, duration: 0.4 }, P.dive);
+      // Frame one already holds the hook and the card; both finish arriving inside the first half second.
+      tl.fromTo("#hook", { scale: 1.07, opacity: 0.7 }, { scale: 1, opacity: 1, duration: 0.22, ease: "expo.out" }, 0);
+      P.hookWords.forEach((t0, j) => {
+        if (t0 == null || j >= P.goldFrom) return;
+        tl.to("#h" + j, { color: "${GOLD}", scale: 1.06, duration: 0.07, ease: "power2.out" }, t0);
+        tl.to("#h" + j, { color: "${BONE}", scale: 1, duration: 0.18, ease: "power2.in" }, t0 + 0.24);
+      });
       if (P.hookGold != null) {
         tl.fromTo("#hook .g", { color: "${BONE}" }, { color: "${GOLD}", duration: 0.1, ...ir }, P.hookGold);
         tl.fromTo("#hook .g", { scale: 1 }, { scale: 1.08, duration: 0.12, yoyo: true, repeat: 1, ease: "power2.out", ...ir }, P.hookGold);
+      }
+      if (P.open) {
+        tl.fromTo("#open", { y: 150, opacity: 0.9 }, { y: 0, opacity: 1, duration: 0.42, ease: "expo.out" }, 0);
+        P.open.marks.forEach((t0, j) => tl.fromTo("#o" + j + " .hl", { clipPath: "inset(0% 100% 0% 0%)" }, { clipPath: "inset(0% 0% 0% 0%)", duration: P.open.per, ease: "none" }, t0));
+        tl.fromTo("#open", { scale: 1 }, { scale: P.openPush, duration: Math.max(0.5, P.dive - 0.6), ease: "sine.inOut", ...ir }, 0.6);
+        // It leaves in place (shrinking away), never across the hook above it.
+        tl.to("#open", { scale: 0.86, y: 60, opacity: 0, duration: P.out, ease: "power2.in" }, P.dive);
       }
       tl.to("#hook", { opacity: 0, scale: 0.92, duration: 0.22, ease: "power2.in" }, P.dive);
       tl.to("#wall", { scale: 1.5, opacity: 0.3, filter: "blur(10px)", duration: 0.5, ease: "power3.in" }, P.dive);
