@@ -304,7 +304,7 @@ export function describeEdges(c) {
 // 20 s of "31 degrees / let me walk you through" before its calendar point). Herk: as long as the idea needs.
 // maxKeeps was 3 until Nov 29: taking a signpost, a retold story or a line said twice out of the middle of a body needs
 // more ranges, and with 3 the smallest gap closed again and brought those lines back (IMG_4766 v6 N8).
-export const SHAPE_RULES = Object.freeze({ min: 30, max: 60, maxKeeps: 5, before: 60, after: 75, padIn: 0.08, padOut: 0.12, storySlack: 4 });
+export const SHAPE_RULES = Object.freeze({ min: 30, max: 60, maxKeeps: 5, before: 60, after: 75, padIn: 0.08, padOut: 0.12, storySlack: 4, lowPlaying: 25 });
 
 // An opener that leans on the talk around it: a cold viewer never saw "this whole segment" or "those lies".
 const REFERS_BACK = /\b(this whole (segment|section|talk|thing|training|call|video)|(that|what) i just (went through|said|showed|covered|mentioned|talked about)|as i (said|mentioned)|like i said|earlier|before the break|those (lies|three|four|five|things|steps|points)|the three lies|we (just )?(talked|went) (about|over|through)|remember (when|what) i|going back to|last (week|time) (i|we))\b/i;
@@ -345,17 +345,79 @@ export function namesLater(text) {
 const LONE_SETUP = /^(?:(?:so|okay|ok|alright|now),?\s+)?(?:start(?:ing)? with|let'?s start with|let me start with|first(?:,|\s+up|\s+off|\s+one)|here'?s the (?:move|thing|deal|point|key|secret|truth|first one|rule)|here'?s what (?:i mean|happens|you do)|let me (?:explain|show you|tell you|give you)|let'?s (?:talk about|look at|go with)|number one|(?:the|my) (?:rule|point|lesson|takeaway|move) is (?:this|simple))\b/i;
 // A longer signpost that still only points at what comes next ("Now, here's the part I want you to hear.").
 const LONG_SETUP = /\bhere'?s the part (?:i|that)\b|\bi want you to hear(?: this)?[.!]?$|^(?:so,? )?(?:the|my) (?:rule|point|lesson|takeaway) is this[.:]?$/i;
+// A bare list marker names a place in a list and nothing else ("Fifth, and this is the one that changes the most
+// outcomes.", "And one more rule, a hard one.", "One more thing about wins."), and "here's the thing I always talk
+// about, right?" only points at the next line (IMG_4766 v8, Nov 29).
+const BARE_MARKER = /^(?:(?:and|so|now|okay|ok|alright),?\s+)?(?:(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|next|last|lastly|finally),?\s+(?:and\s+)?(?:this|that|here)(?:'s|\s+is|\s+one\s+is)\b|one more (?:rule|thing|point|tip|one)\b|(?:one|the) last (?:rule|thing|point|tip|one)\b)/i;
+const TALK_ABOUT = /\bhere'?s the thing i (?:always |keep )?(?:talk(?:ing)? about|say|tell (?:people|everyone|you))\b/i;
 export const loneSetup = (text) => {
   const t = String(text || "").trim(), n = t.split(/\s+/).length;
-  return (n <= 6 && LONE_SETUP.test(t)) || (n <= 10 && LONG_SETUP.test(t));
+  return (n <= 6 && LONE_SETUP.test(t)) || (n <= 10 && LONG_SETUP.test(t)) || (n <= 12 && (BARE_MARKER.test(t) || TALK_ABOUT.test(t)));
 };
 
 // A list marker: "Third is you stop overreacting to noise." / "Second, you build your day around who shows up."
-const ORDINAL_LINE = /^(?:(?:and|so|then|now),?\s+)?(?:first|second|third|fourth|fifth|sixth|next|lastly|finally|number (?:one|two|three|four|five))\b/i;
+const ORDINAL_LINE = /^(?:(?:and|so|then|now),?\s+)?(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|next|lastly|finally|number (?:one|two|three|four|five))\b/i;
 export const ordinalLine = (text) => ORDINAL_LINE.test(String(text || "").trim());
+// Where the speaker starts a new part of a list or a sequence: an ordinal line, "Phase two is...", "Step three",
+// "And one more rule". The lines from one start to the next are one part, in the speaker's own structure.
+const MARK_N = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const LIST_MARK = /^(?:(?:and|so|then|now|okay|ok|alright),?\s+)?(?:(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b|(number|phase|step|stage|part|rule|habit|lesson|tip|level|key|reason)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d+)\b|(one more (?:rule|thing|point|tip)|next|lastly|finally)\b)/i;
+/** A line that starts a part of a list: { family, n } ("Third, ..." is ordinal 3, "Phase two is ..." is phase 2), n null for "one more rule" and the like. Null for any other line. */
+export function listMark(text) {
+  const m = String(text || "").trim().match(LIST_MARK);
+  if (!m) return null;
+  if (m[1]) return { family: "ordinal", n: MARK_N[m[1].toLowerCase()] };
+  if (m[2]) return { family: m[2].toLowerCase(), n: MARK_N[m[3].toLowerCase()] ?? Number(m[3]) };
+  return { family: "more", n: null };
+}
+export const sectionStart = (text) => !!listMark(text);
+/**
+ * The parts of every list in the talk, parsed once: [{ a, b }] line indexes, each from the line that starts a part to
+ * the line before the next part of the same list. A list inside a part ("Fifth, ... First, the people who've already
+ * bought. Second, the warm follow-ups. ... Sixth, ...") is followed down and back up by its numbers. A part is
+ * recorded only when its own list marks its end (the next number, or "one more rule") within `reach` lines. When a
+ * number could continue either the inner list or the one around it, it is the outer one if the inner items were a
+ * line or two each.
+ */
+const PARTS = new WeakMap();
+function listParts(lines, reach = 30) {
+  if (PARTS.has(lines)) return PARTS.get(lines);
+  const items = [];
+  let stack = []; // one level per open list: { family, next, a (its open part's first line), short }
+  const close = (lv, end) => { if (end - lv.a <= reach) items.push({ a: lv.a, b: end }); };
+  lines.forEach((l, j) => {
+    const m = listMark(l.text);
+    if (!m) return;
+    if (m.n == null) { if (stack.length) close(stack.at(-1), j - 1); stack = []; return; }
+    const fits = stack.map((lv, d) => (lv.family === m.family && lv.next === m.n ? d : -1)).filter((d) => d >= 0);
+    if (fits.length) {
+      let d = fits.at(-1);
+      const inner = stack[d];
+      if (fits.length > 1 && inner.short && j - inner.a <= 2) d = fits.at(-2);
+      close(stack[d], j - 1);
+      stack = stack.slice(0, d + 1);
+      stack[d] = { ...stack[d], next: m.n + 1, short: stack[d].short && j - stack[d].a <= 2, a: j };
+    } else if (m.n === 1) stack.push({ family: m.family, next: 2, a: j, short: true });
+    else stack = [{ family: m.family, next: m.n + 1, a: j, short: true }];
+  });
+  PARTS.set(lines, items);
+  return items;
+}
+/**
+ * The part of a list that line `k` sits in: [first, last] line indexes. The smallest part around it that is more than
+ * a line or two (three lines, or 12 s); a short item of an inner list belongs to the part that holds that list. Null
+ * when line k is in no part whose end is marked.
+ */
+export function itemSpan(lines, k) {
+  if (!(k >= 0)) return null;
+  const around = listParts(lines).filter((p) => p.a <= k && p.b >= k && (p.b - p.a >= 2 || lines[p.b].end - lines[p.a].start >= 12)).sort((x, y) => (x.b - x.a) - (y.b - y.a));
+  return around.length ? [around[0].a, around[0].b] : null;
+}
 // The talk winding up ("let me just bring this all the way home"): what follows is its recap, several ideas in a row.
 const WRAP_UP = /\b(?:bring (?:this|it) (?:all )?(?:the way )?home|to wrap (?:this |it |things )?up|wrap(?:ping)? (?:this|it|things) up|to recap\b|in summary|to sum (?:it |this )?up|land the plane|as we close|before (?:we|i) (?:close|wrap)|that'?s (?:it|all) for today)/i;
 export const wrapsUp = (text) => WRAP_UP.test(String(text || ""));
+// A claim that counts its list ("three phases most people go through"): the list is the idea.
+const COUNTS_LIST = /\b(?:two|three|four|five|six|seven|\d+)\s+(?:\w+\s+)?(?:phases|steps|things|rules|habits|ways|kinds|types|reasons|levels|stages|parts|questions|numbers|moves|tiers|keys|times)\b/i;
 
 // The opening must stand alone (IMG_4766 v6, Nov 29). An answer ("Maybe it's your first block of calls...", said after
 // "what are the three things that kept the chain alive?") or a recap fragment ("One change and keep the floor.") only
@@ -370,6 +432,11 @@ export function standsAloneProblem(text) {
 }
 
 /** Problems with a line as the clip's first words ([] = it can open a reel). `next` is the line after it. */
+/** A short question about something nobody has named: "Why does this matter?", "Why is this?", "What does that mean?". */
+export const pointingQuestion = (text) => {
+  const t = String(text || "").trim();
+  return /\?["'”’)]*$/.test(t) && t.split(/\s+/).length <= 7 && /^(?:(?:so|and|but),?\s+)?(?:why|how|what|where|when|who)\b.*\b(?:this|that|it|these|those)\b/i.test(t);
+};
 export function openerProblems(line, next = null) {
   const out = [];
   const text = String(line?.text || "").trim();
@@ -384,6 +451,12 @@ export function openerProblems(line, next = null) {
   // "Remember, mundane habits, they're your moat..." calls back to the talk (IMG_4766 v7 B N4, Nov 29).
   const callback = text.match(/^(remember|again|once again|so again|like i said|as i said)\b[,.]?\s/i);
   if (callback && !/^remember (when|the (first|last) time|that time)\b/i.test(text)) out.push({ code: "refers-back", message: `opens on "${callback[1]}", which calls back to the talk` });
+  // A short question about something nobody has named ("Why does this matter?", "Why is this?"): what it is about
+  // comes later (IMG_4766 v8 B N7, Nov 29).
+  if (pointingQuestion(text)) out.push({ code: "refers-back", message: `asks about something not named yet ("${text}")` });
+  // "What helps is knowing exactly what to do at 9:00..." answers a problem the viewer never heard (v8 B N8).
+  const cleft = text.match(/^what (?:helps|works|fixes (?:it|this|that)|matters here|changed|happened|(?:i|we) mean|(?:this|that|it) means)\b/i);
+  if (cleft) out.push({ code: "refers-back", message: `opens on "${cleft[0]}", which answers something said before` });
   const who = namesLater(text);
   if (who) out.push({ code: "names-later", message: `opens on "${who}", someone the viewer has not met yet` });
   const alone = standsAloneProblem(text);
@@ -391,7 +464,7 @@ export function openerProblems(line, next = null) {
   if (readsChat(text)) out.push({ code: "reads-chat", message: `opens on the live room ("${(text.match(READS_CHAT) || text.match(NAME_HERE))[0].replace(/^[.!?]\s+/, "")}")` });
   // The middle of a list ("Third, you start with your body...") leans on the items before it.
   // "One is right after a win, the other is..." points at a list set up before it (IMG_4766, Nov 28).
-  const ordinal = text.match(/^(first|second|third|fourth|fifth|sixth|next|lastly|finally|number (one|two|three|four|five)|step (one|two|three|four|five)|(the )?(first|second|third|other|last) one is|one is|the other is|another is)\b/i);
+  const ordinal = text.match(/^(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|next|lastly|finally|number (one|two|three|four|five)|step (one|two|three|four|five)|(the )?(first|second|third|other|last) one is|one is|the other is|another is)\b/i);
   if (ordinal) out.push({ code: "refers-back", message: `opens on "${ordinal[0]}", the middle of a list` });
   // A question to the room answered by a list of shouted answers ("Working out, gratitude texts, right? Cardio.").
   if (/\?["')]*$/.test(text) && next && /,/.test(next.text) && String(next.text).split(/\s+/).length <= 10) out.push({ code: "reads-chat", message: "opens on a question to the room that the next line answers from the chat" });
@@ -548,7 +621,7 @@ const PAIR_START = new Set(["it", "it's", "its", "that's", "thats", "because", "
  * time, or { problem } when a hard rule fails. Cold-open guard: a lifted lead line is taken out of the body, so the
  * retake cutter never sees it twice and deletes the opening (H1/H2, Nov 27).
  */
-export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = SHAPE_RULES.max, maxKeeps = SHAPE_RULES.maxKeeps, storySlack = SHAPE_RULES.storySlack, padIn = SHAPE_RULES.padIn, padOut = SHAPE_RULES.padOut, hook = "", regionIds = null, anchor = null } = {}) {
+export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = SHAPE_RULES.max, maxKeeps = SHAPE_RULES.maxKeeps, storySlack = SHAPE_RULES.storySlack, padIn = SHAPE_RULES.padIn, padOut = SHAPE_RULES.padOut, hook = "", regionIds = null, anchor = null, noRestore = false } = {}) {
   const at = (id) => lines.findIndex((l) => l.id === id);
   // A reply that leaves `payoff` out means the body's last line (two of three v7 shapings did, told that the payoff
   // is "the last line of the reel").
@@ -566,6 +639,10 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     if (!line) return null;
     if (!openerProblems(line, next).length) return line;
     const t = trimLead(line, words, { joins });
+    // A step of a list with its list word stripped is still a step: five words or fewer read as a fragment ("First,
+    // you find your fastest lever." gave "You find your fastest lever.", v8 B N6). A full sentence still opens ("You
+    // start with your body before your phone.").
+    if (t && ORDINAL_LINE.test(String(t.trimmed || "")) && String(t.text).trim().split(/\s+/).length <= 5) return null;
     return t && !openerProblems(t, next).length ? t : null;
   };
   // A hook line that answers the line before it ("That's the signal you're one stretch away") opens together with the
@@ -573,14 +650,16 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   const withSetup = (k) => {
     const alone = opener(lines[k], null, true);
     if (alone) return alone;
-    // A recap or an answer stays one with the lines before it in front: only a line that leans back is joined.
-    if (standsAloneProblem(lines[k].text)) return null;
+    // A recap or an answer stays one with the lines before it in front: only a line that leans back is joined. A step
+    // of a list is not joined either: its list word would sit in the middle of the opening.
+    if (standsAloneProblem(lines[k].text) || ORDINAL_LINE.test(String(lines[k].text).trim())) return null;
     for (let j = k - 1; j >= Math.max(0, k - 2); j--) {
       if (readsChat(lines[j].text) || lines[k].end - lines[j].start > 15) break;
       const o = opener(lines[j], lines[j + 1], true);
       if (!o) continue;
-      // Setup that comes right after a question is its answer, and the question is not in the opening.
-      if (j > 0 && /\?["'”’)\]]*$/.test(String(lines[j - 1].text).trim())) continue;
+      // Setup that comes right after a question is its answer, and the question is not in the opening. After a
+      // question that only points ("Why does this matter?") the answer is a claim of its own once its "Because" goes.
+      if (j > 0 && /\?["'”’)\]]*$/.test(String(lines[j - 1].text).trim()) && !pointingQuestion(lines[j - 1].text)) continue;
       const text = [o.text, ...lines.slice(j + 1, k + 1).map((l) => l.text)].join(" ");
       // The joined opening must not still point at someone nobody named (N6: the lines before "what he calls it in
       // his book" do not open, so the lead moves on to another line that says the hook).
@@ -610,6 +689,14 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
   const ordinals = [];
   for (let k = fi; k <= ti; k++) if (kept(k) && ordinalLine(lines[k].text)) ordinals.push(k);
   if (ordinals.length === 1 && ordinals[0] !== pi && String(lines[ordinals[0]].text).trim().split(/\s+/).length <= 8) cut.set(ordinals[0], "list marker");
+  // Two developed items of one list are two ideas (v8 B N8: "First, the calendar is a playbook..." and, 19 s on,
+  // "Second, you build your day around who will actually show up..."). A run of short items is one idea told as a
+  // list ("First, the people who've already bought. Second, the warm follow-ups."), and so is a clip whose claim
+  // counts the list ("three phases").
+  if (!COUNTS_LIST.test(`${hook} ${li >= 0 ? lines[li].text : ""}`)) for (let n = 1; n < ordinals.length; n++) {
+    const a = ordinals[n - 1], b = ordinals[n];
+    if (b - a >= 4 && lines[b].start - lines[a].start >= 15) return { problem: `two items of a list in one clip ("${String(lines[a].text).trim().slice(0, 40)}" and "${String(lines[b].text).trim().slice(0, 40)}")` };
+  }
   // Claude's retold tellings go first, so the line-by-line check below never takes the other telling as well (v7 A N8:
   // both tellings of "normal variation... stay on course" were cut, the clip fell under the minimum, and every cut
   // came back).
@@ -692,10 +779,13 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     let a = assemble(lead, start, o);
     if (a.problem && a.over && a.tail) a = assemble(lead, start, { ...o, tail: false });
     // Too short with every cut: the signposts and list markers come back first, the repeats only if it is still short.
+    // Never to reach the floor on pauses alone: a clip that would still play more than 5 s under it (under 25 s for
+    // the 30 s floor) keeps its cuts and fails (v8 B N3: "here's the, here's the thing I always talk about, right?"
+    // came back into a reel that played 23 s).
     for (const keepCuts of ["signposts", true]) {
-      if (!(a.problem && a.short && cut.size)) break;
+      if (noRestore || !(a.problem && a.short && cut.size)) break;
       const b = assemble(lead, start, { ...o, keepCuts });
-      if (!b.problem) return b;
+      if (!b.problem && b.playing >= min - (SHAPE_RULES.min - SHAPE_RULES.lowPlaying)) return b;
     }
     return a;
   };
@@ -741,8 +831,12 @@ export function buildShape(shape, lines, words, { min = SHAPE_RULES.min, max = S
     // line once "Because the biggest threat to consistency isn't a bad day." has moved to the front.
     const asked = L0 - 1;
     if (keepCuts !== true && lifted && asked >= start && asked !== pi && String(lines[asked].text).trim().split(/\s+/).length <= 8 && /\?["'”’)\]]*$/.test(String(lines[asked].text).trim())) skip.add(asked);
+    // A lead that sits in one part of a list ("First, you find your fastest lever... You can't find those levers if
+    // you're steering by feeling.") is about that part: the body stays inside it. v8 A N6 led with a line from that
+    // part ("Speed to respond is one of the quietest levers...") over 15 s of the lines before the list.
+    const part = COUNTS_LIST.test(`${hook} ${lead.text}`) ? null : itemSpan(lines, at(lead.id));
     const body = [];
-    for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k)) && !skip.has(k)) body.push(k);
+    for (let k = start; k <= end; k++) if (!dropIds.has(lines[k].id) && !(lifted && inLead(k)) && !skip.has(k) && (!part || (k >= part[0] && k <= part[1]))) body.push(k);
     // When the payoff is the lifted lead, the body must not end on a short line that leans on it ("One change, keep
     // your floor. That's like one of the biggest things.", v6 N7).
     while (lifted && inLead(pi) && body.length > 2) {
@@ -845,6 +939,12 @@ export function majorityShapes({ moments, regions, rounds, lines, words, rules =
   return out;
 }
 
+/** The clip a built shape makes: its ranges, its hook, and where it came from. */
+function clipOf(m, r, s, hook, built) {
+  return { start: r3(Math.min(...built.keeps.map((x) => x.start))), end: r3(Math.max(...built.keeps.map((x) => x.end))), keeps: built.keeps, lifted: built.lifted, payoff: built.payoff, length: built.length, playing: built.playing,
+    hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), ...(m.votes ? { votes: m.votes, asks: m.asks } : {}), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] };
+}
+
 export function resolveShapes({ moments, regions, shapes, lines, words, count, dropped = [], rules = {} }) {
   const out = [];
   regions.forEach((r, k) => {
@@ -858,9 +958,180 @@ export function resolveShapes({ moments, regions, shapes, lines, words, count, d
     if (built.problem) return drop(built.problem);
     const overlaps = out.some((o) => o.keeps.some((a) => built.keeps.some((b) => a.start < b.end && b.start < a.end)));
     if (overlaps) return drop("overlaps a better clip");
-    out.push({ start: r3(Math.min(...built.keeps.map((x) => x.start))), end: r3(Math.max(...built.keeps.map((x) => x.end))), keeps: built.keeps, lifted: built.lifted, payoff: built.payoff, length: built.length, playing: built.playing,
-      hook: String(hook || "").trim(), ...(hook !== m.hook ? { hookWas: String(m.hook || "").trim() } : {}), why: String(m.why || "").trim(), score: Math.max(0, Math.min(100, Math.round(Number(m.score) || 0))), ...(m.votes ? { votes: m.votes, asks: m.asks } : {}), anchor: r.anchor, lead: built.lead, ...(built.trimmed ? { trimmed: built.trimmed } : {}), shape: { lead: built.leadLine, asked: s.lead, from: s.from, to: s.to, drop: built.dropped, payoff: s.payoff, note: s.note || "" }, saysHook: built.saysHook, problems: [] });
+    out.push(clipOf(m, r, s, hook, built));
   });
   // Moments more asks agreed on come first; within the same agreement, the higher score.
   return out.sort((a, b) => (b.votes || 0) - (a.votes || 0) || b.score - a.score).slice(0, count);
+}
+
+/**
+ * Picker v9 (IMG_4766 v8 scored twice, Nov 29): every shape that builds is a candidate, each candidate is read
+ * through as the viewer will hear it, and the best ones are kept.
+ * - The majority rule dropped moments on a coin flip: "don't ease off" has a tight shape (24 s, under the floor) and a
+ *   wide one (52 s), and whichever two of three asks returned decided the run. "Volume beats skill" was three tight
+ *   shapes (17 s) in one run and never built.
+ * - No step had read an assembled clip. The lead could point back ("Why does this matter?"), or name a side line of
+ *   the body ("Speed to respond..." over 30 s on daily tracking), and nothing saw it.
+ */
+
+/** One built clip as the viewer hears it: the kept words in order, starting on a capital. */
+export function heardText(built, words) {
+  const text = built.keeps.map((k) => words.filter((w) => w.start >= k.start - 1e-6 && w.end <= k.end + 1e-6).map((w) => w.text).join(" ")).join(" ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/**
+ * Every distinct shape that builds, per moment, from all the shaping asks. A moment whose every shaping ran short and
+ * whose anchor sits in one part of a list (itemSpan) is tried once more as that whole part: it is one idea in the
+ * speaker's own structure ("Phase one is raw volume... volume beats skill... built from the reps.").
+ * Returns { candidates: [{ region, shape, hook, built, said, asked, text, minor?, rescued? }], failed: [{ region, why }] }.
+ */
+export function candidateShapes({ moments, regions, rounds, lines, words, rules = {} }) {
+  const candidates = [], failed = [];
+  const at = (id) => lines.findIndex((l) => l.id === id);
+  regions.forEach((r, k) => {
+    if (!r) return;
+    const answers = rounds.map((shapes) => (shapes || []).find((x) => Number(x.region) === k + 1)).filter((x) => x && (x.ok === false || (x.from && x.to)));
+    if (!answers.length) return;
+    const tried = answers.map((s) => ({ s, ...(s.ok === false ? { built: null } : shapeClip(s, moments[k], r, lines, words, rules)) }));
+    const mine = [];
+    for (const t of tried) {
+      if (!t.built || t.built.problem) continue;
+      const key = JSON.stringify(t.built.keeps);
+      const same = mine.find((c) => c.key === key);
+      if (same) same.said++;
+      else mine.push({ key, region: k + 1, shape: t.s, hook: t.hook, built: t.built, said: 1, asked: answers.length });
+    }
+    // A shape from a moment that most shapings could not build is the stretched reading of a short idea as often as
+    // it is the right one ("don't ease off" with its two phases is right; "the first objection" at 34 s is padded).
+    const builds = tried.filter((t) => t.built && !t.built.problem).length;
+    for (const c of mine) if (builds * 2 <= answers.length) c.minor = true;
+    if (!mine.length && tried.some((t) => t.built?.short)) {
+      const span = itemSpan(lines, at(r.anchor));
+      if (span) {
+        const s = { region: k + 1, lead: r.anchor, from: lines[span[0]].id, to: lines[span[1]].id, ok: true, note: "the whole part of the list" };
+        const { hook, built } = shapeClip(s, moments[k], r, lines, words, { ...rules, noRestore: true });
+        if (!built.problem) mine.push({ key: "", region: k + 1, shape: s, hook, built, said: 0, asked: answers.length, rescued: true, minor: true });
+      }
+    }
+    if (!mine.length) {
+      const whys = tried.map((t) => (t.built ? t.built.problem : `Claude: ${t.s.note || "the lesson never lands"}`));
+      failed.push({ region: k + 1, why: answers.length === 1 ? whys[0] : `0 of ${answers.length} shapings made a clip (${[...new Set(whys)].join("; ")})` });
+    }
+    for (const { key, ...c } of mine) candidates.push({ ...c, text: heardText(c.built, words) });
+  });
+  return { candidates, failed };
+}
+
+/** The read-through prompt: Claude scores each assembled clip on its opening and on being one idea. */
+export function reviewPrompt(texts) {
+  return [
+    "You are checking short reels cut from one long talk. Each reel below is exactly what the viewer hears, in order. The viewer has not seen the talk and hears nothing before the first word.",
+    "",
+    "Score each reel on two things, 1 to 5.",
+    "",
+    "opening: can the FIRST sentence be understood by someone who heard nothing before it?",
+    "- 5: a full claim, an instruction or a self-contained question. A claim that makes the viewer want the explanation is a good opening even when the reel explains its terms next (\"The heat you added at 31 wasn't wasted.\", \"There's always a floor under the floor.\", \"When it starts getting easier, don't ease off.\").",
+    "- 3 or lower only when the sentence leans on an earlier line to be a sentence at all: it asks or tells about a \"this\" or \"that\" nobody has named (\"Why does this matter?\", \"What helps is...\", \"That's why...\"), names \"he\" or \"those\" with nobody named, answers a question nobody asked (\"Maybe it's...\"), is one step out of a list that reads as a fragment (\"You find your fastest lever.\"), sums up something explained earlier (\"One change and keep the floor.\"), or breaks off (an open quote, half a sentence).",
+    "- A short instruction that is clear by itself is a 5 (\"You start with your body before your phone.\").",
+    "",
+    "one_idea: is the whole reel about what the opening says?",
+    "- 5: every line sets up, proves or lands the opening's claim.",
+    "- 4: one idea with blemishes, however many: a list marker or signpost that points at things not in the reel (\"Fifth, and this is the one...\", \"And one more rule\", \"Third is...\"), a line said twice, a stumble left in, a flat last line. Blemishes never take it under 4.",
+    "- 3 or lower, only for these two: the body is mostly about something else and the opening's subject shows up only in passing; or a second point starts partway and runs to the end (a new item of a list, or a new topic that could be its own reel with its own opening). An example, a story or a reason for the opening's claim is not a second point.",
+    "",
+    "second_point: if a different point starts partway and runs to the end, give the first words of the line where it starts; otherwise \"\". A different point has its own claim and could open its own reel; it often comes in on a signpost (\"There's an attitude I love...\", \"Second, ...\", \"One more thing...\"). Proof, an example, a story, a reason or the consequence of the opening's claim is not a different point. When you name one, one_idea is 3 or lower.",
+    "",
+    "List every fault you scored down for, with its kind and the exact words:",
+    "pointing-lead, list-item-lead, answer-lead, recap-lead, fragment-lead, off-topic-body, second-idea, lone-marker, said-twice, stumble, weak-ending.",
+    "",
+    "Reply with JSON only: {\"reels\":[{\"n\":1,\"opening\":5,\"one_idea\":5,\"second_point\":\"\",\"faults\":[{\"kind\":\"lone-marker\",\"words\":\"...\"}]}]}",
+    "",
+    ...texts.map((t, i) => `REEL ${i + 1}\n${t}\n`),
+  ].join("\n");
+}
+
+/**
+ * The read-through, asked `asks` times at once in batches of `size`. Returns one array per ask, aligned to `texts`:
+ * { opening, oneIdea, faults } or null where that ask gave no usable answer for a reel. An ask that fails is all nulls.
+ */
+export const REVIEW_ASKS = 3;
+export async function askReviews(texts, ask, { asks = REVIEW_ASKS, size = 12, onFail = () => {} } = {}) {
+  const batches = [];
+  for (let i = 0; i < texts.length; i += size) batches.push([i, texts.slice(i, i + size)]);
+  const score = (v) => (Number.isFinite(Number(v)) && Number(v) >= 1 && Number(v) <= 5 ? Number(v) : null);
+  return Promise.all(Array.from({ length: asks }, async () => {
+    const out = new Array(texts.length).fill(null);
+    await Promise.all(batches.map(async ([from, batch]) => {
+      try {
+        const reply = await ask(reviewPrompt(batch));
+        for (const r of Array.isArray(reply?.reels) ? reply.reels : []) {
+          const n = Number(r?.n), opening = score(r?.opening), oneIdea = score(r?.one_idea);
+          if (!(n >= 1 && n <= batch.length) || opening == null || oneIdea == null) continue;
+          const faults = (Array.isArray(r.faults) ? r.faults : []).map((f) => ({ kind: String(f?.kind || ""), words: String(f?.words || "").slice(0, 120) })).filter((f) => f.kind);
+          // A named second point is a fault of its own, with the words where it starts.
+          const second = String(r.second_point || "").trim();
+          if (second && !faults.some((f) => f.kind === "second-idea")) faults.push({ kind: "second-idea", words: second.slice(0, 120) });
+          out[from + n - 1] = { opening, oneIdea: second ? Math.min(oneIdea, 3) : oneIdea, faults };
+        }
+      } catch (e) { onFail(e, from + 1, from + batch.length); }
+    }));
+    return out;
+  }));
+}
+
+/**
+ * Each candidate's settled read-through. The score that counts is the middle one of the asks that answered (the lower
+ * of two). Two kinds of candidate are held to their lowest score instead, so one doubting read is enough:
+ * - a clip that plays under 25 s only clears the floor on its pauses, and is where padding hides (v8 B N3: 31.8 s
+ *   picked, 23.3 s played);
+ * - a `minor` shape, one most shapings of its moment could not build.
+ * `ok` is false when the opening or the one-idea score that counts is 3 or under. `mean` ranks the clips. The faults
+ * are the ones more than one ask named. Null when no ask answered.
+ */
+export function settleReviews(candidates, rounds, { lowPlaying = SHAPE_RULES.lowPlaying } = {}) {
+  const mid = (xs) => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
+  const avg = (xs) => Math.round((xs.reduce((a, b) => a + b, 0) / xs.length) * 10) / 10;
+  return candidates.map((c, i) => {
+    const got = rounds.map((r) => r?.[i]).filter(Boolean);
+    if (!got.length) return null;
+    const strict = c.built.playing < lowPlaying || !!c.minor;
+    const opening = strict ? Math.min(...got.map((g) => g.opening)) : mid(got.map((g) => g.opening));
+    const oneIdea = strict ? Math.min(...got.map((g) => g.oneIdea)) : mid(got.map((g) => g.oneIdea));
+    const kinds = new Map();
+    for (const g of got) for (const kind of new Set(g.faults.map((f) => f.kind))) kinds.set(kind, (kinds.get(kind) || 0) + 1);
+    const faults = [...kinds].filter(([, n]) => n > 1 || got.length === 1).map(([kind]) => ({ kind, words: got.flatMap((g) => g.faults).find((f) => f.kind === kind)?.words || "" }));
+    return { opening, oneIdea, mean: avg(got.map((g) => g.opening + g.oneIdea)), asks: got.length, ok: opening > 3 && oneIdea > 3, ...(strict ? { strict: true } : {}), faults };
+  });
+}
+
+/**
+ * The clips, from reviewed candidates. Each moment takes its best shape: one that passed the read-through, then the
+ * higher scores, then the shape more asks gave, then one that plays 25 s or more, then the shorter. A moment whose
+ * best shape failed the read-through is dropped with what was wrong. Moments then rank by how many moment asks named
+ * them, the read-through's settled scores, and the first pass's score; a clip that overlaps a better one is dropped;
+ * `count` are kept. A candidate nobody read (every ask failed for it) is kept, behind the ones that passed.
+ */
+export function resolveReviewed({ moments, regions, candidates, reviews, failed = [], count, dropped = [], lowPlaying = SHAPE_RULES.lowPlaying }) {
+  const total = (v) => (v ? v.opening + v.oneIdea : 0);
+  const rank = (v) => (v ? (v.ok ? 2 : 0) : 1);
+  const said = (v) => `opening ${v.opening} of 5, one idea ${v.oneIdea} of 5${v.strict ? " on its lowest read" : ""}${v.faults.length ? ` (${v.faults.map((f) => `${f.kind}${f.words ? `: "${f.words.slice(0, 60)}"` : ""}`).join("; ")})` : ""}`;
+  for (const f of failed) dropped.push({ anchor: moments[f.region - 1]?.anchor, hook: moments[f.region - 1]?.hook, why: f.why });
+  const best = [];
+  regions.forEach((r, k) => {
+    const mine = candidates.map((c, i) => ({ c, v: reviews[i] })).filter(({ c }) => c.region === k + 1)
+      .sort((x, y) => rank(y.v) - rank(x.v) || total(y.v) - total(x.v) || y.c.said - x.c.said || (y.c.built.playing >= lowPlaying) - (x.c.built.playing >= lowPlaying) || x.c.built.playing - y.c.built.playing);
+    if (!mine.length) return;
+    const { c, v } = mine[0], m = moments[k];
+    if (v && !v.ok) return dropped.push({ anchor: m.anchor, hook: m.hook, why: `read through: ${said(v)}${mine.length > 1 ? `, the best of ${mine.length} shapes` : ""}` });
+    best.push({ k, c, v, clip: { ...clipOf(m, r, c.shape, c.hook, c.built), ...(v ? { review: { opening: v.opening, oneIdea: v.oneIdea, mean: v.mean, asks: v.asks, ...(v.faults.length ? { faults: v.faults } : {}) } } : {}), shapes: mine.length, ...(c.rescued ? { rescued: "list part" } : c.minor ? { minor: true } : {}) } });
+  });
+  best.sort((x, y) => (y.clip.votes || 0) - (x.clip.votes || 0) || rank(y.v) - rank(x.v) || total(y.v) - total(x.v) || y.clip.score - x.clip.score || x.k - y.k);
+  const out = [];
+  for (const { clip } of best) {
+    if (out.some((o) => o.keeps.some((a) => clip.keeps.some((b) => a.start < b.end && b.start < a.end)))) { dropped.push({ anchor: clip.anchor, hook: clip.hook, why: "overlaps a better clip" }); continue; }
+    if (out.length >= count) { dropped.push({ anchor: clip.anchor, hook: clip.hook, why: `ranked after the ${count} kept` }); continue; }
+    out.push(clip);
+  }
+  return out;
 }
