@@ -69,15 +69,15 @@ test("cleanCaption for Greg: no Yo opener, and a line the Publish folder would h
   assert.equal(cleanCaption("Yo, listen up.\nThe Ghost P&L shows the leak.\nComment GHOST below.\nMy wife said it first.\nOwn it.", { greg: true }), "Listen up.\nOwn it.");
 });
 
-test("Greg's prompt requests one recipient specific send line from this reel, or only the configured DM offer", () => {
+test("Greg's prompt asks for nothing and ends on the reel's last point (2026-11-30), or only the configured DM offer", () => {
   for (const sandcastles of [true, false]) {
     const options = { transcript: "I still approve every discount.", hook: "Discounts", voice: "Greg", greg: true, sandcastles };
     const send = buildPrompt(options);
-    assert.match(send, /ONE line.*specific person they can picture.*THIS reel says/);
-    assert.match(send, /Send this to the coach who still approves every discount\./);
-    assert.match(send, /Do not reuse that recipient for an unrelated reel/);
-    assert.match(send, /No other save, send, share, comment, DM, follow or link asks/);
+    assert.match(send, /No ask of any kind \(Greg 2026-11-30/);
+    assert.match(send, /End the caption on the reel's last real point/);
+    assert.match(send, /Never a send, save, share, comment, DM, follow or link line/);
     assert.match(send, /Never use AI as the ask or keyword/);
+    assert.doesNotMatch(send, /ONE line asking the reader to send this reel/);
     assert.doesNotMatch(send, /No call to action of any kind/);
     const dm = buildPrompt({ ...options, cta: "DM me DISCOUNT" });
     assert.match(dm, /ONE DM offer.*DM me DISCOUNT/);
@@ -117,11 +117,12 @@ test("naming a DM thing is not an ask, so a proof caption keeps the reel's order
   assert.equal(oneAsk(cap), cap);
 });
 
-test("oneAsk keeps the final ask line and moves it to the caption ending, preserving the specific recipient", () => {
+test("oneAsk drops every ask line from Greg's caption when no CTA is set (2026-11-30)", () => {
   const send = "Send this to the owner who still approves every discount.";
-  assert.equal(oneAsk(`Save this.\nDiscounts need a limit.\nComment READY.\n${send}`), `Discounts need a limit.\n${send}`);
-  assert.equal(oneAsk(`${send}\nDiscounts need a limit.\n\n#a #b #c`), `Discounts need a limit.\n\n${send}\n#a #b #c`);
-  assert.equal(oneAsk(`Discounts need a limit.\n${send}`), `Discounts need a limit.\n${send}`);
+  assert.equal(oneAsk(`Save this.\nDiscounts need a limit.\nComment READY.\n${send}`), "Discounts need a limit.");
+  assert.equal(oneAsk(`${send}\nDiscounts need a limit.\n\n#a #b #c`), "Discounts need a limit.\n\n#a #b #c");
+  assert.equal(oneAsk(`Discounts need a limit.\n${send}`), "Discounts need a limit.");
+  assert.equal(oneAsk("Discounts need a limit.\nIf your offer already sells and you\u2019re still on every call, DM me."), "Discounts need a limit.");
   assert.equal(oneAsk("Discounts need a limit."), "Discounts need a limit.");
   assert.equal(oneAsk("Discounts need a limit.\nSave this and share this."), "Discounts need a limit.");
   assert.equal(oneAsk("Discounts need a limit.\nSave this. Save the reel."), "Discounts need a limit.");
@@ -137,7 +138,7 @@ test("a CTA keeps only the DM offer, never a send line or AI keyword, and client
   assert.equal(oneAsk("Want the exact words? DM me AI.", { cta: "DM me AI" }), "");
 });
 
-test("the caption command guards only Greg, logs a missing send line, and updates the sidecar with the final text", (t) => {
+test("the caption command guards only Greg, drops his ask lines, and updates the sidecar with the final text", (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reel-caption-cli-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fake = path.join(dir, "fake-claude.mjs");
@@ -145,11 +146,11 @@ test("the caption command guards only Greg, logs a missing send line, and update
   const send = "Send this to the owner who still approves every discount.";
   const dm = "Want the exact words? DM me DISCOUNT and I'll send them.";
   const cases = [
-    { name: "greg", input: `Yo, discounts need a limit — set one.\nSave this.\n${send}`, expected: `Discounts need a limit, set one.\n${send}`, asks: ["send"] },
+    { name: "greg", input: `Yo, discounts need a limit — set one.\nSave this.\n${send}`, expected: "Discounts need a limit, set one.", asks: [] },
     { name: "offer", input: `Save this.\n${dm}\n${send}`, expected: dm, asks: ["dm"], env: { REEL_WATCH_CTA: "DM me DISCOUNT" } },
-    { name: "missing", input: "Discounts need a limit.", expected: "Discounts need a limit.", asks: [], missing: true },
-    { name: "notags", input: `Discounts need a limit.\n${send}`, expected: `Discounts need a limit.\n${send}`, asks: ["send"], env: { REEL_HASHTAG_ARM: "0" }, tags: "" },
-    { name: "ai", input: "Discounts need a limit.\nComment AI.\nThe Ghost P&L knows.\nDM me AI.", expected: "Discounts need a limit.", asks: [], missing: true },
+    { name: "plain", input: "Discounts need a limit.", expected: "Discounts need a limit.", asks: [] },
+    { name: "notags", input: `Discounts need a limit.\n${send}`, expected: "Discounts need a limit.", asks: [], env: { REEL_HASHTAG_ARM: "0" }, tags: "" },
+    { name: "ai", input: "Discounts need a limit.\nComment AI.\nThe Ghost P&L knows.\nDM me AI.", expected: "Discounts need a limit.", asks: [] },
     { name: "client", input: `Save this.\n${send}`, expected: `Save this.\n${send}`, asks: ["save", "send"], env: { REEL_CLIENT: "example" }, neutral: true },
     { name: "voice", input: `Save this.\n${send}`, expected: `Save this.\n${send}`, asks: ["save", "send"], env: { REEL_CAPTION_VOICE: new URL("../voice/default.md", import.meta.url).pathname }, neutral: true },
   ];
@@ -172,12 +173,12 @@ test("the caption command guards only Greg, logs a missing send line, and update
     assert.deepEqual(features.record.captionAsks, c.asks, c.name);
     assert.equal(features.record.sourceDuration, 20);
     assert.deepEqual(features.performance, { shares: 2 });
-    assert.equal(run.stdout.includes("caption: no send line"), !!c.missing, c.name);
+    assert.equal(run.stdout.includes("caption: no send line"), false, c.name);
     const prompt = fs.readFileSync(promptFile, "utf8");
     if (c.neutral) {
       assert.match(prompt, /No call to action of any kind/);
-      assert.doesNotMatch(prompt, /ONE line asking/);
-    } else assert.match(prompt, /ONE (?:line asking|DM offer)/);
+      assert.doesNotMatch(prompt, /No ask of any kind \(Greg/);
+    } else assert.match(prompt, c.env?.REEL_WATCH_CTA ? /ONE DM offer/ : /No ask of any kind \(Greg 2026-11-30/);
   }
 });
 
@@ -186,7 +187,7 @@ test("Greg's captions lead with search words for coaches and pick topic hashtags
   assert.match(greg, /first line names the problem this reel solves/);
   assert.match(greg, /coach who owns the offer, never to a rep/);
   assert.match(greg, /Never broad or mood tags/);
-  assert.match(greg, /Send this to the coach who still approves every discount/);
+  assert.doesNotMatch(greg, /Send this to the coach who still approves every discount/);
   const client = buildPrompt({ transcript: "x", hook: "", voice: "v", cta: "" });
   assert.match(client, /Hashtags: exactly 3, matching what the reel is about/);
   assert.doesNotMatch(client, /coach who owns the offer/);
@@ -221,11 +222,11 @@ test("a reel proof caption gets each text's facts and the rules that keep it tru
   assert.match(p, /no before state the list does not give/);
   assert.match(p, /Never \\?"I coached a coach\\?"/);
   assert.match(p, /Never join two facts with a cause the list does not state/);
-  assert.doesNotMatch(p, /send this reel to a specific person/);
+  assert.doesNotMatch(p, /End the caption on the reel's last real point/);
   assert.deepEqual(proofBlock(null), []);
   const plain = buildPrompt({ transcript: "x", hook: "h", voice: "v", cta: "", greg: true });
   assert.doesNotMatch(plain, /This is a proof reel/);
-  assert.match(plain, /send this reel to a specific person/);
+  assert.match(plain, /End the caption on the reel's last real point/);
 });
 
 test("the content policy holds any caption or slide that says 'coached a coach'", async () => {
