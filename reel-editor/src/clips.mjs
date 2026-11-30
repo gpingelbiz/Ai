@@ -10,6 +10,8 @@ import { runEdit } from "./pipeline.mjs";
 import { log, warn, readJSON, writeJSON, ensureDir, run, r3, slug } from "./util.mjs";
 import { reframeClip, describeLayout } from "./speakers.mjs";
 import { audioEnvelope, fitWordsToSound } from "./cuts.mjs";
+import { readMirror, mirrorTimes } from "./mirror.mjs";
+import { noDashes } from "./text.mjs";
 import { snapClipWindows } from "./reel-edges.mjs";
 import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS, candidateShapes, askReviews, settleReviews, resolveReviewed, REVIEW_ASKS } from "./moments.mjs";
 
@@ -85,6 +87,17 @@ export function capitalizeLead(words, clip) {
   return words;
 }
 
+/** "6,9, 12" → the clip numbers to edit again; null when none are named. */
+export function clipNumbers(only) {
+  const numbers = String(only ?? "").split(/[,\s]+/).map(Number).filter((n) => Number.isInteger(n) && n >= 1);
+  return numbers.length ? new Set(numbers) : null;
+}
+
+/** The words a clip's transcript is cut from: fitted to the sound when the clips are shaped, the transcript's otherwise. */
+export function cutWordsFor(clips, words, env) {
+  return env && clips.some((c) => c.keeps?.length) ? fitWordsToSound(words, env).words : words;
+}
+
 export function keepWords(words, keeps) {
   let offset = 0;
   const out = [];
@@ -106,7 +119,7 @@ export function keepsArgs(input, keeps, out, { encoder = process.platform === "d
   return ["-y", "-loglevel", "error", ...ins, "-filter_complex", `${parts.join(";")};${join}`, "-map", "[v]", "-map", "[a]", ...encoder, "-c:a", "aac", "-b:a", "192k", out];
 }
 
-export async function makeClips(input, opts = {}) {
+export async function makeClips(input, opts = {}, deps = {}) {
   input = path.resolve(input);
   if (!fs.existsSync(input)) throw new Error(`no such file: ${input}`);
   const name = slug(opts.title || path.basename(input, path.extname(input)));
@@ -133,6 +146,13 @@ export async function makeClips(input, opts = {}) {
   }
   if (!words.length) throw new Error("nothing was said in this recording");
 
+  // The sound of the whole recording, read once: the picker and the cut both time words against it.
+  let envelope;
+  const soundOf = async () => {
+    if (envelope === undefined) { try { envelope = await audioEnvelope(input); } catch { envelope = null; } }
+    return envelope;
+  };
+
   // 2. Claude picks the windows.
   const clipsPath = path.join(workDir, "clips.json");
   let clips;
@@ -148,20 +168,41 @@ export async function makeClips(input, opts = {}) {
       const reply = await claudeText(clipsPrompt({ words, duration: meta.duration, count, voice }), { timeoutMs: 300000 });
       clips = tidyWindows(firstJSON(reply).clips, words, meta.duration);
     } else if (opts.picker === "edges") clips = await pickCleanEdges({ input, words, duration: meta.duration, count, voice, workDir });
-    else clips = await pickShapes({ input, words, duration: meta.duration, count, voice, workDir });
+    else clips = await pickShapes({ input, words, duration: meta.duration, count, voice, workDir, deps: { audioEnvelope: soundOf } });
   }
   // A shaped clip's ranges already sit on word boundaries; a one-window clip is snapped to whole sentences.
   const shaped = clips.filter((c) => c.keeps?.length);
   clips = [...shaped, ...snapClipWindows(clips.filter((c) => !c.keeps?.length), words, meta.duration)];
   if (!clips.length) throw new Error("no usable windows with complete sentence edges were found");
+  // Whichever picker wrote them, and windows saved before Nov 30 too: no hook carries a dash.
+  clips = clips.map((c) => (c.hook ? { ...c, hook: noDashes(c.hook) } : c));
   writeJSON(clipsPath, { source: input, clips });
   log(`clips: ${clips.length} window${clips.length === 1 ? "" : "s"}${clips.map((c) => `\n  ${c.score}  ${fmt(c.start)}-${fmt(c.end)}  "${c.hook}"  ${c.why}${c.problems ? `\n       ${describeEdges(c)}` : ""}`).join("")}`);
   if (opts.planOnly) return { workDir, clips };
 
+  // A shaped clip's ranges were measured on words fitted to the sound (a word timed over a pause starts where it is
+  // heard), so the clip's own words are cut from the same timings. On the transcript's timings a lead whose first
+  // word was timed over a pause lost that word: a clip opened "need to have a good month" and failed the master
+  // check (Nov 30).
+  const cutWords = clips.some((c) => c.keeps?.length) ? cutWordsFor(clips, words, await soundOf()) : words;
+  // One mirror verdict for the whole recording, read inside the clips' own footage: judged clip by clip, three of
+  // fifteen clips of one call stayed mirrored (Nov 30). When those frames show no text, each clip is read alone.
+  let mirrored = typeof opts.mirrored === "boolean" ? opts.mirrored : undefined;
+  if (mirrored === undefined && preset.gate?.enabled !== false && preset.gate?.mirror !== false && process.env.REEL_GATE !== "0" && !opts.noMirrorCheck) {
+    const found = await (deps.readMirror || readMirror)(input, meta.duration, { times: mirrorTimes(clips) });
+    if (found?.scores.some((s) => s.normal || s.flipped)) {
+      mirrored = !!found.mirrored;
+      log(mirrored ? "clips: the recording is mirrored (words in the shot read backwards); every clip is flipped back" : "clips: the recording is not mirrored");
+    }
+  }
+
   // 3. Cut each window out of the source (a fast re-encode so the cut lands exactly on the start) and edit it.
+  // --only 6,9: just those clips are edited again; the rest keep the result clips.json already holds.
+  const only = clipNumbers(opts.only);
   const results = [];
   for (let i = 0; i < clips.length; i++) {
     const c = clips[i];
+    if (only && !only.has(i + 1)) { results.push(c); continue; }
     const dir = ensureDir(path.join(workDir, `clip-${i + 1}`));
     const src = path.join(dir, "source.mp4");
     const cutPath = path.join(dir, "source-window.json");
@@ -179,7 +220,7 @@ export async function makeClips(input, opts = {}) {
       else await run("ffmpeg", ["-y", "-loglevel", "error", "-ss", String(c.start), "-to", String(c.end), "-i", input, "-c:v", process.platform === "darwin" ? "h264_videotoolbox" : "libx264", ...(process.platform === "darwin" ? ["-q:v", "75"] : ["-preset", "veryfast", "-crf", "16"]), "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", src], { quiet: true });
       writeJSON(cutPath, cut);
     }
-    const clipWords = multi ? keepWords(words, c.keeps) : sliceWords(words, c.start, c.end);
+    const clipWords = multi ? keepWords(cutWords, c.keeps) : sliceWords(cutWords, c.start, c.end);
     capitalizeLead(clipWords, c);
     // Wide footage (a podcast, an interview, a screen recording) becomes a portrait source that follows whoever is
     // talking, cuts on the turn and splits the screen when two people trade lines; a portrait clip is used as is.
@@ -201,7 +242,7 @@ export async function makeClips(input, opts = {}) {
     const tPath = path.join(dir, "transcript.json");
     writeJSON(tPath, { source: editSrc, words: clipWords });
     try {
-      const r = await runEdit(editSrc, { ...opts, out: path.join(dir, "edit"), title: `${name}-${i + 1}`, transcript: tPath, clipSource: { input, start: c.start, end: c.end, snapped: !!c.snapped, ...(multi ? { keeps: c.keeps } : {}) }, hook: opts.autoHook ? undefined : c.hook || undefined, force: false, count: undefined, planOnly: undefined });
+      const r = await runEdit(editSrc, { ...opts, only: undefined, out: path.join(dir, "edit"), title: `${name}-${i + 1}`, transcript: tPath, clipSource: { input, start: c.start, end: c.end, snapped: !!c.snapped, ...(multi ? { keeps: c.keeps } : {}) }, hook: opts.autoHook ? undefined : c.hook || undefined, force: false, count: undefined, planOnly: undefined, ...(mirrored === undefined ? {} : { mirrored }) });
       results.push({ ...c, output: r.output, workDir: r.workDir });
     } catch (e) {
       warn(`clip ${i + 1} failed: ${String(e.message).split("\n")[0]}`);

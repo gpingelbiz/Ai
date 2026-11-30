@@ -15,7 +15,8 @@ export async function cleanFootageStep({ cuts, cutsOn, early, input, meta, opts,
   const cleanPath = path.join(workDir, "clean.mp4");
   // Mirrored selfie footage (words in the shot read backwards) is flipped back in the clean pass.
   const mirrorCheck = preset.gate?.enabled !== false && preset.gate?.mirror !== false && process.env.REEL_GATE !== "0" && !sourceScenes && !opts.noMirrorCheck;
-  const mirrored = mirrorCheck ? await svc.detectMirrored(input, meta.duration) : false;
+  // A clip of a long recording arrives with the recording's verdict (opts.mirrored), so all of its clips agree.
+  const mirrored = !mirrorCheck ? false : typeof opts.mirrored === "boolean" ? (opts.mirrored ? { mirrored: true } : false) : await svc.detectMirrored(input, meta.duration);
   if (mirrored) log("master gate fix: the footage is mirrored (words in the shot read backwards); flipping it back");
   const needsPass = (cutsOn && cuts.removed.length > 0) || (preset.audio.cleanAudio && meta.hasAudio) || meta.rotation !== 0 || meta.hdr || preset.finish?.enabled || !!mirrored;
   let videoSrc = input;
