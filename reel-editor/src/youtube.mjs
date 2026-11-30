@@ -14,8 +14,8 @@ export { youtubeReshowStarts } from "./credentials.mjs";
  * sparse cards and b-roll, 112% punch-ins, no burned-in captions, a clean last 20 s), then the package: the
  * description with the chapter block, three title + thumbnail pairs for YouTube's A/B test (packaging/, each
  * thumbnail checked at phone size), captions.srt, the end-screen plan (the next lesson with --next), a pinned
- * comment, and auto-editor's v3 timeline so a human can finish in Resolve or Premiere. No uploader: long videos go
- * up in YouTube Studio.
+ * comment, and auto-editor's v3 timeline so a human can finish in Resolve or Premiere. Posting: drop the delivered
+ * folder in Desktop/Reels/Publish and Metricool posts it (publish-youtube.mjs).
  */
 export async function makeYouTube(input, opts = {}) {
   // REEL_YOUTUBE_PRESET: a brand kit's own YouTube look (its name tag, colors and fonts on the youtube preset).
@@ -92,8 +92,8 @@ export async function packageYouTube(workDir, plan, output, { next = null, deps 
     pairLine,
     endscreen.start != null ? `End screen: last ${endSafe} s kept clean (set it in Studio from ${fmt(endscreen.start)}), ${endscreen.next ? `pointing to the next lesson: ${endscreen.next.url || endscreen.next.title}` : "Best for viewer until a next lesson is named (--next)"}` : "End screen: none (YouTube needs a video of at least 25 s)",
     pairs.length
-      ? "Upload in YouTube Studio: description.txt (chapters inside), captions.srt as the CC track, pair 1's title and thumbnail, then A/B testing > Title and thumbnail with the three pairs in packaging.txt order, pinned_comment.txt."
-      : "Upload in YouTube Studio: description.txt (chapters inside), captions.srt as the CC track, one of thumbnails/, a title from titles.txt, pinned_comment.txt.",
+      ? "Post it: drop this folder in Desktop/Reels/Publish. Metricool posts it on YouTube with the first READY pair's title and thumbnail, description.txt (chapters and the scorecard link inside) and pinned_comment.txt as the first comment. Then in Studio, optional: A/B testing > Title and thumbnail with the three pairs in packaging.txt order, captions.srt as the CC track, the end screen, pin the comment."
+      : "Post it: drop this folder in Desktop/Reels/Publish. With no READY pair it goes in as a Metricool draft: pick a title from titles.txt and one of thumbnails/ there, then schedule it. Then in Studio, optional: captions.srt as the CC track, the end screen, pin the comment.",
     "",
   ].join("\n"));
   log(`youtube: package in ${dir} (${Object.keys(files).length} parts)`);
