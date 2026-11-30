@@ -243,7 +243,7 @@ export async function makeClips(input, opts = {}, deps = {}) {
     writeJSON(tPath, { source: editSrc, words: clipWords });
     try {
       const r = await runEdit(editSrc, { ...opts, only: undefined, out: path.join(dir, "edit"), title: `${name}-${i + 1}`, transcript: tPath, clipSource: { input, start: c.start, end: c.end, snapped: !!c.snapped, ...(multi ? { keeps: c.keeps } : {}) }, hook: opts.autoHook ? undefined : c.hook || undefined, force: false, count: undefined, planOnly: undefined, ...(mirrored === undefined ? {} : { mirrored }) });
-      results.push({ ...c, output: r.output, workDir: r.workDir });
+      results.push({ ...c, failed: undefined, output: r.output, workDir: r.workDir });
     } catch (e) {
       const why = String(e.message).split("\n")[0];
       warn(`clip ${i + 1} failed: ${why}`);
