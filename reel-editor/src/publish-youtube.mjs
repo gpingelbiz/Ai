@@ -34,6 +34,9 @@ export const SCORECARD_LINE = `Free sales scorecard: ${SCORECARD_URL}`;
 
 const VIDEO = /\.(mp4|mov|m4v)$/i;
 
+// The Mini's posting task runs with a short PATH: without ffprobe every reel would quietly lose its Short.
+const tool = (name) => process.env[`REEL_${name.toUpperCase()}`] || ["/opt/homebrew/bin", "/usr/local/bin"].map((d) => path.join(d, name)).find((f) => fs.existsSync(f)) || name;
+
 /** A folder `reel youtube` delivered: description.txt plus its packaging, titles or summary file. */
 export function isYouTubeFolder(files = []) {
   const names = new Set(files.map((f) => String(f).toLowerCase()));
@@ -97,7 +100,7 @@ export function youtubeData({ type = "video", title = "", isAiGenerated = false 
 /** ffprobe: duration, size of the picture, codec, pixel format and colour transfer. null when it can't read the file. */
 export function probe(file) {
   try {
-    const r = spawnSync("ffprobe", ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { encoding: "utf8", timeout: 30000 });
+    const r = spawnSync(tool("ffprobe"), ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", file], { encoding: "utf8", timeout: 30000 });
     if (r.status !== 0) return null;
     const j = JSON.parse(r.stdout);
     const v = (j.streams || []).find((s) => s.codec_type === "video");
@@ -134,7 +137,7 @@ export function fitPlan({ duration, maxBytes = YT_MAX_BYTES, audioKbps = 128, so
 }
 
 /** Make `.metricool.mp4`: H.264 High, 8-bit, AAC 48 kHz, fast start, sized under maxBytes. Retries once smaller. */
-export function fitVideo(src, out, { duration, maxBytes = YT_MAX_BYTES, info = null, ffmpeg = "ffmpeg" } = {}) {
+export function fitVideo(src, out, { duration, maxBytes = YT_MAX_BYTES, info = null, ffmpeg = tool("ffmpeg") } = {}) {
   const sourceKbps = info?.bytes && duration ? Math.floor((info.bytes * 8) / 1000 / duration) : Infinity;
   let { videoKbps, audioKbps } = fitPlan({ duration, maxBytes, sourceKbps: /hevc|h265|10le|p010/.test(`${info?.codec} ${info?.pixFmt}`) ? Infinity : sourceKbps });
   const tmp = `${out}.part.mp4`;
@@ -155,7 +158,7 @@ export function fitVideo(src, out, { duration, maxBytes = YT_MAX_BYTES, info = n
 }
 
 /** A thumbnail Metricool's YouTube upload takes: JPG, 1280 x 720, under 2 MB. */
-export function fitThumb(src, out, { ffmpeg = "ffmpeg" } = {}) {
+export function fitThumb(src, out, { ffmpeg = tool("ffmpeg") } = {}) {
   const r = spawnSync(ffmpeg, ["-y", "-v", "error", "-i", src, "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2", "-q:v", "3", "-frames:v", "1", out], { encoding: "utf8", timeout: 60000 });
   if (r.status !== 0 || !fs.existsSync(out)) throw new Error(`could not make the thumbnail copy: ${(r.stderr || "").trim().split("\n").pop()}`);
   return out;
