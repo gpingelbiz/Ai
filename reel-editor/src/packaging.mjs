@@ -15,8 +15,8 @@ import { log, warn, run, ensureDir, writeJSON, fontFile, r3 } from "./util.mjs";
  * frames of the speaker, each pair with its own job, ready for YouTube Studio's A/B test (Title and thumbnail, up to
  * three, judged by watch time share). Every thumbnail passes a phone-size check (168 x 94) before anyone sees it, and
  * Claude adds craft notes (vague promise, awkward frame, tiny text). Craft notes only: no study shows a model can
- * predict click-through rate, so nothing here scores or ranks by expected clicks. No uploader: long videos go up in
- * YouTube Studio.
+ * predict click-through rate, so nothing here scores or ranks by expected clicks. Posting: the folder dropped in Publish
+ * goes up through Metricool with the first READY pair (publish-youtube.mjs); the A/B test itself is set in Studio.
  */
 
 export const THUMB = Object.freeze({ w: 1920, h: 1080 });
@@ -511,7 +511,7 @@ export function packagingText({ pairs, alike = [], pairNotes = [], duration, ope
   const lines = [
     "Three title + thumbnail pairs for YouTube's A/B test",
     "",
-    "In YouTube Studio on a computer: open the video > A/B testing (next to Title) > Title and thumbnail > add the pairs in this order. Pair 1 is what YouTube keeps if the test finds no clear winner. Changing the title or thumbnail while it runs stops the test. It can take up to two weeks; YouTube picks by watch time share. Upload the video in Studio (there is no uploader here).",
+    "In YouTube Studio on a computer: open the video > A/B testing (next to Title) > Title and thumbnail > add the pairs in this order. Pair 1 is what YouTube keeps if the test finds no clear winner. Changing the title or thumbnail while it runs stops the test. It can take up to two weeks; YouTube picks by watch time share. To post the video, drop this whole folder in Desktop/Reels/Publish: Metricool posts it with the first READY pair, and you add the other pairs here once it is up.",
     "",
   ];
   if (opening == null) lines.push("Opening: CHECK: no line in the first 30 s confirms the titles. Watch the first 30 s against all three.", "");

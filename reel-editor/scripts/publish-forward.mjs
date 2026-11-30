@@ -8,7 +8,8 @@
  *   node scripts/publish-forward.mjs scan     show what is waiting and what would go (sends nothing)
  *   node scripts/publish-forward.mjs status   the same, plus whether the Mini answers
  *
- * A loose video is bundled with its caption, check note and .reel.json (found the same way the Mini's scan would,
+ * A YouTube folder (from `reel youtube`) goes as it is, after its Metricool copy is made here when the master is over
+ * 500 MB or HEVC (publish-youtube.mjs). A loose video is bundled with its caption, check note and .reel.json (found the same way the Mini's scan would,
  * from the delivered folder on THIS Mac) into one reel folder, because the Mini has no delivered folders to look in.
  * Each drop goes into `<dest>/.incoming/<token>` first and is renamed to its real name only when it is complete and
  * verified byte for byte, so the Mini's scan can never see half a reel. A name already waiting on the Mini is never
@@ -25,6 +26,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { readItem, SCHEDULED, FAILED } from "../src/publish-folder.mjs";
+import { fitItem } from "../src/publish-youtube.mjs";
 import { isMain as isMainModule } from "../src/util.mjs";
 
 export const SENT = "Sent to the Mini";
@@ -146,6 +148,19 @@ export function runForward(over = {}) {
     let state = {}; try { state = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch {}
     for (const p of plan(over)) {
       if (!p.ready) { results.push({ entry: p.entry, ok: false, why: p.why, waiting: true }); continue; }
+      // A YouTube folder too big (or HEVC) for Metricool gets its copy made here, so a smaller file crosses to the
+      // Mini and its posting task never waits on an encode.
+      if (p.item.kind === "youtube" && (p.item.needsFit || p.item.problem)) {
+        try { fitItem(p.item); p.item = readItem(p.entry, { root: c.root, now: c.now, settle: 0 }); }
+        catch (e) {
+          const why = String(e.message || e);
+          state[p.entry] = state[p.entry] || { firstFail: c.now };
+          if (!state[p.entry].told) { state[p.entry].told = true; notify(c, `${p.entry} can't go through Metricool: ${why}`); }
+          log(c, { entry: p.entry, sent: false, why });
+          results.push({ entry: p.entry, ok: false, why });
+          continue;
+        }
+      }
       const st = stageItem(p.item);
       let r;
       try { r = sendFolder(c, st.dir, st.name); } catch (e) { r = { ok: false, why: String(e.message || e) }; }

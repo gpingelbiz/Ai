@@ -5,6 +5,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { policyProblems } from "./policy.mjs";
+import { isYouTubeFolder, readYouTube, probe, shortEligible, shortTitle, youtubeData } from "./publish-youtube.mjs";
 
 /**
  * The Publish folder (Desktop/Reels/Publish -> ~/Reels/publish): a reel dropped there posts to Instagram by itself.
@@ -73,18 +74,25 @@ export function wantsTrialCopy({ draft = false, trial = false, skip = false } = 
   return !draft && !trial && !skip;
 }
 
-/** Networks a reel also goes to besides Instagram (Greg 2026-10-31: every reel to TikTok). REEL_PUBLISH_CROSSPOST="" turns it off. */
-export const CROSS_POST = String(process.env.REEL_PUBLISH_CROSSPOST ?? "tiktok").split(",").map((n) => n.trim().toLowerCase()).filter((n) => n === "tiktok");
+/**
+ * Networks a reel also goes to besides Instagram (Greg 2026-10-31: every reel to TikTok; 2026-11-29: YouTube as a Short,
+ * "I want to do the posting through Metricool"). REEL_PUBLISH_CROSSPOST="" turns both off, "tiktok" keeps TikTok only.
+ */
+export const CROSS_POST = String(process.env.REEL_PUBLISH_CROSSPOST ?? "tiktok,youtube").split(",").map((n) => n.trim().toLowerCase()).filter((n) => n === "tiktok" || n === "youtube");
 
 /** The TikTok settings for a reel: public, comments and duets on, and the AI label whenever the reel carries AI b-roll. */
 export function tiktokData(item = {}) {
   return { privacyOption: "PUBLIC_TO_EVERYONE", disableComment: false, disableDuet: false, disableStitch: false, commercialContentThirdParty: false, commercialContentOwnBrand: false, autoAddMusic: false, isAigc: !!item.isAiGenerated };
 }
 
-/** Instagram plus the cross-post networks, unless the reel is marked #igonly or its caption is past TikTok's 2,200 characters. */
-export function reelProviders({ text = "", names = [], crossPost = CROSS_POST } = {}) {
-  if (names.filter(Boolean).some((n) => /#igonly\b/i.test(String(n)))) return ["instagram"];
-  return ["instagram", ...crossPost.filter((n) => n !== "tiktok" || String(text).length <= 2200)];
+/**
+ * Instagram plus the cross-post networks, unless the reel is marked #igonly or its caption is past TikTok's 2,200
+ * characters. YouTube only when the reel can be a Short (`short`: vertical, under 3 minutes) and isn't marked #noyoutube.
+ */
+export function reelProviders({ text = "", names = [], crossPost = CROSS_POST, short = false } = {}) {
+  const named = (re) => names.filter(Boolean).some((n) => re.test(String(n)));
+  if (named(/#igonly\b/i)) return ["instagram"];
+  return ["instagram", ...crossPost.filter((n) => (n !== "tiktok" || String(text).length <= 2200) && (n !== "youtube" || (short && !named(/#no-?(?:youtube|yt)\b/i))))];
 }
 
 /** Trial Reel markers are metadata, an explicit #trial name, or placement under Publish/Trial/. */
@@ -149,6 +157,8 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
     if (entry === SCHEDULED || entry === FAILED || entry.startsWith(".")) return null;
     dir = full;
     const files = fs.readdirSync(full).filter((f) => !f.startsWith("."));
+    // A folder `reel youtube` delivered posts as a YouTube video (Greg 2026-11-29), never as an Instagram reel.
+    if (!client && isYouTubeFolder(files)) return readYouTubeItem(entry, full, files, { root, now, settle });
     const videos = files.filter((f) => VIDEO.test(f) && !SKIP_VIDEO.test(f)).sort().map((f) => path.join(full, f));
     // Failed clips stay in a shared Clips folder without holding up its other videos.
     video = videos.find((file) => !publishMasterCheck(file).reason) || videos[0] || null;
@@ -213,8 +223,39 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   const trial = trialReel({ entry, dir, video, captionRaw, meta, root });
   const trialCopy = !client && wantsTrialCopy({ draft, trial, skip: !trial && publicReel({ entry, dir, video, captionRaw, meta }) });
   const text = postText(caption);
-  const providers = client ? [] : reelProviders({ text, names: [entry, dir && path.basename(dir), video && path.basename(video)] });
-  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
+  // A Short needs a vertical video under 3 minutes: read the file only when YouTube is one of the cross-post networks.
+  const short = !client && CROSS_POST.includes("youtube") && shortEligible(probe(video));
+  const providers = client ? [] : reelProviders({ text, names: [entry, dir && path.basename(dir), video && path.basename(video)], short });
+  const youtube = providers.includes("youtube") ? youtubeData({ type: "short", title: shortTitle(path.basename(video), caption.caption), isAiGenerated: !!ai }) : null;
+  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, youtube, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
+}
+
+/**
+ * A dropped YouTube folder: one long video for YouTube only, never Instagram (no trial copy, no story clip). Drafts on a
+ * failed master check, a broken caption rule in the title or description, or no READY title + thumbnail pair.
+ */
+function readYouTubeItem(entry, dir, files, { root, now, settle }) {
+  const yt = readYouTube(dir, files);
+  if (!yt.video) return { entry, dir, video: null, kind: "youtube", problem: yt.problem };
+  const vst = fs.statSync(yt.video);
+  if (now - vst.mtimeMs < settle) return { entry, dir, video: yt.video, kind: "youtube", waiting: true };
+  let meta = {}, metaFile = null;
+  try { metaFile = path.join(dir, ".reel.json"); meta = JSON.parse(fs.readFileSync(metaFile, "utf8")); } catch { metaFile = null; }
+  const ai = meta.isAiGenerated ?? files.some((f) => /^b-roll \d+/i.test(f) || /runway usage/i.test(f));
+  const master = publishMasterCheck(yt.video);
+  const banned = bannedInCaption(`${yt.title}\n${yt.text}`);
+  const why = master.reason || yt.draftWhy || (banned ? `${banned} (title or description)` : "");
+  return {
+    kind: "youtube", root, entry, dir, video: yt.video, upload: yt.upload, thumbnail: yt.thumbnail, uploadThumb: yt.uploadThumb,
+    needsFit: yt.needsFit, fitWhy: yt.fitWhy, problem: yt.problem || undefined, title: yt.title, pair: yt.pair,
+    text: yt.text, firstComment: yt.firstComment, isAiGenerated: !!ai, draft: !!why, why,
+    providers: ["youtube"], youtube: youtubeData({ type: "video", title: yt.title, isAiGenerated: !!ai }),
+    durationS: yt.durationS, bytes: yt.bytes, studio: yt.studio, notes: meta.obvious ? [meta.obvious] : [],
+    caption: { caption: yt.text, hashtags: [], source: "youtube" }, captionFile: path.join(dir, "description.txt"),
+    trial: false, trialCopy: false, instagramType: null, tiktok: null, coverMs: null,
+    metaFile, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: null,
+    droppedAt: Math.round(fs.statSync(dir).mtimeMs),
+  };
 }
 
 // Where delivered reels live: the Desktop Reels folder (where the drop folders deliver).
@@ -325,15 +366,22 @@ export function cloudflaredBin(env = process.env) {
   return null;
 }
 
-/** Child process body: serve one file at a random path and open a quick tunnel to it. */
-export async function serveChild(file, { maxMinutes = 20 } = {}) {
-  const token = crypto.randomBytes(12).toString("hex");
-  const name = `${token}${path.extname(file).toLowerCase() || ".mp4"}`;
+const TYPES = { ".mov": "video/quicktime", ".m4v": "video/x-m4v", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png" };
+
+/**
+ * Child process body: serve one file (or a video and its thumbnail, for YouTube) at random paths through one quick
+ * tunnel. The state file holds `url` (the first file) and `urls` (all of them, in order).
+ */
+export async function serveChild(fileOrFiles, { maxMinutes = 30 } = {}) {
+  const list = (Array.isArray(fileOrFiles) ? fileOrFiles : [fileOrFiles]).filter(Boolean);
+  const names = list.map((f) => `${crypto.randomBytes(12).toString("hex")}${path.extname(f).toLowerCase() || ".mp4"}`);
   const server = http.createServer((req, res) => {
-    if (req.url !== `/${name}`) { res.writeHead(404); return res.end(); }
+    const i = names.findIndex((n) => req.url === `/${n}`);
+    if (i < 0) { res.writeHead(404); return res.end(); }
+    const file = list[i];
     const size = fs.statSync(file).size;
     const range = /bytes=(\d*)-(\d*)/.exec(req.headers.range || "");
-    const type = { ".mov": "video/quicktime", ".m4v": "video/x-m4v" }[path.extname(file).toLowerCase()] || "video/mp4";
+    const type = TYPES[path.extname(file).toLowerCase()] || "video/mp4";
     if (range) {
       const a = range[1] ? Number(range[1]) : 0, b = range[2] ? Number(range[2]) : size - 1;
       res.writeHead(206, { "Content-Type": type, "Content-Length": b - a + 1, "Content-Range": `bytes ${a}-${b}/${size}`, "Accept-Ranges": "bytes" });
@@ -350,21 +398,73 @@ export async function serveChild(file, { maxMinutes = 20 } = {}) {
   let url = null;
   const onData = (d) => {
     const m = String(d).match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/);
-    if (m && !url) { url = `${m[0]}/${name}`; fs.writeFileSync(STATE, JSON.stringify({ url, pid: process.pid, cf: cf.pid, file, started: Date.now() })); }
+    if (m && !url) {
+      const urls = names.map((n) => `${m[0]}/${n}`);
+      url = urls[0];
+      fs.writeFileSync(STATE, JSON.stringify({ url, urls, pid: process.pid, cf: cf.pid, file: list[0], files: list, started: Date.now() }));
+    }
   };
   cf.stdout.on("data", onData);
   cf.stderr.on("data", onData);
   const quit = () => { try { cf.kill("SIGTERM"); } catch {} server.close(); try { fs.rmSync(STATE, { force: true }); } catch {} process.exit(0); };
+  cf.on("exit", () => { if (!url) quit(); }); // cloudflared gave up (a 429 from Cloudflare): don't sit here for half an hour
   process.on("SIGTERM", quit);
   process.on("SIGINT", quit);
   setTimeout(quit, maxMinutes * 60000);
 }
 
 /** Start serving `file` in the background and wait until its public link answers. Returns the link. */
-export async function serve(file, { timeoutMs = 120000, script, state = STATE } = {}) {
+export async function serve(file, opts = {}) {
+  return (await serveFiles([file], opts))[0];
+}
+
+/** A video and its thumbnail through one tunnel (Metricool needs both links in the same post). Returns { video, thumbnail }. */
+export async function servePair(video, thumbnail, opts = {}) {
+  const [v, t] = await serveFiles([video, thumbnail], opts);
+  return { video: v, thumbnail: t };
+}
+
+/**
+ * How fast a link hands out its first bytes, in bytes a second (a 16 MB range read). Free quick tunnels differ a lot
+ * from one to the next: 2026-11-29 one gave 2 MB/s and Metricool gave up on a 140 MB YouTube video ("the origin server
+ * took too long to respond"); the next three gave 19 to 28 MB/s.
+ */
+export async function linkSpeed(url, { bytes = 16 * 1048576, fetchImpl = fetch } = {}) {
+  const t0 = Date.now();
+  const res = await fetchImpl(url, { headers: { Range: `bytes=0-${bytes - 1}` } });
+  let got = 0;
+  for await (const chunk of res.body) got += chunk.length;
+  return got / Math.max(0.001, (Date.now() - t0) / 1000);
+}
+
+/**
+ * Serve several files through one quick tunnel and wait until every link answers. Returns the links in order. A big
+ * file (a long YouTube video) needs a tunnel fast enough for Metricool to fetch the whole file in about 40 s: a slower
+ * one is closed and a new one opened, up to `tries` times.
+ */
+export async function serveFiles(files, opts = {}) {
+  const sizes = files.map((f) => { try { return fs.statSync(f).size; } catch { return 0; } });
+  const biggest = Math.max(0, ...sizes);
+  const need = opts.minSpeed ?? (biggest > 64 * 1048576 ? biggest / 40 : 0);
+  const tries = need ? opts.tries ?? 3 : 1;
+  let lastSpeed = 0;
+  for (let t = 1; t <= tries; t++) {
+    const urls = await serveFilesOnce(files, opts);
+    if (!need) return urls;
+    try { lastSpeed = await linkSpeed(urls[sizes.indexOf(biggest)]); } catch { lastSpeed = 0; }
+    if (lastSpeed >= need) return urls;
+    console.error(`[reel] temporary link ${t} of ${tries} gives ${(lastSpeed / 1048576).toFixed(1)} MB/s, under the ${(need / 1048576).toFixed(1)} MB/s this ${Math.round(biggest / 1048576)} MB file needs: opening a new one`);
+    await stop({ state: opts.state || STATE });
+    if (t < tries) await new Promise((r) => setTimeout(r, opts.retryDelayMs ?? 20000)); // Cloudflare answers 429 to quick tunnels opened back to back
+  }
+  await stop({ state: opts.state || STATE });
+  throw new Error(`no temporary link was fast enough for a ${Math.round(biggest / 1048576)} MB file (best ${(lastSpeed / 1048576).toFixed(1)} MB/s, needs ${(need / 1048576).toFixed(1)}): try again in an hour`);
+}
+
+async function serveFilesOnce(files, { timeoutMs = 120000, script, state = STATE } = {}) {
   if (!cloudflaredBin()) throw new Error("cloudflared is not installed (scripts/install-cloudflared.sh)");
   await stop({ state });
-  const child = spawn(process.execPath, [script, "serve-child", file], { detached: true, stdio: "ignore", env: { ...process.env, REEL_PUBLISH_STATE: state } });
+  const child = spawn(process.execPath, [script, "serve-child", ...files], { detached: true, stdio: "ignore", env: { ...process.env, REEL_PUBLISH_STATE: state } });
   child.unref();
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
@@ -375,11 +475,15 @@ export async function serve(file, { timeoutMs = 120000, script, state = STATE } 
     // A brand-new trycloudflare name needs a few seconds in DNS; asking too early makes the Mac cache the miss.
     if (!st.ready) { await new Promise((r) => setTimeout(r, 10000)); st.ready = true; fs.writeFileSync(state, JSON.stringify(st)); }
     try {
-      const res = await fetch(st.url, { method: "HEAD" });
-      if (res.ok) return st.url;
+      const urls = st.urls || [st.url];
+      const ok = await Promise.all(urls.map((u) => fetch(u, { method: "HEAD" }).then((r) => r.ok, () => false)));
+      if (ok.every(Boolean)) return urls;
     } catch {}
   }
   await stop({ state });
+  // No link ever came up (2026-11-29: Cloudflare answered 429 after several quick tunnels in a few minutes), so the state
+  // file never named the server: close it by its own pid.
+  try { process.kill(child.pid, "SIGTERM"); } catch {}
   throw new Error("the temporary link did not come up within two minutes");
 }
 

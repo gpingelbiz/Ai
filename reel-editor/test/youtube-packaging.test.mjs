@@ -305,7 +305,7 @@ test("packageYouTube: the summary points to the pairs, titles in pair order, the
   assert.equal(read(pkg.files.titles), "1. How to Follow Up After a Coaching Sales Call\n2. What to Send Before Your Next Call\n3. Your Coaching Calls End With No Decision\n");
   assert.match(read(pkg.files.summary), /Packaging: 3 title \+ thumbnail pairs in packaging\/packaging\.txt \(1 answer ready, 2 now ready, 3 problem CHECK\); phone check \(168 x 94\) 3 of 3 passed, see packaging\/phone-check\.png/);
   assert.match(read(pkg.files.summary), /End screen: last 20 s kept clean \(set it in Studio from 2:10\), pointing to the next lesson: https:\/\/www\.youtube\.com\/watch\?v=dQw4w9WgXcQ/);
-  assert.match(read(pkg.files.summary), /Upload in YouTube Studio: .*A\/B testing > Title and thumbnail with the three pairs/);
+  assert.match(read(pkg.files.summary), /Post it: drop this folder in Desktop\/Reels\/Publish\. .*A\/B testing > Title and thumbnail with the three pairs/);
   assert.doesNotMatch(read(pkg.files.summary), /one of thumbnails\//, "no more picking a title and a frame separately");
   assert.equal(JSON.parse(read(pkg.files.endscreen)).elements[0].videoId, "dQw4w9WgXcQ");
   assert.equal(pkg.files.thumbnails, undefined, "no plain frames when the pairs are made");
