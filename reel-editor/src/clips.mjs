@@ -11,7 +11,7 @@ import { log, warn, readJSON, writeJSON, ensureDir, run, r3, slug } from "./util
 import { reframeClip, describeLayout } from "./speakers.mjs";
 import { audioEnvelope, fitWordsToSound } from "./cuts.mjs";
 import { snapClipWindows } from "./reel-edges.mjs";
-import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS, candidateShapes, askReviews, settleReviews, resolveReviewed, REVIEW_ASKS } from "./moments.mjs";
+import { sentenceLines, lineEnergy, cutPoints, momentsPrompt, region, askEdges, resolveClips, describeEdges, shapeRegion, askShapes, resolveShapes, majorityShapes, SHAPE_RULES, mergeMoments, MOMENT_PASSES, SHAPE_ASKS } from "./moments.mjs";
 
 /**
  * One long video (a live, a training, a podcast) into several reels. The whole thing is transcribed once, headless
@@ -243,13 +243,9 @@ async function pickCleanEdges({ input, words, duration, count, voice, workDir })
 }
 
 /**
- * The shaped picker (src/moments.mjs, Herk's long-to-short rules), in three passes, each asked three times at once:
- * 1. Claude finds the moments (merged by agreement).
- * 2. Claude shapes each one (lead, body, lines to leave out, payoff) by line label; code builds up to five kept ranges
- *    and enforces the hard rules (no opener that refers back or reads the chat, the payoff inside, 30-60 s).
- * 3. Claude reads every shape that built, as the viewer will hear it, and scores its opening and whether it is one
- *    idea; the best shape of each moment is kept and the clips are ranked on it. REEL_CLIPS_PASSES,
- *    REEL_CLIPS_SHAPE_PASSES and REEL_CLIPS_REVIEW_PASSES set the number of asks (0 turns the read-through off).
+ * The shaped picker (src/moments.mjs, Herk's long-to-short rules): Claude finds the moments, then shapes each one
+ * (lead, body, lines to leave out, payoff) by line label; code builds up to three kept ranges, enforces the hard rules
+ * (no opener that refers back or reads the chat, the payoff inside, 35-60 s) and drops what fails. Two Claude calls.
  */
 export async function pickShapes({ input, words, duration, count, voice, workDir, deps = {} }) {
   let env = null;
@@ -288,31 +284,11 @@ export async function pickShapes({ input, words, duration, count, voice, workDir
   const rounds = tries.filter((t) => t.status === "fulfilled").map((t) => t.value.map((e) => ({ ...e, region: order[Number(e.region) - 1] + 1 })));
   if (!rounds.length) throw tries[0].reason;
   const shapes = majorityShapes({ moments, regions, rounds, lines, words });
+  log(`clips: ${rounds.length} shapings of each moment: ${shapes.filter((x) => x.ok !== false).length} build in most of them, ${shapes.filter((x) => x.ok === false).length} do not`);
   const dropped = [];
-  let clips = null, review = null;
-  // Every shape that builds is read through as the viewer will hear it, and the best are kept (picker v9). When the
-  // read-through cannot be had, each moment is settled by the majority of its shapings, as before.
-  const reviewAsks = Math.max(0, Math.min(5, Math.round(Number(process.env.REEL_CLIPS_REVIEW_PASSES ?? REVIEW_ASKS))));
-  const { candidates, failed } = candidateShapes({ moments, regions, rounds, lines, words });
-  if (reviewAsks && candidates.length) {
-    log(`clips: ${rounds.length} shapings of each moment: ${candidates.length} shapes of ${new Set(candidates.map((x) => x.region)).size} moments build${candidates.some((x) => x.rescued) ? ` (${candidates.filter((x) => x.rescued).length} as a whole part of a list)` : ""}; Claude is reading each one through…`);
-    const reads = await askReviews(candidates.map((x) => x.text), async (prompt) => firstJSON(await ask(prompt, { timeoutMs: 600000 })), {
-      asks: reviewAsks, onFail: (e, from, to) => warn(`clips: Claude gave no read-through for shapes ${from}-${to} in one ask (${String(e.message).split("\n")[0]})`),
-    });
-    const reviews = settleReviews(candidates, reads);
-    if (reviews.some(Boolean)) {
-      clips = resolveReviewed({ moments, regions, candidates, reviews, failed, count, dropped });
-      review = { asks: reads, candidates: candidates.map((x, i) => ({ region: x.region, anchor: regions[x.region - 1].anchor, said: x.said, asked: x.asked, ...(x.rescued ? { rescued: true } : {}), length: x.built.length, playing: x.built.playing, lead: x.built.lead, shape: { lead: x.shape.lead, from: x.shape.from, to: x.shape.to, payoff: x.shape.payoff }, review: reviews[i], text: x.text })) };
-      const failedRead = dropped.filter((d) => /^read through/.test(d.why)).length;
-      log(`clips: read through ${reads.length} time${reads.length === 1 ? "" : "s"}: ${reviews.filter((v) => v?.ok).length} of ${candidates.length} shapes pass${failedRead ? `; ${failedRead} moment${failedRead === 1 ? "" : "s"} dropped for the opening or for holding more than one idea` : ""}`);
-    } else warn("clips: no read-through came back; settling each moment by the majority of its shapings");
-  }
-  if (!clips) {
-    log(`clips: ${rounds.length} shapings of each moment: ${shapes.filter((x) => x.ok !== false).length} build in most of them, ${shapes.filter((x) => x.ok === false).length} do not`);
-    clips = resolveShapes({ moments, regions, shapes, lines, words, count, dropped });
-  }
+  const clips = resolveShapes({ moments, regions, shapes, lines, words, count, dropped });
   log(`clips: ${clips.length} shaped clip${clips.length === 1 ? "" : "s"} (${clips.filter((c) => c.saysHook).length} opening on the line that says the hook, ${clips.filter((c) => c.lifted).length} with the claim moved first, ${clips.filter((c) => c.keeps.length > 1).length} from more than one range)${dropped.length ? `; dropped ${dropped.length}: ${dropped.map((d) => `"${d.hook}" (${d.why})`).join(", ")}` : ""}`);
-  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", asks: runs.map((r) => r.map((m) => ({ anchor: m.anchor, score: m.score }))), moments, shapes, shapeAsks: rounds, ...(review ? { review } : {}), dropped, lines: lines.length });
+  writeJSON(path.join(workDir, "clips-picker.json"), { picker: "shaped", asks: runs.map((r) => r.map((m) => ({ anchor: m.anchor, score: m.score }))), moments, shapes, shapeAsks: rounds, dropped, lines: lines.length });
   return clips;
 }
 
