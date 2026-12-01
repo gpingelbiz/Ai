@@ -9,6 +9,9 @@ import { PKG_ROOT, readJSON } from "../src/util.mjs";
 
 const script = readJSON(path.join(PKG_ROOT, "examples/accept/script.json"));
 const words = () => script.expectedWords.map((text, i) => ({ text, start: i * 0.4, end: i * 0.4 + 0.3 }));
+// The sample as faster-whisper writes it when it is told the terms: the same words, in sentences.
+const spoken = () => script.sentence.split(" ").map((text, i) => ({ text, start: i * 0.4, end: i * 0.4 + 0.3 }));
+const TOLD = "editing check, clear words.";
 const meta = { duration: 7, width: 1080, height: 1920, hasAudio: true, fps: 30 };
 
 function fixture(t, overrides = {}) {
@@ -18,7 +21,7 @@ function fixture(t, overrides = {}) {
   const deps = {
     run: async (cmd, args, options) => { calls.push({ cmd, args, options }); },
     probe: async (file) => { calls.push({ cmd: "probe", file }); return meta; },
-    transcribe: async (input, options) => { calls.push({ cmd: "transcribe", input, options }); return words(); },
+    transcribe: async (input, options) => { calls.push({ cmd: "transcribe", input, options }); return options.everyWindow ? spoken() : words(); },
     // Compose is real: this also catches incompatible plan or caption shapes without running a tool.
     render: async (project, output, options) => {
       assert.ok(fs.readFileSync(path.join(project, "index.html"), "utf8").includes("Editing check"));
@@ -45,13 +48,19 @@ test("accept makes speech and a vertical picture, transcribes locally and render
   assert.equal(result.checks.video.audio, true);
   assert.equal(fs.readFileSync(result.output, "utf8"), "finished video");
   assert.deepEqual(readJSON(path.join(f.home, "Reels/install-test/accept.json")), result);
-  assert.deepEqual(f.calls.map((c) => c.cmd), ["say", "ffmpeg", "ffmpeg", "probe", "transcribe", "render", "probe"]);
+  assert.deepEqual(f.calls.map((c) => c.cmd), ["say", "ffmpeg", "ffmpeg", "probe", "transcribe", "transcribe", "render", "probe"]);
   assert.deepEqual(f.calls[0].args.slice(0, 1), ["-o"]);
   assert.equal(f.calls[0].args.at(-1), script.sentence);
   assert.ok(f.calls[1].args.includes("color=c=0x303840:s=1080x1920"));
-  const transcribe = f.calls.find((c) => c.cmd === "transcribe");
+  const [transcribe, again] = f.calls.filter((c) => c.cmd === "transcribe");
   assert.equal(transcribe.options.engine, "faster-whisper");
   assert.equal(transcribe.options.revision, readJSON(path.join(PKG_ROOT, "runtime/runtime.json")).whisper.revision);
+  assert.equal(transcribe.options.everyWindow, undefined, "the first reading tells the script nothing, as before");
+  // The second reading is the way a kit edit asks: the terms ending in a full stop, for every window.
+  assert.equal(again.options.everyWindow, TOLD);
+  assert.equal(again.options.revision, transcribe.options.revision);
+  assert.notEqual(again.options.out, transcribe.options.out);
+  assert.deepEqual(result.checks.prompted, { matched: 17, expected: 17, ratio: 1, timings: true, told: TOLD, given: null, words: 17, marks: 2, noPunctuation: false });
   for (const call of f.calls.filter((c) => c.options)) {
     assert.equal(call.options.env.HF_HUB_OFFLINE, "1");
     assert.equal(call.options.env.HYPERFRAMES_NO_TELEMETRY, "1");
@@ -83,7 +92,8 @@ test("default adapters resolve only the pinned local model and installed rendere
       assert.equal(args[0], "-c");
       assert.match(args[1], /snapshot_download\(repo_id=sys.argv\[1\], revision=sys.argv\[2\], local_files_only=True\)/);
       assert.match(args[1], /runpy.run_path/);
-      fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify({ words: words() }));
+      const told = args.includes("--every-window") ? args[args.indexOf("--every-window") + 1] : null;
+      fs.writeFileSync(args[args.indexOf("-o") + 1], JSON.stringify(told ? { everyWindow: "hotwords", words: spoken() } : { words: words() }));
     } else if (cmd === "ffmpeg") fs.writeFileSync(args.at(-1), "sample");
     else if (cmd.endsWith("/hyperframes")) fs.writeFileSync(args[args.indexOf("-o") + 1], "video");
     else assert.equal(cmd, "say");
@@ -94,6 +104,37 @@ test("default adapters resolve only the pinned local model and installed rendere
   assert.equal(render.cmd, path.join(PKG_ROOT, "node_modules/.bin/hyperframes"));
   assert.equal(render.options.env.HYPERFRAMES_BROWSER_PATH, browser);
   assert.ok(f.calls.every((c) => !["npx", "claude", "curl"].includes(c.cmd)));
+  // The speech script runs twice from the same pinned model: once told nothing, once the way an edit tells it.
+  const readings = f.calls.filter((c) => c.cmd === "python-test");
+  assert.equal(readings.length, 2);
+  assert.equal(readings[0].args.includes("--every-window"), false);
+  assert.deepEqual(readings[1].args.slice(-2), ["--every-window", TOLD]);
+  assert.equal(result.checks.prompted.given, "hotwords", "what the script says about how the terms reached faster-whisper");
+  assert.equal(result.checks.prompted.marks, 2);
+});
+
+test("the reading told the way an edit does must work: a script that fails or loses the words fails the check", async (t) => {
+  const broken = fixture(t, { transcribe: async (input, options) => { if (options.everyWindow) throw new Error("unrecognized arguments: --every-window"); return words(); } });
+  const failed = await runAcceptance({ ...broken, env: {} });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, "Reading the speech the way an edit does did not finish. Run this kit's installer again.");
+  assert.match(failed.detail, /--every-window/);
+  assert.equal(failed.checks.speech.ratio, 1, "the plain reading had passed");
+  assert.equal(failed.checks.prompted, undefined);
+  const lost = fixture(t, { transcribe: async (input, options) => (options.everyWindow ? spoken().slice(0, 9) : words()) });
+  const short = await runAcceptance({ ...lost, env: {} });
+  assert.equal(short.ok, false);
+  assert.match(short.detail, /Too few/);
+});
+
+test("how the told reading punctuated is recorded, and never stops a client's install", async (t) => {
+  // Bare words back: the check still passes here. The release pilot is what refuses this (scripts/pilot.mjs).
+  const f = fixture(t, { transcribe: async () => words() });
+  const result = await runAcceptance({ ...f, env: {} });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(result.checks.prompted.marks, 0);
+  assert.equal(result.checks.prompted.noPunctuation, false, "17 words are too few for that flag; no marks is its own reading");
+  assert.equal(result.checks.prompted.told, TOLD);
 });
 
 test("a missing render browser stops instead of downloading one", async (t) => {

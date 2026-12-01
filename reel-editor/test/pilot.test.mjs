@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { runPilot as realRunPilot, pilotEnv, linkRuntime } from "../scripts/pilot.mjs";
+import { runPilot as realRunPilot, pilotEnv, linkRuntime, speechProven } from "../scripts/pilot.mjs";
 import { generateKeyPairSync } from "node:crypto";
 import { feedBytes, signatureFile, verifyFeed } from "../src/release-sign.mjs";
 
@@ -33,8 +33,15 @@ function kitZip(dir, id) {
   return zip;
 }
 
-/** Plays the kit installer, the home's updater and reel accept. `fail` names a step to break. */
-function fakeTools({ fail = new Set(), calls = [] } = {}) {
+// What a test reel records when it read the speech the way an edit does and got sentences back.
+const PROVEN = { matched: 17, expected: 17, ratio: 1, timings: true, told: "editing check, clear words.", given: "hotwords", words: 17, marks: 2, noPunctuation: false };
+
+/**
+ * Plays the kit installer, the home's updater and reel accept. `fail` names a step to break. `prompted` is what
+ * the candidate's test reels record for the reading told the way an edit does: after the fresh install, and after
+ * the update (null: an old test reel that does not make that reading). Stable's own test reel never has it.
+ */
+function fakeTools({ fail = new Set(), calls = [], prompted = { fresh: PROVEN, update: PROVEN }, candidate = CANDIDATE } = {}) {
   return (cmd, args, opts) => {
     calls.push({ cmd, args, env: opts.env, cwd: opts.cwd });
     if (cmd === "/usr/bin/ditto") return { status: spawnSync(cmd, args).status, out: "" };
@@ -48,6 +55,8 @@ function fakeTools({ fail = new Set(), calls = [] } = {}) {
       fs.rmSync(path.join(home, ".local/share/reel-editor/current"), { force: true });
       fs.symlinkSync(path.dirname(app), path.join(home, ".local/share/reel-editor/current"));
       put(path.join(home, ".reel/install-state.json"), JSON.stringify({ release: m.id, phases: { acceptance: true } }));
+      const reading = m.id === candidate ? prompted.fresh : null;
+      put(path.join(home, "Reels/install-test/accept.json"), JSON.stringify({ ok: true, release: m.id, checks: { speech: { ratio: 1 }, ...(reading ? { prompted: reading } : {}) } }));
       put(path.join(home, ".reel/env.sh"), "true\n");
       return { status: 0, out: `Editing ready (release ${m.id})\n` };
     }
@@ -64,7 +73,7 @@ function fakeTools({ fail = new Set(), calls = [] } = {}) {
     if (args[1]?.includes("accept --json")) {
       if (fail.has("accept")) return { status: 1, out: JSON.stringify({ ok: false, error: "Reading the speech on this Mac did not finish." }) + "\n" };
       const active = path.basename(fs.realpathSync(path.join(home, ".local/share/reel-editor/current")));
-      return { status: 0, out: JSON.stringify({ ok: true, release: active }) + "\n" };
+      return { status: 0, out: JSON.stringify({ ok: true, release: active, checks: { speech: { ratio: 1 }, ...(prompted.update ? { prompted: prompted.update } : {}) } }) + "\n" };
     }
     throw new Error(`unexpected command ${cmd} ${args.join(" ")}`);
   };
@@ -110,7 +119,7 @@ test("a later candidate links the kept runtime instead of downloading it again",
   const s = setup(t);
   await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools() });
   const s2 = setup(t, "2026.11.30.1");
-  const { ok, report } = await runPilot({ candidate: s2.candidate, kitZip: s2.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools() });
+  const { ok, report } = await runPilot({ candidate: s2.candidate, kitZip: s2.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ candidate: "2026.11.30.1" }) });
   assert.equal(ok, true);
   assert.equal(report.fresh.downloadedRuntime, false);
   const linked = path.join(report.fresh.home, ".local/share/reel-editor/runtime", RT);
@@ -154,3 +163,53 @@ test("pilot homes get no keys or settings from the build shell", () => {
   } finally { if (saved === undefined) delete process.env.ELEVENLABS_API_KEY; else process.env.ELEVENLABS_API_KEY = saved; }
   assert.equal(linkRuntime("/tmp/nowhere-home", "/tmp/nowhere-root", "rt-x"), false, "nothing to link when no complete runtime is kept");
 });
+
+test("a test reel proves the real speech path only when the terms reached every window and sentences came back", () => {
+  const reel = (prompted) => ({ ok: true, release: CANDIDATE, checks: { speech: { ratio: 1 }, ...(prompted ? { prompted } : {}) } });
+  assert.equal(speechProven(reel(PROVEN)), null);
+  assert.match(speechProven(reel(null)), /did not read the speech the way an edit does/, "a release from before 2026-12-01");
+  assert.match(speechProven(reel({ ...PROVEN, marks: 0 })), /no punctuation marks/);
+  assert.match(speechProven(reel({ ...PROVEN, marks: undefined })), /no punctuation marks/);
+  assert.match(speechProven(reel({ ...PROVEN, noPunctuation: true })), /flagged as having no punctuation/);
+  assert.match(speechProven(reel({ ...PROVEN, given: "prompt" })), /did not reach faster-whisper for every window \(prompt\)/, "an old faster-whisper took it as a first-window prompt");
+  assert.match(speechProven(reel({ ...PROVEN, given: null })), /every window \(not given\)/);
+  assert.match(speechProven(null), /did not read the speech/);
+});
+
+test("the pilot fails a candidate whose test reel does not prove the real speech path, fresh or after the update", async (t) => {
+  const cases = [
+    ["fresh", { fresh: null, update: PROVEN }, /did not read the speech the way an edit does/],
+    ["fresh", { fresh: { ...PROVEN, marks: 0 }, update: PROVEN }, /no punctuation marks/],
+    ["fresh", { fresh: { ...PROVEN, noPunctuation: true }, update: PROVEN }, /flagged as having no punctuation/],
+    ["fresh", { fresh: { ...PROVEN, given: "prompt" }, update: PROVEN }, /every window/],
+    ["update", { fresh: PROVEN, update: null }, /did not read the speech the way an edit does/],
+    ["update", { fresh: PROVEN, update: { ...PROVEN, marks: 0 } }, /no punctuation marks/],
+  ];
+  for (const [part, prompted, why] of cases) {
+    const s = setup(t);
+    const { ok, report } = await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ prompted }) });
+    assert.equal(ok, false, JSON.stringify(prompted));
+    assert.equal(report[part].ok, false);
+    assert.match(report[part].why, why);
+    if (part === "fresh") assert.equal(report.update, null, "no update test after a fresh install that proved nothing");
+    else assert.equal(report.fresh.ok, true);
+  }
+  // Stable is older than this check: installing it into the update home asks for no such proof.
+  const s = setup(t), calls = [];
+  const { ok, report } = await runPilot({ candidate: s.candidate, kitZip: s.zip, root: s.root, fetcher: feedFetcher(), run: fakeTools({ calls }) });
+  assert.equal(ok, true, JSON.stringify(report));
+  const stableReel = JSON.parse(fs.readFileSync(path.join(s.root, "homes/update/Reels/install-test/accept.json"), "utf8"));
+  assert.equal(stableReel.release, STABLE); assert.equal(stableReel.checks.prompted, undefined);
+  // A fresh install whose kept result is another release's proves nothing either.
+  const s3 = setup(t);
+  const stale = fakeTools();
+  const swap = (cmd, args, opts) => {
+    const r = stale(cmd, args, opts);
+    if (args[0]?.endsWith("install.sh") && opts.env.HOME.includes("runtimes")) put(path.join(opts.env.HOME, "Reels/install-test/accept.json"), JSON.stringify({ ok: true, release: STABLE, checks: { prompted: PROVEN } }));
+    return r;
+  };
+  const kept = await runPilot({ candidate: s3.candidate, kitZip: s3.zip, root: s3.root, fetcher: feedFetcher(), run: swap });
+  assert.equal(kept.ok, false);
+  assert.match(kept.report.fresh.why, /result was not kept/);
+});
+

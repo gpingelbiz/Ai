@@ -8,6 +8,7 @@ import { loadPreset } from "./presets.mjs";
 import { groupWords } from "./captions.mjs";
 import { composeProject } from "./compose.mjs";
 import { renderEnv } from "./render.mjs";
+import { marked, speechPrompts, unpunctuated } from "./speech-prompt.mjs";
 
 const token = (text) => String(text).toLowerCase().replace(/[^a-z0-9]/g, "");
 
@@ -34,7 +35,8 @@ export function checkSpeech(words, expected, duration) {
   return { matched, expected: want.length, ratio, timings: true };
 }
 
-async function localWhisper(input, { out, model, revision, env, run: execute = run }) {
+/** everyWindow: text for the script's --every-window, the way an edit tells faster-whisper its terms (transcribe.mjs). */
+async function localWhisper(input, { out, model, revision, env, run: execute = run, everyWindow = "" }) {
   // Resolve the pinned snapshot from disk only, even if a newer model is cached too.
   const code = [
     "import runpy, sys",
@@ -43,7 +45,7 @@ async function localWhisper(input, { out, model, revision, env, run: execute = r
     "sys.argv = [sys.argv[3], *sys.argv[4:], '--model', model]",
     "runpy.run_path(sys.argv[0], run_name='__main__')",
   ].join("\n");
-  await execute(env.REEL_PYTHON || "python3", ["-c", code, model, revision, path.join(PKG_ROOT, "scripts/transcribe_words.py"), input, "-o", out, "--lang", "en"], { env, capture: true });
+  await execute(env.REEL_PYTHON || "python3", ["-c", code, model, revision, path.join(PKG_ROOT, "scripts/transcribe_words.py"), input, "-o", out, "--lang", "en", ...(everyWindow ? ["--every-window", everyWindow] : [])], { env, capture: true });
   return normalizeWords(readJSON(out));
 }
 
@@ -91,6 +93,16 @@ export async function runAcceptance({ home = os.homedir(), env = process.env, de
     stage = "Reading the speech on this Mac";
     const words = await (deps.transcribe || localWhisper)(input, { engine: "faster-whisper", model: runtime.whisper.model, revision: runtime.whisper.revision, language: "en", out: path.join(work, "words.json"), env: offline, run: execute });
     result.checks.speech = checkSpeech(words, script.expectedWords, meta.duration);
+    // The same sample again, the way a kit edit asks: told its terms ending in a full stop, for every window
+    // (src/speech-prompt.mjs). The reading above tells the script nothing, which no edit does. A script that fails
+    // here, or loses the words, fails the check. How it punctuated is recorded; the release pilot judges that
+    // (scripts/pilot.mjs), so a client's install never stops over a comma.
+    stage = "Reading the speech the way an edit does";
+    const told = speechPrompts((script.terms || []).join(", "))[0], promptedFile = path.join(work, "words-prompted.json");
+    const prompted = await (deps.transcribe || localWhisper)(input, { engine: "faster-whisper", model: runtime.whisper.model, revision: runtime.whisper.revision, language: "en", out: promptedFile, everyWindow: told, env: offline, run: execute });
+    let given = null;
+    try { given = readJSON(promptedFile).everyWindow || null; } catch { /* a stand-in that keeps no file */ }
+    result.checks.prompted = { ...checkSpeech(prompted, script.expectedWords, meta.duration), told, given, words: prompted.length, marks: marked(prompted), noPunctuation: unpunctuated(prompted) };
     stage = "Rendering the editing check";
     const style = loadPreset("clean");
     style.signature.enabled = false;

@@ -10,6 +10,8 @@
  *    candidate's published archive, checks every file and makes the offline test reel ("Editing ready").
  * 2. Update: a pilot home that holds the current stable release runs its OWN installed updater, pointed at the
  *    candidate, then makes the test reel again.
+ * Both test reels must also have read the speech the way a kit edit does (the terms for every window, as hotwords)
+ * and got punctuation back: `speechProven`. The installer's own check does not stop on that; the pilot does.
  * Exit 0 only when both pass. Each runtime (about 2 GB of pinned tools and the speech model) is downloaded once per
  * runtime id into a pilot home that keeps it. Later pilot homes link to it; the installer still rechecks every file.
  */
@@ -69,18 +71,41 @@ function unzipKit(zip, dest, run, log) {
   return path.join(dest, kits[0]);
 }
 
+/**
+ * Why a test reel's result does not prove the real speech path, or null when it does. The result is `reel accept`'s
+ * (also kept in ~/Reels/install-test/accept.json): its `checks.prompted` is the reading told the terms ending in a
+ * full stop for every window, which is how every edit asks since 2026-12-01.
+ */
+export function speechProven(result) {
+  const p = result?.checks?.prompted;
+  if (!p) return "the test reel did not read the speech the way an edit does";
+  if (p.given !== "hotwords") return `the terms did not reach faster-whisper for every window (${p.given || "not given"})`;
+  if (p.noPunctuation) return "the speech read the way an edit does was flagged as having no punctuation";
+  if (!(p.marks > 0)) return "the speech read the way an edit does came back with no punctuation marks";
+  return null;
+}
+
 function installState(home) {
   try { return JSON.parse(fs.readFileSync(path.join(home, ".reel/install-state.json"), "utf8")); } catch { return null; }
 }
 
-/** Install `manifestFile` into `home` with the kit's own installer, the way the kit's launcher does. */
-export function kitInstall({ home, root, kit, manifestFile, id, run, log }) {
+/**
+ * Install `manifestFile` into `home` with the kit's own installer, the way the kit's launcher does. `prove`: the
+ * release is the candidate, so its test reel must also prove the real speech path (not asked of stable, which may
+ * be older than that check).
+ */
+export function kitInstall({ home, root, kit, manifestFile, id, run, log, prove = false }) {
   fs.mkdirSync(path.join(home, "tmp"), { recursive: true });
   const r = run("/bin/bash", [path.join(kit, "install.sh"), "--brand", path.join(kit, "Brand"), "--studio", "--release", manifestFile, "--yes", "--no-watch"],
     { env: pilotEnv(home, root), cwd: home, log });
   const state = installState(home);
   const ok = r.status === 0 && r.out.includes(`Editing ready (release ${id})`) && state?.release === id && Boolean(state?.phases?.acceptance);
-  return { ok, why: ok ? null : r.status !== 0 ? `installer stopped (exit ${r.status})` : "no passing test reel was recorded" };
+  if (!ok) return { ok, why: r.status !== 0 ? `installer stopped (exit ${r.status})` : "no passing test reel was recorded" };
+  if (!prove) return { ok, why: null };
+  let result = null;
+  try { result = JSON.parse(fs.readFileSync(path.join(home, "Reels/install-test/accept.json"), "utf8")); } catch { /* reported below */ }
+  const unproven = result?.release === id ? speechProven(result) : "the test reel's result was not kept";
+  return { ok: !unproven, why: unproven };
 }
 
 /** The test reel again, with the settings the installed release wrote for that home. */
@@ -88,8 +113,10 @@ export function acceptIn({ home, root, id, run, log }) {
   const r = run("/bin/bash", ["-c", '. "$HOME/.reel/env.sh" && node "$HOME/.local/share/reel-editor/current/bin/reel.mjs" accept --json'], { env: pilotEnv(home, root), cwd: home, log });
   let result = null;
   try { result = JSON.parse(r.out.trim().split("\n").filter((l) => l.startsWith("{")).pop()); } catch { /* reported below */ }
-  const ok = r.status === 0 && result?.ok === true && result.release === id;
-  return { ok, why: ok ? null : result?.error || result?.detail || `test reel failed (exit ${r.status})` };
+  const made = r.status === 0 && result?.ok === true && result.release === id;
+  if (!made) return { ok: false, why: result?.error || result?.detail || `test reel failed (exit ${r.status})` };
+  const unproven = speechProven(result);
+  return { ok: !unproven, why: unproven };
 }
 
 /** Run the home's installed updater (old code) against a signed feed that names the candidate. */
@@ -129,7 +156,7 @@ export async function runPilot({ candidate, kitZip, root = defaultRoot(), stable
   if (!firstOfRuntime) { fs.rmSync(fresh, { recursive: true, force: true }); fs.mkdirSync(fresh, { recursive: true }); linkRuntime(fresh, root, runtimeId); }
   else fs.rmSync(path.join(owner, ".local/share/reel-editor/releases"), { recursive: true, force: true });
   const kit = unzipKit(kitZip, path.join(fresh, "kit-" + stamp), run, log);
-  report.fresh = { home: fresh, downloadedRuntime: firstOfRuntime, ...kitInstall({ home: fresh, root, kit, manifestFile: path.join(kit, "release.json"), id, run, log }) };
+  report.fresh = { home: fresh, downloadedRuntime: firstOfRuntime, ...kitInstall({ home: fresh, root, kit, manifestFile: path.join(kit, "release.json"), id, run, log, prove: true }) };
   write();
   if (!report.fresh.ok) return { ok: false, report, log };
 

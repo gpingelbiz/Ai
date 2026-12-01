@@ -56,13 +56,16 @@ def main():
             initial_prompt=a.prompt or None,
             condition_on_previous_text=False,
         )
+        given = None
         if a.every_window:
             import inspect
             if "hotwords" in inspect.signature(model.transcribe).parameters:
                 options["hotwords"] = a.every_window
+                given = "hotwords"
             else:
                 # faster-whisper before 1.0.2 has no hotwords: the first window gets it, the old way.
                 options["initial_prompt"] = a.every_window
+                given = "prompt"
         segments, info = model.transcribe(wav, **options)
         words = []
         for seg in segments:
@@ -83,6 +86,8 @@ def main():
         **({"revision": a.revision} if a.revision else {}),
         "language": info.language,
         "duration": round(info.duration, 3),
+        # How --every-window reached faster-whisper: "hotwords" (every window) or "prompt" (first window only).
+        **({"everyWindow": given} if given else {}),
         "words": words,
     }
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
