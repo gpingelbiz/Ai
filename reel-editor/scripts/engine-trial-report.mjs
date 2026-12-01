@@ -5,7 +5,9 @@
  *   node scripts/engine-trial-report.mjs [trial.jsonl ...] [--since 2026-11-29] [--json]
  *
  * Reads ~/Reels/.engine-trial/trial.jsonl by default; pass the Mini's copy too (scp it first) for both Macs. Rows
- * scored against the main transcript (Scribe, so MacBook reels; the Mini has no ElevenLabs key) decide it.
+ * scored against the main transcript (Scribe, so MacBook reels; the Mini has no ElevenLabs key) decide it. A reel
+ * counts once (its latest row), and the first line says how many recordings the scored reels come from: 15 clips of
+ * one talk are 15 reels and one recording.
  *
  * The pass bar, set 2026-11-28 from ~/Reels/research/2026-11-28-whisper-metal/RESULTS.md (PASS_BAR):
  *   - enough data: at least 5 scored reels, else "thin";
@@ -29,8 +31,20 @@ const median = (xs) => {
   return s.length % 2 ? s[k] : (s[k - 1] + s[k]) / 2;
 };
 
+/**
+ * One row a reel: a work folder edited again (a clip cut again, a transcript made again with --force) writes a new
+ * row, and only its latest counts. Rows come back oldest first.
+ */
+export function latestPerReel(rows) {
+  const last = new Map();
+  let loose = 0;
+  // A row with no work folder (none is written that way) stands alone.
+  for (const r of [...rows].sort((a, b) => String(a.at).localeCompare(String(b.at)))) last.set(r.workDir ? `${r.mac}\n${r.workDir}` : `\n${loose++}`, r);
+  return [...last.values()].sort((a, b) => String(a.at).localeCompare(String(b.at)));
+}
+
 export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
-  const use = rows.filter((r) => r?.schema === 1 && (!since || r.at >= since));
+  const use = latestPerReel(rows.filter((r) => r?.schema === 1 && (!since || r.at >= since)));
   const scored = use.filter((r) => r.reference && r.engines?.["whisper-cpp"]?.wer != null && r.engines?.["faster-whisper"]?.wer != null);
   const failed = use.filter((r) => r.engines?.["whisper-cpp"]?.error);
   const pick = (engine, key) => scored.map((r) => {
@@ -41,6 +55,8 @@ export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
   const side = (engine) => ({ wer: median(pick(engine, "wer")), cutMs: median(pick(engine, "cutPoints")), captionMs: median(pick(engine, "captionStarts")), seconds: median(pick(engine, "seconds")), clippedWords: clipped(engine) });
   const cpp = side("whisper-cpp"), fw = side("faster-whisper");
   const macs = [...new Set(use.map((r) => r.mac))];
+  // How many recordings the scored reels come from: the clips of one long recording share its room, mic and voice.
+  const recordings = new Set(scored.map((r) => r.from?.recording || r.source)).size;
   const failRate = use.length ? failed.length / use.length : 0;
   const unclipped = scored.filter((r) => !r.engines["whisper-cpp"].clippedWords).length;
   const misses = [];
@@ -54,13 +70,13 @@ export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
   }
   if (failRate >= bar.maxFailRate && failed.length) misses.push(`whisper.cpp failed on ${failed.length} of ${use.length} reels`);
   const verdict = scored.length < bar.minScored ? "thin" : misses.length ? "fail" : "pass";
-  return { verdict, misses, reels: use.length, scored: scored.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), failRate: Math.round(failRate * 1000) / 1000, macs, whisperCpp: cpp, fasterWhisper: fw, holdsUp: verdict === "pass", from: use[0]?.at || null, to: use.at(-1)?.at || null, bar };
+  return { verdict, misses, reels: use.length, scored: scored.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), failRate: Math.round(failRate * 1000) / 1000, macs, recordings, backfilled: use.filter((r) => r.backfill).length, whisperCpp: cpp, fasterWhisper: fw, holdsUp: verdict === "pass", from: use[0]?.at || null, to: use.at(-1)?.at || null, bar };
 }
 
 export function report(s) {
   const pct = (x) => (x == null ? "?" : `${(x * 100).toFixed(1)}%`);
   const lines = [
-    `whisper.cpp week: ${s.reels} reel${s.reels === 1 ? "" : "s"} on ${s.macs.join(" and ") || "no Mac"} (${s.from?.slice(0, 10) || "?"} to ${s.to?.slice(0, 10) || "?"}), ${s.scored} scored against the main transcript`,
+    `whisper.cpp week: ${s.reels} reel${s.reels === 1 ? "" : "s"} on ${s.macs.join(" and ") || "no Mac"} (${s.from?.slice(0, 10) || "?"} to ${s.to?.slice(0, 10) || "?"}), ${s.scored} scored against the main transcript${s.scored ? ` (from ${s.recordings} recording${s.recordings === 1 ? "" : "s"})` : ""}${s.backfilled ? `, ${s.backfilled} heard afterwards from saved footage` : ""}`,
     `  words off:      whisper.cpp ${pct(s.whisperCpp.wer)}   faster-whisper ${pct(s.fasterWhisper.wer)}`,
     `  cut points:     whisper.cpp ${s.whisperCpp.cutMs ?? "?"} ms   faster-whisper ${s.fasterWhisper.cutMs ?? "?"} ms (median distance)`,
     `  caption starts: whisper.cpp ${s.whisperCpp.captionMs ?? "?"} ms   faster-whisper ${s.fasterWhisper.captionMs ?? "?"} ms`,
