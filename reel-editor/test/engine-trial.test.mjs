@@ -139,7 +139,7 @@ import { WHISPER_CPP } from "../src/whisper-cpp.mjs";
 
 const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4, clippedWords: { count: cpp[3] ?? 0, words: [] } }, "faster-whisper": { wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30, clippedWords: { count: fw[3] ?? 0, words: [] } } }, ...extra });
 
-test("the week's report: pass only with 5+ scored reels, words the same or better, timing as tight, no clipped words, few failures", () => {
+test("the week's report: pass only with 5+ scored reels, words the same or better, timing as tight, no more clipped words than today's engine, few failures", () => {
   const days = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"];
   const good = days.map((d) => trialRow(`${d}T10:00:00Z`, [0.05, 60, 50], [0.06, 200, 400, 2]));
   const s = summarize(good);
@@ -153,7 +153,8 @@ test("the week's report: pass only with 5+ scored reels, words the same or bette
   assert.equal(worse({ wer: 0.062 }).verdict, "fail", "more words wrong");
   assert.equal(worse({ cutPoints: { medianMs: 210 } }).verdict, "fail");
   assert.equal(worse({ captionStarts: { medianMs: 450 } }).verdict, "fail");
-  assert.equal(worse({ clippedWords: { count: 1, words: [] } }).verdict, "fail", "one clipped word fails it");
+  assert.equal(worse({ clippedWords: { count: 2, words: [] } }).verdict, "pass", "as many clipped words as today's engine (2 a reel) passes");
+  assert.equal(worse({ clippedWords: { count: 3, words: [] } }).verdict, "fail", "more clipped words than today's engine fails it");
   assert.equal(worse({ clippedWords: undefined }).verdict, "fail", "a scored reel needs its clipped-word count");
   const failure = { schema: 1, at: "2026-12-04T10:00:00Z", mac: "Mini", engines: { "whisper-cpp": { error: "not installed" }, "faster-whisper": {} } };
   assert.equal(summarize([...good, failure]).verdict, "fail", "1 failure in 6 reels is over 5%");
@@ -372,4 +373,31 @@ test("a long recording's transcript keeps the engine that made it, for its clips
   assert.equal(saved.words.length, said.length);
   await makeClips(long, { out: work, planOnly: true, preset: "pingel-pro" }, deps);
   assert.deepEqual(heard, [long], "and a second run reuses the saved words");
+});
+
+import { PASS_BAR } from "../scripts/engine-trial-report.mjs";
+
+test("clipped words: whisper.cpp may clip no more than today's engine on the same scored reels (Greg 2026-12-01)", () => {
+  assert.equal(PASS_BAR.clippedSlack, 0);
+  assert.equal(PASS_BAR.maxClipped, undefined, "the rule is no longer zero");
+  assert.equal(PASS_BAR.werSlack, 0.001, "the words rule is as it was: within 0.1 point");
+  // Five reels, clipped counts per reel for [whisper.cpp, faster-whisper].
+  const week = (pairs, wer = [0.05, 0.06]) => summarize(pairs.map(([c, f], i) => ({ ...trialRow(`2026-12-0${i + 1}T10:00:00Z`, [wer[0], 60, 50, c], [wer[1], 200, 400, f]), workDir: `/v/reel-${i}` })));
+  assert.equal(week([[0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]).verdict, "pass");
+  assert.equal(week([[9, 15], [4, 4], [3, 2], [1, 2], [3, 16]]).verdict, "pass", "20 against 39, the Dec 1 reading, passes this rule");
+  assert.equal(week([[5, 0], [0, 5], [0, 0], [0, 0], [0, 0]]).verdict, "pass", "the totals are compared, not each reel");
+  const over = week([[5, 0], [0, 4], [0, 0], [0, 0], [0, 0]]);
+  assert.equal(over.verdict, "fail");
+  assert.deepEqual(over.misses, ["more clipped words (5 vs 4)"]);
+  assert.match(report(over), /Keep faster-whisper: more clipped words \(5 vs 4\)/);
+  // The other rules still decide: the Dec 1 words-off medians (1.69% against 1.57%) miss the 0.1 point limit.
+  const words = week([[9, 15], [4, 4], [3, 2], [1, 2], [3, 16]], [0.0169, 0.0157]);
+  assert.equal(words.verdict, "fail");
+  assert.deepEqual(words.misses, ["more words wrong (1.7% vs 1.6%)"]);
+  // Both counts are needed on a scored reel, and a reel with no yardstick adds nothing to either side.
+  const rows = [[0, 3], [0, 0], [0, 0], [0, 0], [0, 0]].map(([c, f], i) => ({ ...trialRow(`2026-12-0${i + 1}T10:00:00Z`, [0.05, 60, 50, c], [0.06, 200, 400, f]), workDir: `/v/reel-${i}` }));
+  const noCount = structuredClone(rows); delete noCount[0].engines["faster-whisper"].clippedWords;
+  assert.deepEqual(summarize(noCount).misses, ["1 scored reel without a clipped-word count"]);
+  const unscored = { ...trialRow("2026-12-06T10:00:00Z", [0.05, 60, 50, 50], [0.06, 200, 400, 0]), workDir: "/v/mini-reel", mac: "Mini", reference: null };
+  assert.equal(summarize([...rows, unscored]).verdict, "pass", "a Mini reel (no Scribe key) is not scored, so its counts are not compared");
 });
