@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { WHISPER_CPP, whisperCppArgs, checkModes, versionOk, cppWords, modelOk, whisperCppWords, findWhisperCpp, cliTimeoutMs } from "../src/whisper-cpp.mjs";
+import { WHISPER_CPP, whisperCppArgs, checkModes, versionOk, cppWords, modelOk, whisperCppWords, findWhisperCpp, cliTimeoutMs, cppPrompts, unpunctuated } from "../src/whisper-cpp.mjs";
 import { transcribe } from "../src/transcribe.mjs";
 
 const tmp = (t, prefix = "wcpp-") => {
@@ -78,6 +78,7 @@ test("the pinned places are looked up in order, an env override first", () => {
   assert.ok(cliTimeoutMs(600) >= 400000 && cliTimeoutMs(5) >= 120000);
 });
 
+// transcription: the segments whisper-cli writes, or a function of the prompt it was given (null writes no file).
 function fakes({ log = LOG_OK, code = 0, version = "whisper.cpp version: 1.9.6", transcription = [seg(" Hello", 0, 400, 40), seg(" there.", 400, 900, 60)] } = {}) {
   const calls = [];
   const runImpl = async (cmd, args) => {
@@ -89,7 +90,8 @@ function fakes({ log = LOG_OK, code = 0, version = "whisper.cpp version: 1.9.6",
   const runCli = async (cmd, args, { timeoutMs }) => {
     calls.push([cmd, ...args, `timeout=${timeoutMs}`]);
     const prefix = args[args.indexOf("-of") + 1];
-    if (code === 0) fs.writeFileSync(`${prefix}.json`, JSON.stringify({ transcription }));
+    const heard = typeof transcription === "function" ? transcription(args.includes("--prompt") ? args[args.indexOf("--prompt") + 1] : "") : transcription;
+    if (code === 0 && heard) fs.writeFileSync(`${prefix}.json`, JSON.stringify({ transcription: heard }));
     return { out: "", err: log, code };
   };
   return { calls, runImpl, runCli, find: () => ({ cli: "/bin/whisper-cli", model: "/m.bin", looked: { clis: [], models: [] } }), modelCheck: () => true };
@@ -195,4 +197,94 @@ test("loudness frames come from 16 kHz 16-bit mono PCM", () => {
   assert.equal(f.db.length, 20);
   assert.ok(f.db[0] < -100);
   assert.ok(Math.abs(f.db[15] - -6.02) < 0.1, "half scale is about -6 dBFS");
+});
+
+import { clippedWords } from "../src/engine-trial.mjs";
+
+const TERMS = "Ghost P&L, Five Rooms, GoHighLevel";
+// 45 words, one every 0.4 s, with or without marks.
+const said = (marks) => Array.from({ length: 45 }, (_, i) => seg(` word${marks && i % 9 === 8 ? "." : marks && i % 5 === 4 ? "," : ""}`, i * 400, i * 400 + 300, i * 40 + 10));
+
+test("whisper.cpp is given the dictionary's terms ending in a full stop, never a bare list or nothing", async () => {
+  assert.deepEqual(cppPrompts(TERMS), [`${TERMS}.`, `Okay, here is what we cover today. You will hear these terms: ${TERMS}.`]);
+  assert.equal(cppPrompts(`${TERMS}, `)[0], `${TERMS}.`, "a trailing comma or space is not kept");
+  assert.equal(cppPrompts(`${TERMS}.`)[0], `${TERMS}.`);
+  assert.deepEqual(cppPrompts(""), ["Okay, here is what we cover today."], "with no terms a sentence still sets the style");
+  assert.deepEqual(cppPrompts(), cppPrompts(null));
+  const promptOf = (c) => c[c.indexOf("--prompt") + 1];
+  const f = fakes();
+  const r = await whisperCppWords("take.mp4", { env: {}, prompt: TERMS, ...f });
+  const runs = f.calls.filter((c) => c.includes("-nfa"));
+  assert.equal(runs.length, 1, "a punctuated transcript is heard once");
+  assert.equal(promptOf(runs[0]), `${TERMS}.`);
+  assert.equal(r.meta.prompt, "full-stop"); assert.equal(r.meta.tries, 1);
+  const bare = fakes();
+  await whisperCppWords("take.mp4", { env: {}, ...bare });
+  assert.equal(promptOf(bare.calls.find((c) => c.includes("-nfa"))), "Okay, here is what we cover today.");
+});
+
+test("no punctuation means 40 words or more with under 3% of them ending in a mark", () => {
+  const w = (n, marked) => Array.from({ length: n }, (_, i) => ({ text: i < marked ? "word." : "word" }));
+  assert.equal(unpunctuated(w(39, 0)), false, "a short take can have none");
+  assert.equal(unpunctuated(w(40, 0)), true);
+  assert.equal(unpunctuated(w(40, 1)), true, "one mark in 40 words is 2.5%");
+  assert.equal(unpunctuated(w(100, 2)), true);
+  assert.equal(unpunctuated(w(100, 3)), false);
+  assert.equal(unpunctuated(w(60, 5)), false, "slow speech in long sentences still has a few");
+  assert.equal(unpunctuated([{ text: 'word."' }, { text: "word)," }, { text: "word?" }, ...w(37, 0)]), false, "a mark inside a closing quote or bracket counts");
+  assert.equal(unpunctuated([]), false); assert.equal(unpunctuated(null), false);
+});
+
+test("a transcript with no punctuation is heard once more, with the terms after a sentence, and the punctuated one is kept", async () => {
+  const prompts = [];
+  const f = fakes({ transcription: (prompt) => { prompts.push(prompt); return said(prompt.startsWith("Okay,")); } });
+  const r = await whisperCppWords("take.mp4", { env: {}, prompt: TERMS, ...f });
+  assert.deepEqual(prompts, cppPrompts(TERMS), "first the terms with a full stop, then the sentence");
+  assert.equal(r.words.length, 45);
+  assert.equal(unpunctuated(r.words), false);
+  assert.equal(r.words[4].text, "word,"); assert.equal(r.words[8].text, "word.");
+  assert.equal(r.meta.tries, 2, "and the run says it took two");
+});
+
+test("whisper.cpp refuses words that have no punctuation on every try, so the caller falls back", async () => {
+  const twice = fakes({ transcription: () => said(false) });
+  await assert.rejects(whisperCppWords("x", { env: {}, prompt: TERMS, ...twice }), /wrote 45 words with no punctuation on 2 tries/);
+  assert.equal(twice.calls.filter((c) => c.includes("-nfa")).length, 2);
+  const once = fakes({ transcription: () => said(false) });
+  await assert.rejects(whisperCppWords("x", { env: {}, ...once }), /wrote 45 words with no punctuation$/, "with no terms there is one try");
+  // A second try that writes nothing is not read as the first one's file.
+  let n = 0;
+  await assert.rejects(whisperCppWords("x", { env: {}, prompt: TERMS, ...fakes({ transcription: () => (n++ ? null : said(false)) }) }), /wrote no words/);
+  // Through the engine: the reel is still transcribed, by faster-whisper, and the words file says why.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wcpp-punct-"));
+  try {
+    const py = path.join(dir, "python"), out = path.join(dir, "words.json");
+    fs.writeFileSync(py, `#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\nprintf '%s' '[{"text":"Hello.","start":0,"end":0.5}]' > "$2"\n`, { mode: 0o755 });
+    const saved = { py: process.env.REEL_PYTHON, rt: process.env.REEL_RUNTIME };
+    process.env.REEL_PYTHON = py; delete process.env.REEL_RUNTIME;
+    try {
+      const words = await transcribe("take.mp4", { engine: "whisper-cpp", out, prompt: TERMS }, { whisperCpp: (input, o) => whisperCppWords(input, { ...o, env: {}, ...fakes({ transcription: () => said(false) }) }) });
+      assert.deepEqual(words.map((w) => w.text), ["Hello."]);
+      const kept = JSON.parse(fs.readFileSync(out, "utf8"));
+      assert.equal(kept.engine, "faster-whisper");
+      assert.match(kept.fallbackFrom.why, /no punctuation/);
+    } finally {
+      if (saved.py == null) delete process.env.REEL_PYTHON; else process.env.REEL_PYTHON = saved.py;
+      if (saved.rt != null) process.env.REEL_RUNTIME = saved.rt;
+    }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("why it is refused: without its commas a repeated phrase is cut as false starts (a team call, 2026-12-01)", () => {
+  const mk = (rows) => rows.map(([text, start, end]) => ({ text, start, end }));
+  // The main transcript, and whisper.cpp's words for the same 4 seconds as it wrote them with the bare-list prompt.
+  const main = mk([["all", 1.07, 1.15], ["the", 1.17, 1.23], ["time", 1.27, 1.41], ["because", 1.45, 2.09], ["we", 2.15, 2.21], ["kind", 2.25, 2.35], ["of", 2.39, 2.45], ["start,", 2.51, 2.71], ["we", 2.77, 2.83], ["kind", 2.87, 2.99], ["of", 3.01, 3.07], ["stop,", 3.13, 3.33], ["we", 3.39, 3.43], ["kind", 3.49, 3.59], ["of", 3.61, 3.67], ["start,", 3.73, 3.89], ["we", 3.93, 3.99], ["kind", 4.03, 4.15], ["of", 4.17, 4.23], ["stop.", 4.29, 4.51]]);
+  const bare = [["all", 1.04, 1.12], ["the", 1.14, 1.26], ["time", 1.26, 1.47], ["because", 1.57, 1.72], ["we", 2.1, 2.18], ["kind", 2.22, 2.3], ["of", 2.32, 2.4], ["start", 2.54, 2.64], ["we", 2.72, 2.8], ["kind", 2.86, 2.94], ["of", 2.94, 3.02], ["stop", 3.16, 3.26], ["we", 3.34, 3.42], ["kind", 3.48, 3.56], ["of", 3.56, 3.64], ["start", 3.74, 3.82], ["we", 3.88, 3.96], ["kind", 4.0, 4.12], ["of", 4.12, 4.26], ["stop", 4.3, 4.42], ["and", 4.42, 4.56]];
+  const marks = { 7: "start,", 11: "stop,", 15: "start,", 19: "stop." };
+  const cut = (rows) => clippedWords({ words: mk(rows), reference: main, duration: 6, cuts: { silence: "medium", badTakes: true, fillers: true, pad: 0.12 } });
+  const lost = cut(bare);
+  assert.ok(lost.count >= 12, `the cut plan from the bare words takes ${lost.count} words the main transcript keeps`);
+  assert.deepEqual(lost.words.slice(1, 5).map((x) => x.word), ["we", "kind", "of", "start,"]);
+  // The same words at the same times with their four marks back: nothing is taken.
+  assert.equal(cut(bare.map(([t, s, e], i) => [marks[i] || t, s, e])).count, 0);
 });

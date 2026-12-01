@@ -18,6 +18,10 @@ import { run } from "./util.mjs";
  * real reels (2026-11-28) its cut plan matched Scribe's closely and no cut took part of a word
  * (~/Reels/research/2026-11-28-whisper-metal/listen).
  *
+ * Punctuation: at times Whisper writes a whole clip with no commas, full stops or capitals. The prompt moves the
+ * odds, so the dictionary's terms are given ending in a full stop, and a transcript that still comes back without
+ * punctuation is heard once more and then refused (cppPrompts, unpunctuated). faster-whisper's prompt is untouched.
+ *
  * Pinned on Greg's two Macs only: whisper.cpp 1.9.6 (Homebrew formula `whisper.cpp`, pinned, on the Mini; a static
  * Metal build from tag v1.9.6 by scripts/build-whisper-cpp.sh on the MacBook) and the ggml large-v3-turbo model by
  * sha256. Client kits never use it (REEL_CLIENT_MODE=1 refuses), and any failure falls back to faster-whisper.
@@ -77,6 +81,31 @@ export function sha256File(file) {
     while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(n === buf.length ? buf : buf.subarray(0, n));
   } finally { fs.closeSync(fd); }
   return h.digest("hex");
+}
+
+const LEAD = "Okay, here is what we cover today.";
+
+/**
+ * The prompts whisper-cli is tried with, in order, from the dictionary's terms ("Ghost P&L, Five Rooms, …").
+ * Whisper writes in the style of the text before it. On 59 saved reels (2026-12-01,
+ * ~/Reels/research/2026-11-28-whisper-metal/NOTES-2026-12-01-punctuation.md) the terms as a bare list lost every
+ * comma and full stop on 5 reels, no prompt at all on 10, a sentence with no terms on 2, and the terms ending in a
+ * full stop, or after a sentence, on none. So: the terms with a full stop first, then the terms after a sentence.
+ * With no terms there is only the sentence.
+ */
+export function cppPrompts(terms = "") {
+  const t = String(terms || "").trim().replace(/[\s.,;:]+$/, "");
+  return t ? [`${t}.`, `${LEAD} You will hear these terms: ${t}.`] : [LEAD];
+}
+
+/**
+ * No punctuation: 40 words or more with under 3% of them ending in a mark (speech as transcribed has 7 to 25%). Such
+ * words give captions with no sentences, and the cutter takes a repeated phrase ("we kind of start, we kind of
+ * stop, we kind of start") for false starts and cuts it: 12 words on one clip of a team call.
+ */
+export function unpunctuated(words, { minWords = 40, share = 0.03 } = {}) {
+  if (!words || words.length < minWords) return false;
+  return words.filter((w) => /[.,!?;:]["')\]]*$/.test(String(w.text || "").trim())).length / words.length < share;
 }
 
 /** The exact command: beam 5, one word per segment, DTW token times, flash attention off. */
@@ -180,8 +209,8 @@ export function trimEnds(words, frames, { below = 24, overRoom = 6, quiet = 0.15
 
 /**
  * Transcribe with the pinned whisper.cpp. Throws (with the reason) when it cannot run as pinned: client mode, no
- * whisper-cli, wrong version, wrong model, a failed run, the wrong modes in its log, or no words. The caller falls
- * back to faster-whisper.
+ * whisper-cli, wrong version, wrong model, a failed run, the wrong modes in its log, no words, or words with no
+ * punctuation on every try. The caller falls back to faster-whisper.
  */
 /** Run with a time limit: past it the process is killed and the call fails (so a hang falls back too). */
 export function runLimited(cmd, args, { timeoutMs, spawnImpl = spawn } = {}) {
@@ -218,15 +247,21 @@ export async function whisperCppWords(input, { language = "en", prompt = "", env
     await runImpl("ffmpeg", ["-nostdin", "-y", "-loglevel", "error", "-i", input, "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", wav], { capture: true });
     const t0 = Date.now();
     const audioSeconds = Math.max(0, (fs.statSync(wav).size - 44) / 32000); // 16 kHz, 16-bit, mono
-    const r = await runCli(cli, whisperCppArgs({ model, wav, prefix, language, prompt }), { timeoutMs: cliTimeoutMs(audioSeconds) });
-    if (r.code !== 0) throw new Error(`whisper-cli exited ${r.code}: ${String(r.err).trim().split("\n").at(-1)}`);
-    const modes = checkModes(r.err);
-    const file = `${prefix}.json`;
-    if (!fs.existsSync(file)) throw new Error("whisper-cli wrote no words");
-    let words = cppWords(JSON.parse(fs.readFileSync(file, "utf8")));
-    words = trimEnds(words, pcmFrames(fs.readFileSync(wav)));
-    if (!words.length) throw new Error("whisper-cli heard no words");
-    return { words, meta: { engine: "whisper-cpp", version: WHISPER_CPP.version, model: `${WHISPER_CPP.model.file} (sha256 ${WHISPER_CPP.model.sha256.slice(0, 8)})`, ...modes, startShift: WHISPER_CPP.startShift, seconds: Math.round((Date.now() - t0) / 100) / 10 } };
+    const file = `${prefix}.json`, frames = pcmFrames(fs.readFileSync(wav));
+    let words = [], modes = null, tries = 0;
+    for (const p of cppPrompts(prompt)) {
+      tries++;
+      fs.rmSync(file, { force: true }); // a try that writes nothing must not be read as the one before it
+      const r = await runCli(cli, whisperCppArgs({ model, wav, prefix, language, prompt: p }), { timeoutMs: cliTimeoutMs(audioSeconds) });
+      if (r.code !== 0) throw new Error(`whisper-cli exited ${r.code}: ${String(r.err).trim().split("\n").at(-1)}`);
+      modes = checkModes(r.err);
+      if (!fs.existsSync(file)) throw new Error("whisper-cli wrote no words");
+      words = trimEnds(cppWords(JSON.parse(fs.readFileSync(file, "utf8"))), frames);
+      if (!words.length) throw new Error("whisper-cli heard no words");
+      if (!unpunctuated(words)) break;
+    }
+    if (unpunctuated(words)) throw new Error(`whisper-cli wrote ${words.length} words with no punctuation${tries > 1 ? ` on ${tries} tries` : ""}`);
+    return { words, meta: { engine: "whisper-cpp", version: WHISPER_CPP.version, model: `${WHISPER_CPP.model.file} (sha256 ${WHISPER_CPP.model.sha256.slice(0, 8)})`, ...modes, startShift: WHISPER_CPP.startShift, prompt: "full-stop", tries, seconds: Math.round((Date.now() - t0) / 100) / 10 } };
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
