@@ -13,7 +13,10 @@
  *   - enough data: at least 5 scored reels, else "thin";
  *   - words: whisper.cpp's median word error rate the same or better (no more than 0.1 point above faster-whisper's);
  *   - timing: its median cut-point and caption-start distances no larger than faster-whisper's;
- *   - clipped words: none (a silence cut from its words taking part of a word that today's cut plan keeps);
+ *   - clipped words: no more than faster-whisper's on the same scored reels (a clipped word is a silence cut from an
+ *     engine's words taking part of a word that today's cut plan keeps). Until 2026-12-01 the rule was none at all.
+ *     On the first 23 scored reels whisper.cpp had 20 and faster-whisper 39, 17 of them at the same words, so zero
+ *     was a bar today's engine could not meet either. Greg 2026-12-01: "Yes, change it". No other rule changed.
  *   - failures: whisper.cpp failed on under 5% of all trial reels, both Macs.
  * "pass" means whisper.cpp becomes the local engine in Greg's presets only (pingel-brand `transcribe.localEngine`).
  */
@@ -22,7 +25,8 @@ import os from "node:os";
 import path from "node:path";
 import { isMain } from "../src/util.mjs";
 
-export const PASS_BAR = Object.freeze({ minScored: 5, werSlack: 0.001, maxClipped: 0, maxFailRate: 0.05 });
+// clippedSlack: how many more clipped words than faster-whisper whisper.cpp may have over the scored reels (none).
+export const PASS_BAR = Object.freeze({ minScored: 5, werSlack: 0.001, clippedSlack: 0, maxFailRate: 0.05 });
 
 const median = (xs) => {
   const s = xs.filter((x) => x != null && Number.isFinite(x)).sort((a, b) => a - b);
@@ -58,14 +62,15 @@ export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
   // How many recordings the scored reels come from: the clips of one long recording share its room, mic and voice.
   const recordings = new Set(scored.map((r) => r.from?.recording || r.source)).size;
   const failRate = use.length ? failed.length / use.length : 0;
-  const unclipped = scored.filter((r) => !r.engines["whisper-cpp"].clippedWords).length;
+  // The two counts are compared, so a scored reel needs both.
+  const unclipped = scored.filter((r) => !r.engines["whisper-cpp"].clippedWords || !r.engines["faster-whisper"].clippedWords).length;
   const misses = [];
   if (scored.length < bar.minScored) misses.push(`only ${scored.length} scored reel${scored.length === 1 ? "" : "s"} (at least ${bar.minScored} needed)`);
   else {
     if (!(cpp.wer <= fw.wer + bar.werSlack)) misses.push(`more words wrong (${(cpp.wer * 100).toFixed(1)}% vs ${(fw.wer * 100).toFixed(1)}%)`);
     if (!(cpp.cutMs <= fw.cutMs)) misses.push(`cut points further off (${cpp.cutMs} vs ${fw.cutMs} ms)`);
     if (!(cpp.captionMs <= fw.captionMs)) misses.push(`caption starts further off (${cpp.captionMs} vs ${fw.captionMs} ms)`);
-    if (cpp.clippedWords > bar.maxClipped) misses.push(`${cpp.clippedWords} clipped word${cpp.clippedWords === 1 ? "" : "s"}`);
+    if (!(cpp.clippedWords <= fw.clippedWords + bar.clippedSlack)) misses.push(`more clipped words (${cpp.clippedWords} vs ${fw.clippedWords})`);
     if (unclipped) misses.push(`${unclipped} scored reel${unclipped === 1 ? "" : "s"} without a clipped-word count`);
   }
   if (failRate >= bar.maxFailRate && failed.length) misses.push(`whisper.cpp failed on ${failed.length} of ${use.length} reels`);
