@@ -6,6 +6,7 @@ import { log, warn } from "../util.mjs";
 import path from "node:path";
 import { readJSONSafe } from "./shared.mjs";
 import { clippedWords, recordTrial, scorable } from "../engine-trial.mjs";
+import { localDetails } from "./words.mjs";
 
 /**
  * Second opinion: a different transcription engine hears the same audio, and where the two disagree goes on the
@@ -60,7 +61,7 @@ export async function finishTrial({ early, input, primaryEngine, workDir, extra 
     } else {
       const localIsSecond = primaryEngine !== "faster-whisper";
       const localWords = localIsSecond ? await early.second : early.primaryRaw;
-      local = { engine: "faster-whisper", words: localWords || null, seconds: localIsSecond ? early.secondSeconds ?? null : early.primarySeconds ?? null };
+      local = { engine: "faster-whisper", words: localWords || null, seconds: localIsSecond ? early.secondSeconds ?? null : early.primarySeconds ?? null, ...localDetails(path.join(workDir, localIsSecond ? "words-second.json" : "words.json")) };
       reference = localIsSecond && early.primaryRaw?.length ? { engine: primaryEngine, words: early.primaryRaw } : null;
     }
     if (reference && early.trialCuts) {

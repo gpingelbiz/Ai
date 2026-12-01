@@ -209,7 +209,7 @@ test("whisper.cpp is given the dictionary's terms ending in a full stop, never a
   assert.deepEqual(cppPrompts(TERMS), [`${TERMS}.`, `Okay, here is what we cover today. You will hear these terms: ${TERMS}.`]);
   assert.equal(cppPrompts(`${TERMS}, `)[0], `${TERMS}.`, "a trailing comma or space is not kept");
   assert.equal(cppPrompts(`${TERMS}.`)[0], `${TERMS}.`);
-  assert.deepEqual(cppPrompts(""), ["Okay, here is what we cover today."], "with no terms a sentence still sets the style");
+  assert.deepEqual(cppPrompts(""), ["Okay, here is what we cover today.", "Okay, here is what we cover today. Let's get started."], "with no terms a sentence still sets the style");
   assert.deepEqual(cppPrompts(), cppPrompts(null));
   const promptOf = (c) => c[c.indexOf("--prompt") + 1];
   const f = fakes();
@@ -251,7 +251,7 @@ test("whisper.cpp refuses words that have no punctuation on every try, so the ca
   await assert.rejects(whisperCppWords("x", { env: {}, prompt: TERMS, ...twice }), /wrote 45 words with no punctuation on 2 tries/);
   assert.equal(twice.calls.filter((c) => c.includes("-nfa")).length, 2);
   const once = fakes({ transcription: () => said(false) });
-  await assert.rejects(whisperCppWords("x", { env: {}, ...once }), /wrote 45 words with no punctuation$/, "with no terms there is one try");
+  await assert.rejects(whisperCppWords("x", { env: {}, ...once }), /wrote 45 words with no punctuation on 2 tries$/, "with no terms it is heard with two sentences");
   // A second try that writes nothing is not read as the first one's file.
   let n = 0;
   await assert.rejects(whisperCppWords("x", { env: {}, prompt: TERMS, ...fakes({ transcription: () => (n++ ? null : said(false)) }) }), /wrote no words/);

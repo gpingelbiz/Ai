@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Word-level transcription with faster-whisper (CPU, int8).
 
-Usage: python3 transcribe_words.py INPUT -o words.json [--model small] [--lang en] [--prompt "Ghost P&L, ..."]
+Usage: python3 transcribe_words.py INPUT -o words.json [--model small] [--lang en] [--every-window "Ghost P&L, ... ."]
 Writes {"engine","model","language","duration","words":[{"text","start","end","prob"}]}.
 """
 import argparse
@@ -20,6 +20,9 @@ def main():
     p.add_argument("--revision", default=None)
     p.add_argument("--lang", default="en")
     p.add_argument("--prompt", default="")
+    # Like --prompt, but given to every 30 s window, not only the first. With --prompt alone the later windows of a
+    # reel get nothing (condition_on_previous_text is off), and Whisper at times writes those with no punctuation.
+    p.add_argument("--every-window", default="")
     p.add_argument("--device", default=os.environ.get("REEL_WHISPER_DEVICE", "cpu"))
     p.add_argument("--compute", default=os.environ.get("REEL_WHISPER_COMPUTE", "int8"))
     a = p.parse_args()
@@ -45,8 +48,7 @@ def main():
                 allow_patterns=["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"],
             )
         model = WhisperModel(model_path, device=a.device, compute_type=a.compute)
-        segments, info = model.transcribe(
-            wav,
+        options = dict(
             language=a.lang or None,
             vad_filter=True,
             beam_size=5,
@@ -54,6 +56,14 @@ def main():
             initial_prompt=a.prompt or None,
             condition_on_previous_text=False,
         )
+        if a.every_window:
+            import inspect
+            if "hotwords" in inspect.signature(model.transcribe).parameters:
+                options["hotwords"] = a.every_window
+            else:
+                # faster-whisper before 1.0.2 has no hotwords: the first window gets it, the old way.
+                options["initial_prompt"] = a.every_window
+        segments, info = model.transcribe(wav, **options)
         words = []
         for seg in segments:
             for w in seg.words or []:
