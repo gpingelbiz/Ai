@@ -126,23 +126,29 @@ export async function makeClips(input, opts = {}, deps = {}) {
   const workDir = ensureDir(path.resolve(opts.out || path.join("videos", `${name}-clips`)));
   const preset = loadPreset(opts.preset);
   const dict = loadDictionary(opts.dictionary);
-  const meta = await probe(input);
+  const meta = await (deps.probe || probe)(input);
   const count = clipCount(opts.count, meta.duration);
   log(`clips: ${r3(meta.duration)}s source, up to ${count} reels → ${workDir}`);
 
   // 1. One transcript for the whole recording.
   const wordsPath = path.join(workDir, "words.json");
   let words;
+  // The engine that made the transcript goes with each clip's words: the whisper.cpp week scores the two local
+  // engines against a clip's words only when another engine (Scribe) made them.
+  let wordsEngine = null;
   if (fs.existsSync(wordsPath) && !opts.force) {
-    words = readJSON(wordsPath).words;
+    const saved = readJSON(wordsPath);
+    words = saved.words;
+    wordsEngine = saved.engine || null;
     log(`reusing ${wordsPath} (${words.length} words)`);
   } else {
     const local = localEngineOf(preset);
     const eng = resolveEngine(preset.transcribe.engine, process.env, local);
     log(`transcribing with ${engineLabel(eng, preset.transcribe.model)}…`);
-    words = await transcribe(input, { engine: preset.transcribe.engine, localEngine: local, model: preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: wordsPath, hyperframesBin: hyperframesBin() });
+    words = await (deps.transcribe || transcribe)(input, { engine: preset.transcribe.engine, localEngine: local, model: preset.transcribe.model, language: preset.transcribe.language, prompt: (dict.terms || []).slice(0, 40).join(", "), out: wordsPath, hyperframesBin: hyperframesBin() });
+    try { wordsEngine = readJSON(wordsPath).engine || null; } catch {}
     words = applyCorrections(words, dict.corrections);
-    writeJSON(wordsPath, { source: input, words });
+    writeJSON(wordsPath, { source: input, engine: wordsEngine, words });
   }
   if (!words.length) throw new Error("nothing was said in this recording");
 
@@ -240,7 +246,7 @@ export async function makeClips(input, opts = {}, deps = {}) {
       }
     }
     const tPath = path.join(dir, "transcript.json");
-    writeJSON(tPath, { source: editSrc, words: clipWords });
+    writeJSON(tPath, { source: editSrc, engine: wordsEngine, words: clipWords });
     try {
       const r = await runEdit(editSrc, { ...opts, only: undefined, out: path.join(dir, "edit"), title: `${name}-${i + 1}`, transcript: tPath, clipSource: { input, start: c.start, end: c.end, snapped: !!c.snapped, ...(multi ? { keeps: c.keeps } : {}) }, hook: opts.autoHook ? undefined : c.hook || undefined, force: false, count: undefined, planOnly: undefined, ...(mirrored === undefined ? {} : { mirrored }) });
       results.push({ ...c, failed: undefined, output: r.output, workDir: r.workDir });

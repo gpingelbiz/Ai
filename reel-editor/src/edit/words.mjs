@@ -7,6 +7,7 @@ import path from "node:path";
 import { readJSONSafe } from "./shared.mjs";
 import { engineLabel, localEngineOf, resolveEngine, secondEngine } from "../review.mjs";
 import { sceneAt } from "../stitch-scenes.mjs";
+import { alreadyRecorded } from "../engine-trial.mjs";
 
 /**
  * Words: the transcript of the recording. A transcript given with --transcript is imported; a saved words.json from
@@ -26,6 +27,9 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
   if (opts.transcript) {
     words = importTranscript(path.resolve(opts.transcript));
     log(`imported ${words.length} words from ${opts.transcript}`);
+    // The whisper.cpp week on a reel that comes with its words (a clip of a long recording): nothing is transcribed
+    // here, so both local engines hear the clip itself and are scored against the words it came with.
+    if (meta.hasAudio && words.length && trialOn(preset, opts)) startGivenTrial(early, { dict, input, meta, opts, preset, reference: { engine: transcriptEngine(opts.transcript), words }, svc, workDir });
   } else if (fs.existsSync(wordsPath) && !opts.force && sameSource(readJSONSafe(wordsPath), input)) {
     const saved = readJSONSafe(wordsPath);
     words = saved.words;
@@ -54,8 +58,7 @@ export async function wordsStep({ dict, input, meta, opts, preset, sourceScenes,
     if (trialOn(preset, opts) && (eng === "faster-whisper" || other === "faster-whisper")) {
       log("engine trial: whisper.cpp hears it too, recorded only (alongside)…");
       early.shadow = startShadow(svc, input, { language: preset.transcribe.language, prompt, out: path.join(workDir, "words-whisper-cpp.json") });
-      // What the trial needs to cut the reel the way the edit would (src/edit/cut-plan.mjs).
-      early.trialCuts = { duration: meta.duration, cuts: { ...preset.cuts, ...(opts.clipSource ? { endHold: Math.max(preset.cuts?.endHold || 0, 0.5 + 1 / (meta.fps || 30)) } : {}) } };
+      early.trialCuts = trialCuts(meta, preset, opts);
     }
     const t0 = Date.now();
     words = await svc.transcribe(input, {
@@ -97,11 +100,56 @@ const secs = (t) => Math.round((Date.now() - t) / 100) / 10;
 /**
  * The whisper.cpp week runs only on a preset that asks for it, never in a client kit, and REEL_ENGINE_TRIAL=0 stops
  * it. Inside the test runner it is off unless a test sets REEL_ENGINE_TRIAL=1, so test edits never land in the week.
+ * Every edit asks this, whichever way its words arrive: transcribed here (the reel, B-roll, Runway and stitch
+ * folders) or given to it (each clip of a long recording, `reel edit --transcript`). Words reused from an earlier edit
+ * of the same file were recorded by that edit.
  */
 export function trialOn(preset, opts = {}, env = process.env) {
   if (env.REEL_ENGINE_TRIAL === "0" || env.REEL_CLIENT_MODE === "1" || opts.noVerify) return false;
   if (env.NODE_TEST_CONTEXT && env.REEL_ENGINE_TRIAL !== "1") return false;
   return preset.transcribe?.shadowEngine === "whisper-cpp";
+}
+
+/** What the trial needs to cut the reel the way the edit would (src/edit/cut-plan.mjs). */
+export const trialCuts = (meta, preset, opts = {}) => ({ duration: meta.duration, cuts: { ...preset.cuts, ...(opts.clipSource ? { endHold: Math.max(preset.cuts?.endHold || 0, 0.5 + 1 / (meta.fps || 30)) } : {}) } });
+
+/** The engine a saved transcript names (words.json, a clip's transcript.json); null for an .srt or a bare word list. */
+export function transcriptEngine(file) {
+  if (!/\.json$/i.test(String(file))) return null;
+  try { return JSON.parse(fs.readFileSync(path.resolve(file), "utf8")).engine || null; } catch { return null; }
+}
+
+/**
+ * The whisper.cpp week on a reel whose words were given to the edit: whisper.cpp and faster-whisper both start on the
+ * footage now, and `reference` ({ engine, words }: the given words and the engine that made them) is what they are
+ * scored against in the second-opinion step. A work folder that already recorded this very file is left alone
+ * unless --force. Returns whether the engines were started.
+ */
+export function startGivenTrial(early, { dict = {}, input, meta, opts = {}, preset, reference, svc, workDir }) {
+  if (!opts.force && alreadyRecorded(workDir, input)) {
+    log("engine trial: this footage is already recorded for the whisper.cpp week");
+    return false;
+  }
+  const prompt = (dict.terms || []).slice(0, 40).join(", ");
+  log("engine trial: whisper.cpp and faster-whisper hear this footage too, recorded only (alongside)…");
+  early.shadow = startShadow(svc, input, { language: preset.transcribe.language, prompt, out: path.join(workDir, "words-whisper-cpp.json") });
+  early.trialLocal = startLocal(svc, input, { model: preset.transcribe.verifyModel || preset.transcribe.model, language: preset.transcribe.language, prompt, out: path.join(workDir, "words-faster-whisper.json") });
+  early.trialReference = reference;
+  early.trialCuts = trialCuts(meta, preset, opts);
+  early.trialExtra = { transcript: "given", givenBy: reference?.engine || null, ...(opts.clipSource ? { from: { recording: opts.clipSource.input, start: opts.clipSource.start, end: opts.clipSource.end } } : {}) };
+  return true;
+}
+
+/**
+ * faster-whisper alongside, for the trial only, as a promise that always resolves: its words (also saved to `out`) or
+ * the reason it failed. It is watched, so a transcriber that writes its words and then hangs cannot hold the edit.
+ */
+export function startLocal(svc, input, { model, language, prompt, out }) {
+  const t = Date.now();
+  return Promise.resolve()
+    .then(() => svc.transcribe(input, { engine: "faster-whisper", model, language, prompt, out, hyperframesBin: hyperframesBin(), watch: true, timeoutMs: 300000 }))
+    .then((words) => ({ engine: "faster-whisper", words, seconds: secs(t) }))
+    .catch((e) => ({ engine: "faster-whisper", error: String(e.message).split("\n")[0], seconds: secs(t) }));
 }
 
 /** whisper.cpp alongside, as a promise that always resolves: its words (also saved to `out`) or the reason it failed. */

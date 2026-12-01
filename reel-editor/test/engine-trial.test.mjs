@@ -192,3 +192,184 @@ test("the MacBook build script pins the same whisper.cpp and model as the adapte
   assert.equal(v("MODEL_SHA"), WHISPER_CPP.model.sha256);
   assert.equal(v("MODEL_URL"), WHISPER_CPP.model.url);
 });
+
+import { alreadyRecorded, scorable } from "../src/engine-trial.mjs";
+import { transcriptEngine } from "../src/edit/words.mjs";
+import { latestPerReel } from "../scripts/engine-trial-report.mjs";
+import { reelsIn, backfillOne } from "../scripts/engine-trial-backfill.mjs";
+
+// A reel that arrives with its words: a clip of a long recording (src/clips.mjs writes transcript.json beside it).
+function givenSetup(t, { engine = "elevenlabs", local, shadow } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trial-given-")), workDir = path.join(dir, "clip-1", "edit"), input = path.join(dir, "clip-1", "source.mp4"), transcript = path.join(dir, "clip-1", "transcript.json");
+  fs.mkdirSync(workDir, { recursive: true }); fs.writeFileSync(input, "the clip's footage");
+  fs.writeFileSync(transcript, JSON.stringify({ source: input, ...(engine ? { engine } : {}), words: ref }));
+  const saved = { log: process.env.REEL_ENGINE_TRIAL_LOG, on: process.env.REEL_ENGINE_TRIAL };
+  process.env.REEL_ENGINE_TRIAL_LOG = path.join(dir, "trial.jsonl");
+  process.env.REEL_ENGINE_TRIAL = "1";
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    if (saved.log == null) delete process.env.REEL_ENGINE_TRIAL_LOG; else process.env.REEL_ENGINE_TRIAL_LOG = saved.log;
+    if (saved.on == null) delete process.env.REEL_ENGINE_TRIAL; else process.env.REEL_ENGINE_TRIAL = saved.on;
+  });
+  const calls = [];
+  const svc = {
+    transcribe: local || (async (file, { engine: e, out, watch }) => { calls.push(`${e}${watch ? " watched" : ""}`); fs.writeFileSync(out, JSON.stringify({ engine: e, words: late })); return late; }),
+    whisperCpp: shadow || (async () => { calls.push("whisper-cpp"); return { words: close, meta: { engine: "whisper-cpp", seconds: 1.2 } }; }),
+    audioEnvelope: async () => ({ step: 0.02, db: [] }),
+  };
+  const preset = { name: "pingel-pro", transcribe: { engine: "auto", model: "m", verify: true, shadowEngine: "whisper-cpp" }, cuts: { audioGuard: false } };
+  const opts = { transcript, clipSource: { input: "/raw-long/talk.mp4", start: 100, end: 103 } };
+  const run = async (more = {}) => {
+    const r = await wordsStep({ dict: { corrections: [] }, input, meta: { hasAudio: true, duration: 3, fps: 30 }, opts: { ...opts, ...more }, preset, sourceScenes: null, svc, workDir });
+    const s = await secondOpinionStep({ dict: { corrections: [] }, early: r.early, input, opts: { ...opts, ...more }, preset, primaryEngine: r.primaryEngine, reusedWords: r.reusedWords, svc, words: r.words, workDir });
+    return { ...r, ...s };
+  };
+  const rows = () => (fs.existsSync(path.join(dir, "trial.jsonl")) ? fs.readFileSync(path.join(dir, "trial.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  return { run, calls, workDir, dir, input, rows, svc, preset, transcript };
+}
+
+test("a clip of a long recording arrives with its words: both local engines hear the clip and are scored against them", async (t) => {
+  const { run, calls, workDir, rows, input } = givenSetup(t);
+  const { words, review } = await run();
+  assert.deepEqual(calls.sort(), ["faster-whisper watched", "whisper-cpp"], "nothing else is transcribed, and faster-whisper cannot hang the edit");
+  assert.deepEqual(words, ref, "the clip keeps the words it came with");
+  assert.equal(review, null, "an edit given its words has no second opinion, as before");
+  const [row] = rows();
+  assert.equal(rows().length, 1, "the 15 clips of Nov 30 left no row at all");
+  assert.equal(row.reference, "elevenlabs");
+  assert.deepEqual(row.from, { recording: "/raw-long/talk.mp4", start: 100, end: 103 }, "which recording the clip was cut from");
+  assert.equal(row.transcript, "given");
+  assert.equal(row.source, input);
+  assert.equal(row.engines["whisper-cpp"].cutPoints.medianMs, 20);
+  assert.equal(row.engines["faster-whisper"].cutPoints.medianMs, 400);
+  assert.equal(row.engines["whisper-cpp"].clippedWords.count, 0, "a scored reel carries its clipped-word count");
+  assert.equal(summarize([row, row, row, row, row].map((r, i) => ({ ...r, workDir: `${r.workDir}-${i}` }))).scored, 5, "the week's report counts these rows");
+  for (const f of ["engine-trial.json", "words-whisper-cpp.json", "words-faster-whisper.json"]) assert.ok(fs.existsSync(path.join(workDir, f)), f);
+  assert.ok(!fs.existsSync(path.join(workDir, "words-second.json")), "the trial's faster-whisper words are not a second opinion");
+});
+
+test("given words are a yardstick only when an engine other than the two made them", async (t) => {
+  assert.equal(scorable("elevenlabs"), true);
+  for (const e of ["faster-whisper", "whisper-cpp", "hyperframes", null, undefined, ""]) assert.equal(scorable(e), false, String(e));
+  for (const engine of ["faster-whisper", null]) {
+    const { run, rows, transcript } = givenSetup(t, { engine });
+    assert.equal(transcriptEngine(transcript), engine);
+    await run();
+    const [row] = rows();
+    assert.equal(row.reference, null, "the Mini's clips (no Scribe key) and a hand-made transcript are recorded without a score");
+    assert.equal(row.givenBy, engine);
+    assert.equal(row.engines["whisper-cpp"].wer, undefined);
+    assert.equal(row.engines["whisper-cpp"].hypWords, close.length);
+    assert.equal(row.agreement, 0.1429, "how far the two agree is still kept");
+  }
+  assert.equal(transcriptEngine("/x/words.srt"), null);
+  assert.equal(transcriptEngine("/nowhere/words.json"), null);
+});
+
+test("a clip edited again from the same cut is not heard twice; a clip cut again is", async (t) => {
+  const { run, calls, rows, input, workDir } = givenSetup(t);
+  await run();
+  assert.equal(alreadyRecorded(workDir, input), true);
+  await run();
+  assert.equal(calls.length, 2, "reel clips --only 6 on the same footage starts no engine");
+  assert.equal(rows().length, 1);
+  await run({ force: true });
+  assert.equal(rows().length, 2, "--force hears it again");
+  fs.writeFileSync(input, "the clip, cut again, is a different file");
+  assert.equal(alreadyRecorded(workDir, input), false);
+  await run();
+  assert.equal(rows().length, 3);
+  assert.equal(latestPerReel(rows()).length, 1, "and the week counts the reel once, by its latest row");
+  assert.equal(alreadyRecorded("/nonexistent/dir/for/sure", input), false);
+});
+
+test("a failure of either engine on a given-words reel is recorded, never thrown, and a failed run is tried again", async (t) => {
+  const a = givenSetup(t, { shadow: async () => { throw new Error("whisper-cli is not installed (looked in /x)"); } });
+  const { words } = await a.run();
+  assert.equal(words.length, ref.length);
+  assert.match(a.rows()[0].engines["whisper-cpp"].error, /not installed/);
+  assert.equal(a.rows()[0].engines["faster-whisper"].wer, 0);
+  assert.equal(summarize(a.rows()).failed.length, 1, "it counts as a whisper.cpp failure in the week");
+  assert.equal(alreadyRecorded(a.workDir, a.input), false, "so the next edit of this clip hears it again");
+  const b = givenSetup(t, { local: async () => { throw new Error("python3 exited 1\ntraceback"); } });
+  await b.run();
+  assert.equal(b.rows()[0].engines["faster-whisper"].error, "python3 exited 1");
+  assert.equal(summarize(b.rows()).scored, 0, "a reel with one engine missing is not scored");
+  assert.equal(summarize(b.rows()).failed.length, 0, "and is not a whisper.cpp failure");
+});
+
+test("given words never start the trial off Greg's preset, in a client kit, with --no-verify or with the switch off", async (t) => {
+  for (const [name, change] of [["client preset", (s) => { delete s.preset.transcribe.shadowEngine; }], ["--no-verify", () => ({ noVerify: true })], ["REEL_ENGINE_TRIAL=0", () => { process.env.REEL_ENGINE_TRIAL = "0"; }], ["client kit", () => { process.env.REEL_CLIENT_MODE = "1"; }]]) {
+    const s = givenSetup(t);
+    const before = process.env.REEL_CLIENT_MODE;
+    try {
+      const more = change(s) || {};
+      await s.run(more);
+      assert.deepEqual(s.calls, [], name);
+      assert.equal(s.rows().length, 0, name);
+    } finally { if (before == null) delete process.env.REEL_CLIENT_MODE; else process.env.REEL_CLIENT_MODE = before; process.env.REEL_ENGINE_TRIAL = "1"; }
+  }
+});
+
+test("the week's report counts a reel once and says how many recordings the scored reels come from", () => {
+  const row = (at, workDir, recording) => ({ ...trialRow(at, [0.05, 60, 50], [0.06, 200, 400]), workDir, ...(recording ? { from: { recording, start: 0, end: 30 } } : { source: `${workDir}/take.mp4` }) });
+  const clips = Array.from({ length: 15 }, (_, i) => row(`2026-12-01T10:${String(i).padStart(2, "0")}:00Z`, `/v/talk-clips/clip-${i + 1}/edit`, "/raw-long/talk.mp4"));
+  const s = summarize(clips);
+  assert.equal(s.scored, 15); assert.equal(s.recordings, 1);
+  assert.match(report(s), /15 scored against the main transcript \(from 1 recording\)/);
+  const again = { ...clips[5], at: "2026-12-01T12:00:00Z", engines: { ...clips[5].engines, "whisper-cpp": { ...clips[5].engines["whisper-cpp"], clippedWords: { count: 1, words: [] } } } };
+  assert.equal(summarize([...clips, again]).reels, 15, "a clip cut again replaces its earlier row");
+  assert.equal(summarize([...clips, again]).verdict, "fail", "and the latest row is the one that counts");
+  const mixed = summarize([...clips, row("2026-12-02T09:00:00Z", "/v/img-1", null), { ...row("2026-12-02T10:00:00Z", "/v/img-2", null), backfill: true }]);
+  assert.equal(mixed.recordings, 3); assert.equal(mixed.backfilled, 1);
+  assert.match(report(mixed), /from 3 recordings\), 1 heard afterwards from saved footage/);
+});
+
+test("backfill: the reels of a clips folder are heard from their saved footage with the same code as an edit", async (t) => {
+  const { svc, calls, dir, workDir, input, rows } = givenSetup(t, { engine: null });
+  fs.writeFileSync(path.join(dir, "clips.json"), JSON.stringify({ source: "/raw-long/talk.mp4", clips: [{ start: 100, end: 103 }, { start: 200, end: 230 }] }));
+  fs.writeFileSync(path.join(workDir, "plan.json"), JSON.stringify({ preset: "pingel-pro" }));
+  const found = reelsIn(dir, { referenceEngine: "elevenlabs" });
+  assert.equal(found.length, 1, "clip 2 has no saved words, so it is left out");
+  assert.equal(found[0].reference.engine, "elevenlabs", "a folder that names no engine takes the one read from its log");
+  assert.equal(found[0].input, input);
+  assert.deepEqual(found[0].clipSource, { input: "/raw-long/talk.mp4", start: 100, end: 103 });
+  const probeless = { ...svc };
+  const row = await backfillOne(found[0], { svc: probeless, env: { REEL_ENGINE_TRIAL: "1" }, probe: async () => ({ hasAudio: true, duration: 3, fps: 30 }) });
+  assert.deepEqual(calls.sort(), ["faster-whisper watched", "whisper-cpp"]);
+  assert.equal(row.backfill, true);
+  assert.ok(row.madeAt, "when the reel was edited");
+  assert.equal(row.reference, "elevenlabs");
+  assert.equal(row.from.recording, "/raw-long/talk.mp4");
+  assert.equal(rows().length, 1);
+  assert.equal(await backfillOne(found[0], { svc: probeless, env: { REEL_ENGINE_TRIAL: "1" }, probe: async () => ({ hasAudio: true, duration: 3, fps: 30 }) }), null, "a second pass records nothing new");
+  assert.equal(rows().length, 1);
+  assert.equal(await backfillOne({ ...found[0], input: path.join(dir, "gone.mp4") }, { svc: probeless, env: { REEL_ENGINE_TRIAL: "1" } }), null, "footage that is gone is skipped");
+  // A plain edit folder: its own words.json names the footage and the engine.
+  const plain = path.join(dir, "img-1"); fs.mkdirSync(plain);
+  fs.writeFileSync(path.join(plain, "words.json"), JSON.stringify({ source: input, engine: "elevenlabs", words: ref }));
+  assert.deepEqual(reelsIn(plain).map((r) => [r.workDir, r.reference.engine, r.clipSource]), [[plain, "elevenlabs", null]]);
+  assert.deepEqual(reelsIn(path.join(dir, "nothing-here")), []);
+});
+
+import { makeClips } from "../src/clips.mjs";
+
+test("a long recording's transcript keeps the engine that made it, for its clips to name", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "trial-clips-")), work = path.join(dir, "talk-clips"), long = path.join(dir, "talk.mp4");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(work); fs.writeFileSync(long, "a long recording");
+  const said = Array.from({ length: 8 }, (_, s) => "Most coaches guess their numbers every month.".split(" ").map((text, i) => w(text, 1 + s * 3.4 + i * 0.4, 1.3 + s * 3.4 + i * 0.4))).flat();
+  fs.writeFileSync(path.join(work, "clips.json"), JSON.stringify({ source: long, clips: [{ start: 0.75, end: 28.3, hook: "Most coaches guess" }] }));
+  const heard = [];
+  const deps = {
+    probe: async () => ({ duration: 80, width: 1080, height: 1920, fps: 30, hasAudio: true }),
+    transcribe: async (file, { out }) => { heard.push(file); fs.writeFileSync(out, JSON.stringify({ engine: "elevenlabs", model: "scribe", words: said })); return said; },
+  };
+  const first = await makeClips(long, { out: work, planOnly: true, preset: "pingel-pro" }, deps);
+  assert.equal(first.clips.length, 1);
+  const saved = JSON.parse(fs.readFileSync(path.join(work, "words.json"), "utf8"));
+  assert.equal(saved.engine, "elevenlabs", "until 2026-12-01 the engine was dropped when the words were saved");
+  assert.equal(saved.words.length, said.length);
+  await makeClips(long, { out: work, planOnly: true, preset: "pingel-pro" }, deps);
+  assert.deepEqual(heard, [long], "and a second run reuses the saved words");
+});

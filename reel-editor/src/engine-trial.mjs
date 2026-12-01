@@ -11,8 +11,35 @@ import { planCuts, guardSilenceCuts, fitWordsToSound } from "./cuts.mjs";
  * starts (a new sentence or after a 0.5 s pause). Each reel writes engine-trial.json and one line to
  * ~/Reels/.engine-trial/trial.jsonl; scripts/engine-trial-report.mjs reads the week. Same scoring as
  * ~/Reels/research/2026-11-28-whisper-metal/score.py.
+ *
+ * A clip of a long recording arrives with its words already cut from the recording's transcript, so nothing is
+ * transcribed in its edit and, until 2026-12-01, nothing was recorded: 15 clips on Nov 30 left no row. Now both local
+ * engines hear the clip's own footage and are scored against the words it came with (src/edit/words.mjs).
  */
 export const TRIAL_LOG = (env = process.env, home = os.homedir()) => env.REEL_ENGINE_TRIAL_LOG || path.join(home, "Reels/.engine-trial/trial.jsonl");
+
+/**
+ * A transcript can be the yardstick only when neither local engine made it: ElevenLabs Scribe today. A transcript
+ * with no engine named (typed by hand, an .srt) has no word times to trust, so it is no yardstick either.
+ */
+export const LOCAL_ENGINES = Object.freeze(["faster-whisper", "whisper-cpp", "hyperframes"]);
+export const scorable = (engine) => Boolean(engine) && !LOCAL_ENGINES.includes(engine);
+
+const statOf = (file) => {
+  try { const st = fs.statSync(file); return { size: st.size, mtimeMs: Math.round(st.mtimeMs) }; } catch { return null; }
+};
+
+/**
+ * This work folder already holds a trial of this very file (same path, size and modified time). A clip edited again
+ * from the same cut (`reel clips --only 6`) is not heard twice; a clip cut again is.
+ */
+export function alreadyRecorded(workDir, source) {
+  try {
+    const row = JSON.parse(fs.readFileSync(path.join(workDir, "engine-trial.json"), "utf8"));
+    const now = statOf(source);
+    return Boolean(row?.source === source && row.sourceStat && now && row.sourceStat.size === now.size && row.sourceStat.mtimeMs === now.mtimeMs && row.engines?.["whisper-cpp"] && !row.engines["whisper-cpp"].error);
+  } catch { return false; }
+}
 
 export function tokens(words) {
   const out = [];
@@ -130,8 +157,9 @@ export function agreement(a, b) {
 /**
  * Score and record one reel. Never throws: a trial problem is a warning, and the edit carries on unchanged.
  * local / shadow: { engine, words, seconds, meta?, error? }; reference: { engine, words } or null.
+ * extra: more to keep on the row, such as `from` (the recording and window a clip was cut from) or `backfill`.
  */
-export function recordTrial({ workDir, source, reference, local, shadow, log = () => {}, warn = () => {}, env = process.env, now = new Date(), host = os.hostname() }) {
+export function recordTrial({ workDir, source, reference, local, shadow, extra = null, log = () => {}, warn = () => {}, env = process.env, now = new Date(), host = os.hostname() }) {
   try {
     const row = {
       schema: 1,
@@ -139,6 +167,8 @@ export function recordTrial({ workDir, source, reference, local, shadow, log = (
       mac: host,
       workDir,
       source,
+      sourceStat: statOf(source),
+      ...(extra || {}),
       reference: reference?.words?.length ? reference.engine : null,
       engines: {},
     };
@@ -162,6 +192,7 @@ export function trialLine(row, localName = "faster-whisper", shadowName = "whisp
   const a = row.engines[localName] || {}, b = row.engines[shadowName] || {};
   if (b.error) return `engine trial: whisper.cpp failed (${b.error}); ${localName} took ${a.seconds ?? "?"} s`;
   const pct = (x) => (x == null ? "?" : `${(x * 100).toFixed(1)}%`);
+  if (a.error) return `engine trial: ${localName} failed (${a.error}); whisper.cpp took ${b.seconds ?? "?"} s`;
   const head = `engine trial: whisper.cpp ${b.seconds ?? "?"} s vs ${localName} ${a.seconds ?? "?"} s`;
   if (!row.reference) return `${head}; the two agree on ${pct(row.agreement == null ? null : 1 - row.agreement)} of words (no main transcript to score against)`;
   const clip = b.clippedWords ? `; clipped words ${b.clippedWords.count} vs ${a.clippedWords?.count ?? "?"}` : "";
