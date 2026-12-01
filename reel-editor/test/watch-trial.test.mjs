@@ -139,3 +139,24 @@ test("an ordinary reel through the real CLI, the way the watcher first runs it, 
   assert.match(again.stdout, /reusing .*words\.json/);
   assert.equal(f.rows().length, 1);
 });
+
+test("the watcher runs the editor beside it when `reel` is not on its PATH (the Mac Mini's watcher)", (t) => {
+  const f = setup(t);
+  // The Mini: ~/.reel/env.sh exists, so the job keeps the PATH launchd gave it, and `reel` is linked somewhere else.
+  fs.mkdirSync(path.join(f.home, ".reel"), { recursive: true });
+  fs.writeFileSync(path.join(f.home, ".reel", "env.sh"), "");
+  fs.rmSync(path.join(f.home, ".local", "bin", "reel"));
+  const raw = path.join(f.reels, "raw-long"), recording = path.join(raw, "Team talk.mp4"), work = path.join(f.reels, "videos", "team-talk-clips");
+  fs.mkdirSync(raw, { recursive: true }); fs.mkdirSync(work, { recursive: true });
+  fs.writeFileSync(recording, "a long recording");
+  fs.writeFileSync(path.join(work, "words.json"), JSON.stringify({ source: recording, engine: "elevenlabs", words: talk(1, 8) }));
+  fs.writeFileSync(path.join(work, "clips.json"), JSON.stringify({ source: recording, clips: [{ start: 0.75, end: 28.3, hook: "Most coaches *guess*", why: "the claim", score: 90 }] }));
+  const env = { ...f.env, REEL_WATCH_RAW_LONG: raw, REEL_WATCH_ARGS: "--no-render --no-hook --no-cuts --no-zooms --no-layout" };
+  const r = spawnSync("/bin/bash", [path.join(PKG_ROOT, "scripts/watch-folder.sh")], { env, encoding: "utf8", timeout: 240000 });
+  const said = f.watchLog();
+  assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}\n${said}`);
+  assert.doesNotMatch(said, /command not found/, "before this, the job stopped here and the clip got a failure note");
+  assert.match(said, / done {2}.*Clips 1 \(0 clips\)/, said);
+  assert.ok(!fs.existsSync(`${recording} - why it failed.txt`));
+  assert.equal(f.rows().length, 1, "and the clip is recorded for the whisper.cpp week");
+});
