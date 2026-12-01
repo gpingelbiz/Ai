@@ -137,7 +137,8 @@ import { clippedWords } from "../src/engine-trial.mjs";
 import { localEngineOf, resolveEngine, secondEngine } from "../src/review.mjs";
 import { WHISPER_CPP } from "../src/whisper-cpp.mjs";
 
-const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4, clippedWords: { count: cpp[3] ?? 0, words: [] } }, "faster-whisper": { wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30, clippedWords: { count: fw[3] ?? 0, words: [] } } }, ...extra });
+// Each reel has 2,000 words unless a test says otherwise, so a rate of 0.05 is 100 wrong words.
+const trialRow = (at, cpp, fw, extra = {}) => ({ schema: 1, at, mac: "MacBook", reference: "elevenlabs", engines: { "whisper-cpp": { refWords: cpp[4] ?? 2000, wer: cpp[0], cutPoints: { medianMs: cpp[1] }, captionStarts: { medianMs: cpp[2] }, seconds: 4, clippedWords: { count: cpp[3] ?? 0, words: [] } }, "faster-whisper": { refWords: fw[4] ?? 2000, wer: fw[0], cutPoints: { medianMs: fw[1] }, captionStarts: { medianMs: fw[2] }, seconds: 30, clippedWords: { count: fw[3] ?? 0, words: [] } } }, ...extra });
 
 test("the week's report: pass only with 5+ scored reels, words the same or better, timing as tight, no more clipped words than today's engine, few failures", () => {
   const days = ["2026-11-29", "2026-11-30", "2026-12-01", "2026-12-02", "2026-12-03"];
@@ -390,14 +391,59 @@ test("clipped words: whisper.cpp may clip no more than today's engine on the sam
   assert.equal(over.verdict, "fail");
   assert.deepEqual(over.misses, ["more clipped words (5 vs 4)"]);
   assert.match(report(over), /Keep faster-whisper: more clipped words \(5 vs 4\)/);
-  // The other rules still decide: the Dec 1 words-off medians (1.69% against 1.57%) miss the 0.1 point limit.
-  const words = week([[9, 15], [4, 4], [3, 2], [1, 2], [3, 16]], [0.0169, 0.0157]);
+  // The other rules still decide: 2.0% of the words wrong against 1.5% is over the 0.1 point limit.
+  const words = week([[9, 15], [4, 4], [3, 2], [1, 2], [3, 16]], [0.02, 0.015]);
   assert.equal(words.verdict, "fail");
-  assert.deepEqual(words.misses, ["more words wrong (1.7% vs 1.6%)"]);
+  assert.deepEqual(words.misses, ["more words wrong (2.0% vs 1.5% of all words)"]);
   // Both counts are needed on a scored reel, and a reel with no yardstick adds nothing to either side.
   const rows = [[0, 3], [0, 0], [0, 0], [0, 0], [0, 0]].map(([c, f], i) => ({ ...trialRow(`2026-12-0${i + 1}T10:00:00Z`, [0.05, 60, 50, c], [0.06, 200, 400, f]), workDir: `/v/reel-${i}` }));
   const noCount = structuredClone(rows); delete noCount[0].engines["faster-whisper"].clippedWords;
   assert.deepEqual(summarize(noCount).misses, ["1 scored reel without a clipped-word count"]);
   const unscored = { ...trialRow("2026-12-06T10:00:00Z", [0.05, 60, 50, 50], [0.06, 200, 400, 0]), workDir: "/v/mini-reel", mac: "Mini", reference: null };
   assert.equal(summarize([...rows, unscored]).verdict, "pass", "a Mini reel (no Scribe key) is not scored, so its counts are not compared");
+});
+
+test("words: wrong words are counted over all the words of the scored reels, not as a per-reel median (Greg 2026-12-01)", () => {
+  assert.equal(PASS_BAR.werOver, "all words");
+  assert.equal(PASS_BAR.werSlack, 0.001, "still within 0.1 point");
+  assert.equal(PASS_BAR.clippedSlack, 0, "and no other rule moved");
+  assert.equal(PASS_BAR.minScored, 5); assert.equal(PASS_BAR.maxFailRate, 0.05);
+  // One row a reel: [words said, whisper.cpp's rate, faster-whisper's rate].
+  const week = (reels) => summarize(reels.map(([n, c, f], i) => ({ ...trialRow(`2026-12-01T10:${String(i).padStart(2, "0")}:00Z`, [c, 60, 50, 0, n], [f, 200, 400, 0, n]), workDir: `/v/reel-${i}` })));
+  // Four short clips where whisper.cpp has one more word wrong, and one long reel where it has far fewer.
+  const ahead = week([[100, 0.03, 0.02], [100, 0.03, 0.02], [100, 0.03, 0.02], [100, 0.03, 0.02], [600, 0.01, 0.03]]);
+  assert.equal(ahead.verdict, "pass", "18 wrong words against 26 of 1,000 passes, though its median reel is worse");
+  assert.deepEqual([ahead.whisperCpp.wrongWords, ahead.fasterWhisper.wrongWords, ahead.whisperCpp.words], [18, 26, 1000]);
+  assert.deepEqual([ahead.whisperCpp.wer, ahead.fasterWhisper.wer], [0.018, 0.026]);
+  assert.deepEqual([ahead.whisperCpp.werPerReel, ahead.fasterWhisper.werPerReel], [0.03, 0.02], "the medians stay in the summary");
+  assert.match(report(ahead), /words off: +whisper\.cpp 1\.8% \(18\) +faster-whisper 2\.6% \(26\) of all 1,000 words\n/);
+  assert.match(report(ahead), /per reel: +whisper\.cpp 3\.0% +faster-whisper 2\.0% \(median words off, for information only\)/);
+  // And the other way round: a better median does not carry a worse count.
+  const behind = week([[100, 0.01, 0.02], [100, 0.01, 0.02], [100, 0.01, 0.02], [100, 0.01, 0.02], [600, 0.05, 0.02]]);
+  assert.equal(behind.verdict, "fail");
+  assert.deepEqual(behind.misses, ["more words wrong (3.4% vs 2.0% of all words)"]);
+  assert.match(report(behind), /Keep faster-whisper: more words wrong \(3\.4% vs 2\.0% of all words\)/);
+  // The limit is 0.1 point of all the words: 1 more wrong word in 1,000 is inside it, 2 more are not.
+  const even = [[200, 0.02, 0.02], [200, 0.02, 0.02], [200, 0.02, 0.02], [200, 0.02, 0.02]];
+  assert.equal(week([...even, [200, 0.025, 0.02]]).verdict, "pass", "21 against 20 of 1,000");
+  assert.equal(week([...even, [200, 0.03, 0.02]]).verdict, "fail", "22 against 20 of 1,000");
+  // The 23 reels in the log on Dec 1 (15 clips of the Nov 30 call, 8 of IMG_4766): the reading the rule was changed on.
+  const dec1 = week([[151, 0.0132, 0.0132], [169, 0.0296, 0.0237], [156, 0.0385, 0.0449], [157, 0.0127, 0.0064], [225, 0.0489, 0.0489], [190, 0.0211, 0.0053], [138, 0.0145, 0.0145], [158, 0.0253, 0.0253], [143, 0.021, 0.035], [146, 0, 0.0068], [118, 0.0085, 0.0085], [177, 0.0226, 0.0282], [126, 0.0079, 0.0079], [147, 0, 0], [71, 0, 0], [118, 0.0169, 0.0169], [127, 0.0157, 0.0157], [86, 0.0233, 0.0465], [89, 0, 0], [164, 0.0427, 0.0671], [131, 0.0153, 0.0153], [101, 0.0297, 0.0495], [167, 0.0299, 0.0299]]);
+  assert.deepEqual([dec1.whisperCpp.wrongWords, dec1.fasterWhisper.wrongWords, dec1.whisperCpp.words], [68, 76, 3255]);
+  assert.deepEqual([dec1.whisperCpp.werPerReel, dec1.fasterWhisper.werPerReel], [0.0169, 0.0157], "the medians that missed the old rule by 0.02 point");
+  assert.equal(dec1.verdict, "pass");
+  assert.match(report(dec1), /words off: +whisper\.cpp 2\.1% \(68\) +faster-whisper 2\.3% \(76\) of all 3,255 words\n/);
+  // A scored reel with no word count is left out of the sum and said so; it does not count toward the five.
+  const six = [[100, 0.03, 0.02], [100, 0.03, 0.02], [100, 0.03, 0.02], [100, 0.03, 0.02], [600, 0.01, 0.03], [500, 0.2, 0]].map(([n, c, f], i) => ({ ...trialRow(`2026-12-01T11:0${i}:00Z`, [c, 60, 50, 0, n], [f, 200, 400, 0, n]), workDir: `/v/more-${i}` }));
+  assert.equal(summarize(six).verdict, "fail", "with its count, the sixth reel fails the week");
+  delete six[5].engines["faster-whisper"].refWords;
+  const left = summarize(six);
+  assert.equal(left.uncounted, 1); assert.equal(left.scored, 6);
+  assert.deepEqual([left.whisperCpp.wrongWords, left.whisperCpp.words], [18, 1000], "neither engine's side of that reel is added");
+  assert.equal(left.verdict, "pass");
+  assert.match(report(left), /of all 1,000 words; 1 scored reel left out, no word count\n/);
+  const thin = summarize(six.slice(1));
+  assert.equal(thin.verdict, "thin", "four reels with a word count are too few, though five are scored");
+  assert.deepEqual(thin.misses, ["only 4 of the 5 scored reels have a word count (at least 5 needed)"]);
+  assert.match(report(thin), /Verdict: thin\. Keep faster-whisper: only 4 of the 5 scored reels have a word count/);
 });
