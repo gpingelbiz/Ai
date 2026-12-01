@@ -58,6 +58,12 @@ if [ ! -f "$HOME/.reel/env.sh" ] && [ -f "$HOME/.zshrc" ]; then
   done < <(grep -E '^export (REEL_|ELEVENLABS_|RUNWAY_|PEXELS_|PIXABAY_|PRODUCER_|PATH=)' "$HOME/.zshrc" 2>/dev/null || true)
 fi
 export PRODUCER_BROWSER_GPU_MODE="${PRODUCER_BROWSER_GPU_MODE:-hardware}"
+# `reel` is not always on this PATH. Once ~/.reel/env.sh exists the PATH is left as launchd gave it, and on the Mac
+# Mini that leaves out the folder `reel` is linked in: every drop there would have stopped at "reel: command not
+# found" (found 2026-12-01; its last drop was Oct 22). The editor beside this script is the one to run then.
+if ! command -v reel >/dev/null 2>&1 && [ -f "$HERE/../bin/reel.mjs" ]; then
+  reel() { node "$HERE/../bin/reel.mjs" "$@"; }
+fi
 
 REELS="${REEL_WATCH_ROOT:-$HOME/Reels}"
 DONE="${REEL_WATCH_DONE:-$REELS/done}"
