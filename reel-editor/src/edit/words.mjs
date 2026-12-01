@@ -140,6 +140,11 @@ export function startGivenTrial(early, { dict = {}, input, meta, opts = {}, pres
   return true;
 }
 
+/** How faster-whisper ran, from the words file it saved: `{ meta: { prompt, tries, noPunctuation? } }`, or nothing. */
+export function localDetails(file) {
+  try { const d = JSON.parse(fs.readFileSync(file, "utf8")).fasterWhisper; return d ? { meta: d } : {}; } catch { return {}; }
+}
+
 /**
  * faster-whisper alongside, for the trial only, as a promise that always resolves: its words (also saved to `out`) or
  * the reason it failed. It is watched, so a transcriber that writes its words and then hangs cannot hold the edit.
@@ -148,7 +153,7 @@ export function startLocal(svc, input, { model, language, prompt, out }) {
   const t = Date.now();
   return Promise.resolve()
     .then(() => svc.transcribe(input, { engine: "faster-whisper", model, language, prompt, out, hyperframesBin: hyperframesBin(), watch: true, timeoutMs: 300000 }))
-    .then((words) => ({ engine: "faster-whisper", words, seconds: secs(t) }))
+    .then((words) => ({ engine: "faster-whisper", words, seconds: secs(t), ...localDetails(out) }))
     .catch((e) => ({ engine: "faster-whisper", error: String(e.message).split("\n")[0], seconds: secs(t) }));
 }
 

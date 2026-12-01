@@ -5,6 +5,7 @@ import path from "node:path";
 import { run, writeJSON, r3, PKG_ROOT } from "./util.mjs";
 import { hyperframesBin as localHyperframes } from "./render.mjs";
 import { WHISPER_CPP, whisperCppWords } from "./whisper-cpp.mjs";
+import { marked, speechPrompts, unpunctuated } from "./speech-prompt.mjs";
 
 const PY_SCRIPT = path.join(PKG_ROOT, "scripts", "transcribe_words.py");
 
@@ -198,10 +199,30 @@ export async function transcribe(input, { engine = "auto", model = "large-v3-tur
     const python = process.env.REEL_PYTHON || "python3";
     const pin = whisperPin();
     if (pin) model = pin.model;
-    const pyArgs = [PY_SCRIPT, input, "-o", out, "--model", model, "--lang", language, "--prompt", prompt, ...(pin ? ["--revision", pin.revision] : [])];
-    if (watch && out) { fs.rmSync(out, { force: true }); await runWatched(python, pyArgs, { out, timeoutMs }); }
-    else await run(python, pyArgs);
-    words = normalizeWords(JSON.parse(fs.readFileSync(out, "utf8")));
+    const hear = async (said, file) => {
+      const pyArgs = [PY_SCRIPT, input, "-o", file, "--model", model, "--lang", language, "--every-window", said, ...(pin ? ["--revision", pin.revision] : [])];
+      if (watch && out) { fs.rmSync(file, { force: true }); await runWatched(python, pyArgs, { out: file, timeoutMs }); }
+      else await run(python, pyArgs);
+      return normalizeWords(JSON.parse(fs.readFileSync(file, "utf8")));
+    };
+    // The terms end in a full stop (src/speech-prompt.mjs). Words with no punctuation are heard once more with the
+    // next wording, and the better of the two is kept: this is the last engine there is, so it never refuses.
+    const [first, second] = speechPrompts(prompt);
+    words = await hear(first, out);
+    let tries = 1;
+    if (unpunctuated(words)) {
+      tries = 2;
+      const again = `${out}.again.json`;
+      try {
+        const more = await hear(second, again);
+        if (marked(more) / Math.max(1, more.length) > marked(words) / words.length) words = more;
+      } catch (e) {
+        console.warn(`[reel] warning: faster-whisper could not hear it a second time (${String(e.message).split("\n")[0]})`);
+      } finally { fs.rmSync(again, { force: true }); }
+    }
+    const bare = unpunctuated(words);
+    if (bare) console.warn(`[reel] warning: faster-whisper wrote ${words.length} words with no punctuation on ${tries} tries; the captions will have no sentences, so read them before posting`);
+    extra = { ...extra, fasterWhisper: { prompt: "full-stop", tries, ...(bare ? { noPunctuation: true } : {}) } };
   } else if (engine === "elevenlabs") {
     const { scribe } = await import("./elevenlabs.mjs");
     words = await scribe(input, { language });

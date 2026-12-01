@@ -95,7 +95,11 @@ export function summarize(rows, { since = null, bar = PASS_BAR } = {}) {
   }
   if (failRate >= bar.maxFailRate && failed.length) misses.push(`whisper.cpp failed on ${failed.length} of ${use.length} reels`);
   const verdict = counted.length < bar.minScored ? "thin" : misses.length ? "fail" : "pass";
-  return { verdict, misses, reels: use.length, scored: scored.length, uncounted: scored.length - counted.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), failRate: Math.round(failRate * 1000) / 1000, macs, recordings, backfilled: use.filter((r) => r.backfill).length, whisperCpp: cpp, fasterWhisper: fw, holdsUp: verdict === "pass", from: use[0]?.at || null, to: use.at(-1)?.at || null, bar };
+  // Information only: since 2026-12-01 both engines get their terms ending in a full stop (src/speech-prompt.mjs),
+  // whisper.cpp from Ai#240 and faster-whisper from the PR after it. Rows heard that way say so.
+  const heardNew = (engine) => scored.filter((r) => r.engines[engine].meta?.prompt === "full-stop").length;
+  const prompted = { whisperCpp: heardNew("whisper-cpp"), fasterWhisper: heardNew("faster-whisper") };
+  return { verdict, misses, reels: use.length, scored: scored.length, prompted, uncounted: scored.length - counted.length, failed: failed.map((r) => ({ at: r.at, mac: r.mac, why: r.engines["whisper-cpp"].error })), failRate: Math.round(failRate * 1000) / 1000, macs, recordings, backfilled: use.filter((r) => r.backfill).length, whisperCpp: cpp, fasterWhisper: fw, holdsUp: verdict === "pass", from: use[0]?.at || null, to: use.at(-1)?.at || null, bar };
 }
 
 export function report(s) {
@@ -108,6 +112,7 @@ export function report(s) {
     `  caption starts: whisper.cpp ${s.whisperCpp.captionMs ?? "?"} ms   faster-whisper ${s.fasterWhisper.captionMs ?? "?"} ms`,
     `  clipped words:  whisper.cpp ${s.whisperCpp.clippedWords}   faster-whisper ${s.fasterWhisper.clippedWords}`,
     `  time:           whisper.cpp ${s.whisperCpp.seconds ?? "?"} s   faster-whisper ${s.fasterWhisper.seconds ?? "?"} s (median per reel)`,
+    `  prompt ending in a full stop (since 2026-12-01): whisper.cpp ${s.prompted.whisperCpp} of ${s.scored} scored reels, faster-whisper ${s.prompted.fasterWhisper} of ${s.scored}`,
     `  whisper.cpp failed to run: ${s.failed.length} of ${s.reels}${s.failed.length ? ` (${s.failed.map((f) => `${f.at.slice(0, 10)} ${f.mac}: ${f.why}`).join("; ")})` : ""}`,
     s.verdict === "pass" ? "  Verdict: pass. Make whisper.cpp the local engine in Greg's presets only."
       : `  Verdict: ${s.verdict}. Keep faster-whisper: ${s.misses.join("; ")}.`,

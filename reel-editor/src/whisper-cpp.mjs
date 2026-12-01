@@ -4,6 +4,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { run } from "./util.mjs";
+import { speechPrompts, unpunctuated } from "./speech-prompt.mjs";
 
 /**
  * whisper.cpp on Metal as Greg's local speech engine (Greg 2026-11-28: "Ok do it"; test in
@@ -20,7 +21,7 @@ import { run } from "./util.mjs";
  *
  * Punctuation: at times Whisper writes a whole clip with no commas, full stops or capitals. The prompt moves the
  * odds, so the dictionary's terms are given ending in a full stop, and a transcript that still comes back without
- * punctuation is heard once more and then refused (cppPrompts, unpunctuated). faster-whisper's prompt is untouched.
+ * punctuation is heard once more and then refused (src/speech-prompt.mjs, shared with faster-whisper since 12-01).
  *
  * Pinned on Greg's two Macs only: whisper.cpp 1.9.6 (Homebrew formula `whisper.cpp`, pinned, on the Mini; a static
  * Metal build from tag v1.9.6 by scripts/build-whisper-cpp.sh on the MacBook) and the ggml large-v3-turbo model by
@@ -83,30 +84,9 @@ export function sha256File(file) {
   return h.digest("hex");
 }
 
-const LEAD = "Okay, here is what we cover today.";
-
-/**
- * The prompts whisper-cli is tried with, in order, from the dictionary's terms ("Ghost P&L, Five Rooms, …").
- * Whisper writes in the style of the text before it. On 59 saved reels (2026-12-01,
- * ~/Reels/research/2026-11-28-whisper-metal/NOTES-2026-12-01-punctuation.md) the terms as a bare list lost every
- * comma and full stop on 5 reels, no prompt at all on 10, a sentence with no terms on 2, and the terms ending in a
- * full stop, or after a sentence, on none. So: the terms with a full stop first, then the terms after a sentence.
- * With no terms there is only the sentence.
- */
-export function cppPrompts(terms = "") {
-  const t = String(terms || "").trim().replace(/[\s.,;:]+$/, "");
-  return t ? [`${t}.`, `${LEAD} You will hear these terms: ${t}.`] : [LEAD];
-}
-
-/**
- * No punctuation: 40 words or more with under 3% of them ending in a mark (speech as transcribed has 7 to 25%). Such
- * words give captions with no sentences, and the cutter takes a repeated phrase ("we kind of start, we kind of
- * stop, we kind of start") for false starts and cuts it: 12 words on one clip of a team call.
- */
-export function unpunctuated(words, { minWords = 40, share = 0.03 } = {}) {
-  if (!words || words.length < minWords) return false;
-  return words.filter((w) => /[.,!?;:]["')\]]*$/.test(String(w.text || "").trim())).length / words.length < share;
-}
+/** The prompts whisper-cli is tried with, in order, and the no-punctuation check (src/speech-prompt.mjs). */
+export const cppPrompts = speechPrompts;
+export { unpunctuated };
 
 /** The exact command: beam 5, one word per segment, DTW token times, flash attention off. */
 export function whisperCppArgs({ model, wav, prefix, language = "en", prompt = "", threads = 8 }) {
