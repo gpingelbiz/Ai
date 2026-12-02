@@ -188,8 +188,16 @@ export function mergeOverrides(preset, o = {}) {
   if (o.brollEngine) {
     // A preset that is not a Runway preset (a client's brand, from the Runway drop folder) gets the pingel-runway
     // timing and budget under its own look, instead of the 2-second still timing.
-    if (o.brollEngine === "runway" && p.broll.engine !== "runway") Object.assign(p.broll, runwayTiming());
+    if (o.brollEngine === "runway" && p.broll.engine !== "runway") {
+      // The look's own still settings stay with it, for the reel where Runway places nothing (runwayFallback).
+      const stills = { ...p.broll };
+      Object.assign(p.broll, runwayTiming());
+      if (stills.runwayFallback === "codex") p.broll.fallbackSettings = stills;
+    }
     p.broll.engine = o.brollEngine;
+    // A look can say how its own Runway clips sit in the edit (brollRunway, beside broll): the pro look wants a few
+    // short, quiet, real-looking cutaways, where the pingel-runway timing was set for the big moving analogy shots.
+    if (o.brollEngine === "runway" && p.brollRunway) Object.assign(p.broll, p.brollRunway);
   }
   if (o.noCadence) p.zooms.cadence.enabled = false;
   if (o.coldOpen) p.coldOpen.enabled = true;

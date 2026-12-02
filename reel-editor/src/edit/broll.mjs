@@ -44,7 +44,9 @@ export async function planBrollPicks(args, deps) {
   let shots = await (deps.makeBroll || planner)(args);
   if (!shots.length && settings.engine === "runway" && settings.runwayFallback === "codex") {
     log("b-roll: Runway placed none; drawing Codex stills instead");
-    shots = await (deps.makeBroll || makeBroll)({ ...args, force: true, settings: { ...settings, engine: "codex", library: false, stock: [], stillFallback: true } });
+    // Stills, drawn the way the look draws them. The Runway timing carries animate: true, which sent this
+    // "fallback" straight back to Runway (clip 6 of the Nov 30 call, 2026-12-01: no B-roll at all).
+    shots = await (deps.makeBroll || makeBroll)({ ...args, force: true, settings: { ...(settings.fallbackSettings || settings), engine: "codex", animate: false, library: false, stock: [], stillFallback: true } });
   }
   return shots;
 }

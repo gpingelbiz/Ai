@@ -143,7 +143,7 @@ Keep the assembled Runway prompts under 1,000 JavaScript string units.`;
 
 export const PICKS_REPLY = '{"picks":[{"endsAt":{"line":N,"wordIndex":I,"text":"..."},"endsBefore":{"line":N,"wordIndex":I,"text":"..."},"need":"...","line":N,"shows":"...","duration":S,"kind":"action","scene":"...","endScene":"...","action":"...","motion":"...","soundRole":"impact","sound":"..."}]}';
 
-export function runwayPicksPrompt({ candidates, transcript, hook, count, spacing = 8, style = "", recent = [], duration = 2.4, world = "", instructions = "Reply with JSON only. Use no tools.", reply = PICKS_REPLY }) {
+export function runwayPicksPrompt({ candidates, transcript, hook, count, spacing = 8, style = "", recent = [], duration = 2.4, world = "", guidance = "", instructions = "Reply with JSON only. Use no tools.", reply = PICKS_REPLY }) {
   return `You are choosing short moving cutaways for a talking-head reel.
 ${instructions}
 
@@ -159,7 +159,7 @@ clouds over mountains, or activity in that gym or office. Never add brand-world 
 Accepted shots require ${spacing} seconds from one shot's END to the next START.
 
 ${PICKS_RULES.replace("MAX_DURATION", String(Math.min(2.5, duration)))}
-${world ? `The speaker's world (only for lines about their own life and work; never use it to replace an image they name; the named thing wins): ${world}` : ""}
+${guidance ? `Rules for this look. Where they differ from the rules above, these win:\n${guidance}\n` : ""}${world ? `The speaker's world (only for lines about their own life and work; never use it to replace an image they name; the named thing wins): ${world}` : ""}
 ${style ? `Optional visual style: ${style}` : ""}
 ${recent.length ? `Recent scenes are visual references only. Never skip a named subject because a recent reel showed it. Show the same subject from a different angle, setting or action. The library's 10-reel exclusion applies per clip, never per subject:\n${uniqueScenes(recent).slice(-12).map((s) => `- ${s}`).join("\n")}` : ""}
 
@@ -277,7 +277,8 @@ export function retryRepair(pick, moves = {}) {
   if (has(/sustained camera movement/)) fixes.push(travel ? "The camera is mounted rigidly inside the vehicle, facing forward, and holds a steady view while the scenery passes." : `The camera stays fixed on a tripod; the background never moves. The ${subject} moves across the still background in a clear side view.`);
   if (has(/frozen clip|continuous action motion|after the first second/)) fixes.push(`The ${subject} begins the movement in the first frame and keeps moving clearly through the shot.`);
   if (has(/rapid subject size growth/)) fixes.push(`The ${subject} moves across the frame at a steady distance from the camera.`);
-  const reviewer = [moves.correction, ...defects.filter((d) => !/sustained camera movement|frozen clip|continuous action motion|after the first second|rapid subject size growth/.test(d))]
+  if (has(/hard jump inside the clip/)) fixes.push(`One continuous take. The ${subject} and everything around it stay in place from the first frame to the last, with one steady movement and nothing entering or leaving the frame.`);
+  const reviewer = [moves.correction, ...defects.filter((d) => !/sustained camera movement|frozen clip|continuous action motion|after the first second|rapid subject size growth|hard jump inside the clip/.test(d))]
     .map((s) => String(s || "").trim()).filter((s) => s && !APPROVAL.test(s));
   if (reviewer.length && !fixes.length) fixes.push(motionCorrection(pick, reviewer[0]));
   if (!fixes.length && moves.shows === false) fixes.push(`The ${subject} stays large, clearly visible and recognizable for the whole shot.`);
@@ -306,6 +307,56 @@ export async function measureMotion(file, duration, { runFn = run, dir = path.di
     await runFn("ffmpeg", ["-y", "-loglevel", "error", "-i", file, "-vf", `setpts=PTS-STARTPTS,fps=8:start_time=0:round=near,trim=duration=${duration},scale=360:640:force_original_aspect_ratio=increase,crop=360:640,scale=64:64,format=gray`, "-f", "rawvideo", raw], { quiet: true });
     return subjectMotion(fs.readFileSync(raw));
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+/**
+ * Hard jumps inside a generated clip: a frame that differs from the one before it far more than the clip's own
+ * movement does (a hand holding a coil of lights, an empty rail, then an arm that was never there). The vision check
+ * reads sampled frames and passed one of these on 2026-12-01. Scored by ffmpeg's scene change at 24 fps on a small
+ * frame, so one limit holds whatever the model's frame rate: clean clips stayed under 0.04, the jumps were 0.06 to
+ * 0.17. A fast clip raises its own bar (`ratio` times its median), so real quick movement is not a jump.
+ */
+export function jumpTimes(samples, { threshold = 0.055, ratio = 12 } = {}) {
+  const rest = (samples || []).slice(1).filter((f) => Number.isFinite(f.time) && Number.isFinite(f.score));
+  if (!rest.length) return [];
+  const sorted = rest.map((f) => f.score).sort((a, b) => a - b), median = sorted[Math.floor(sorted.length / 2)];
+  const limit = Math.max(threshold, ratio * median);
+  return rest.filter((f) => f.score >= limit).map((f) => ({ time: r3(f.time), score: r3(f.score) }));
+}
+
+export async function measureJumps(file, { runFn = run, threshold, ratio } = {}) {
+  const r = await runFn("ffmpeg", ["-hide_banner", "-v", "error", "-nostdin", "-i", file, "-an", "-vf", "setpts=PTS-STARTPTS,fps=24,scale=180:320,select='gte(scene,0)',metadata=print:file=-", "-f", "null", "-"], { capture: true });
+  const samples = [];
+  for (const m of String(r.out || "").matchAll(/pts_time:([0-9.]+)[^]*?lavfi\.scene_score=([0-9.]+)/g)) samples.push({ time: Number(m[1]), score: Number(m[2]) });
+  if (samples.length < 2) throw new Error("ffmpeg returned no frame-change samples");
+  return { jumps: jumpTimes(samples, { ...(threshold ? { threshold } : {}), ...(ratio ? { ratio } : {}) }), duration: samples.at(-1).time + 1 / 24 };
+}
+
+/** The longest stretch of a clip with no jump in it, a frame clear of each one: { from, to } in seconds. */
+export function cleanStretch(jumps, duration, { frame = 1 / 24 } = {}) {
+  const edges = [0, ...(jumps || []).map((j) => j.time).sort((a, b) => a - b), duration];
+  let best = { from: 0, to: 0 };
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const from = i ? edges[i] + frame : 0, to = i + 2 < edges.length ? edges[i + 1] - 2 * frame : duration;
+    if (to - from > best.to - best.from) best = { from: r3(Math.max(0, from)), to: r3(to) };
+  }
+  return best;
+}
+
+/**
+ * A downloaded clip with a jump in it is cut down, in place, to its longest clean stretch when that still holds
+ * the shot (`need` seconds); the checks and the in-point then only ever see the clean part. Too short: `short` is
+ * true and the clip is left alone for the record. The untouched download stays beside it (.original.mp4).
+ */
+export async function cutAtJumps(file, need, { runFn = run, threshold, ratio } = {}) {
+  const { jumps, duration } = await measureJumps(file, { runFn, threshold, ratio });
+  if (!jumps.length) return { jumps, duration };
+  const { from, to } = cleanStretch(jumps, duration);
+  if (to - from < need) return { jumps, duration, from, to, short: true };
+  const tmp = file.replace(/\.mp4$/i, ".clean.mp4");
+  await runFn("ffmpeg", ["-y", "-loglevel", "error", "-ss", String(from), "-i", file, "-t", String(r3(to - from)), "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p", "-movflags", "+faststart", tmp], { quiet: true });
+  fs.renameSync(tmp, file);
+  return { jumps, duration: r3(to - from), from, to, cut: true };
 }
 
 export async function measureLanding(file, duration, { runFn = run, dir = path.dirname(file), contact, point, minSprayDrift } = {}) {
@@ -409,7 +460,7 @@ Natural example: a coconut falls off a ledge onto sand and throws textured sand 
 Inspect this clip on its own evidence. Reply JSON only: {"collar":true|false,"objectPosition":"where the object sits relative to the material","why":"specific before/after shape, texture and movement observations"}`;
 }
 
-export function clipCheckPrompt({ seen, frames, sheets, crops, pick, shot, groups, inPoint = 0, selecting = false, measurements }) {
+export function clipCheckPrompt({ seen, frames, sheets, crops, pick, shot, groups, inPoint = 0, selecting = false, measurements, loose = false }) {
   return `Used source interval: ${inPoint} to ${inPoint + shot.duration}.
 Inspect ALL contact sheets ${JSON.stringify(sheets)}, in page order, each in row-major order at ${frames.map((f) => f.time).join(", ")} seconds.
 These pages have 360x640 cells. Also read EVERY 2x detail page (fixed crop within each burst): ${JSON.stringify(crops)}.
@@ -419,8 +470,9 @@ Decoded pixel measurements (independent of the action hint): ${JSON.stringify(me
 Camera speed and subject size growth are measured over sustained half-second windows after background registration. A measured outward surface spray is physical displacement, even when the first impact frame looks bright and symmetric. Do not label that spray a generated collar based on its brightness or fluffy texture.
 Required subject: ${JSON.stringify(pick.shows)}.
 Action hint only, NOT a script or acceptance requirement: ${JSON.stringify(pick.action)}.
-${pick.need ? `What the viewer must see to understand the words (required): ${JSON.stringify(pick.need)}. Set action=false when the clip only shares the subject without showing this, for example a dog in a studio for "dropping my dog off at her house".
-` : ""}
+${pick.need ? (loose ? `What the cutaway is for: ${JSON.stringify(pick.need)}. In this look the named subject itself, real and unmistakable in an ordinary setting, is what the viewer must see. The movement in the action hint is a suggestion only.
+` : `What the viewer must see to understand the words (required): ${JSON.stringify(pick.need)}. Set action=false when the clip only shares the subject without showing this, for example a dog in a studio for "dropping my dog off at her house".
+`) : ""}
 Shot kind: ${pick.kind || "action"}. Ambient shots need sustained setting motion.
 Overlapping words and captions: ${JSON.stringify(spokenInShot(shot, groups, { len: shot.duration }))}.
 Neighbouring words: ${JSON.stringify(neighbouringWords(shot, groups))}.
@@ -437,7 +489,8 @@ Camera movement and lighting alone do not count. Set eventType="drop-land" only 
 Identify event onset, first contact/landing (null if inapplicable or not visible), and completion/settle (null if absent), in SECONDS RELATIVE TO THE FIRST FRAME (0), not absolute source time.
 Onset/contact/settle only guide the in-point for drop-and-land events. Never reject a clip for missing settle or completion, or a continuous action for having no contact. Continuous actions can keep moving through the cut; they need no staged ending or complete step cycle.
 Approve when the named subject is unmistakable and visibly does something that fits the words inside this interval, with no defect.
-${selecting ? "This is the full source for choosing an in-point. Late onset alone is allowed here; the selected used interval will be checked separately." : "This is the used interval. Meaningful word-fitting subject action must begin within its first 1 second. Set action=false otherwise."}`}
+${loose ? `This look uses quiet cutaways that read as real footage. Any natural movement or change of the subject or its setting counts as that something: lights coming on, a pour continuing, wind, a slow steady camera drift, a hand that already holds the object moving a little. Set action=false only when nothing at all moves or changes, or when the shot shows a different thing. A movement that differs from the action hint, or that starts late, is not a defect; every other defect below still rejects the clip.
+This is ${selecting ? "the full source for choosing an in-point" : "the used interval"}.` : selecting ? "This is the full source for choosing an in-point. Late onset alone is allowed here; the selected used interval will be checked separately." : "This is the used interval. Meaningful word-fitting subject action must begin within its first 1 second. Set action=false otherwise."}`}
 Answer EACH defect question independently with yes/no. For every yes give the exact printed SOURCE frame time and a specific observation. For no use time=null and explain what you compared across the timeline. Any yes rejects the clip, even when the subject/action otherwise fits. Do not infer safety or clean physics from the hint.
 ${Object.entries(DEFECT_QUESTIONS).map(([key, question]) => `${key}: ${question}`).join("\n")}
 Reject uncertain subject identity or action. Do not invent defects from normal blur, physical sand displacement or natural occlusion.
@@ -536,7 +589,7 @@ async function reviewLanding(prompt, look, dir) {
 }
 
 /** A moving camera alone is insufficient: the named subject must visibly support the spoken words. */
-export async function checkRunwayVideo({ file, shot, pick, groups, inPoint = 0, dir = path.dirname(file), threshold = 1, continuousMinMotion = 3, qcMeasurements = {}, selecting = false, eventOnly = false, deps = {} }) {
+export async function checkRunwayVideo({ file, shot, pick, groups, inPoint = 0, dir = path.dirname(file), threshold = 1, continuousMinMotion = 3, qcMeasurements = {}, selecting = false, eventOnly = false, loose = false, deps = {} }) {
   const runner = deps.runFn || run, look = deps.claudeLook || claudeLook;
   const evidence = fs.mkdtempSync(path.join(dir, "clip-check-"));
   let motion;
@@ -552,7 +605,7 @@ export async function checkRunwayVideo({ file, shot, pick, groups, inPoint = 0, 
     const surface = open.contact === null ? undefined : await (deps.measureLanding || measureLanding)(file, shot.duration, { runFn: runner, dir: evidence, contact: open.contact, point: open.contactPoint, minSprayDrift: limits.minSprayDrift });
     const crops = await motionCrops(file, shot.duration, { dir: evidence, motion, contact: open.contact, inPoint, samples, runFn: runner });
     const details = crops.map((c) => ({ name: c.name, time: c.time, region: c.region, sheets: c.sheets.map((s) => path.relative(dir, s)), times: c.frames.map((f) => f.time) }));
-    const prompt = clipCheckPrompt({ seen: open.seen, frames, sheets: relativeSheets, crops: details, pick, shot, groups, inPoint, selecting: selecting || eventOnly, measurements: { sustained: motion.sustained, local: motion.local, cameraSpeed: motion.cameraSpeed, approachGrowth: motion.approachGrowth, surface } });
+    const prompt = clipCheckPrompt({ seen: open.seen, frames, sheets: relativeSheets, crops: details, pick, shot, groups, inPoint, selecting: selecting || eventOnly, loose, measurements: { sustained: motion.sustained, local: motion.local, cameraSpeed: motion.cameraSpeed, approachGrowth: motion.approachGrowth, surface } });
     const result = await lookJSON(eventOnly ? `${prompt}
 ${pick.kind === "ambient" ? "This full-source pass locates the real moving spoken setting, without requiring an event. Report every defect; the exact used window receives a separate complete inspection." : `This full-source pass only locates the event for a later cut. Report all defects, but set shows and action from whether the named subject and event are visible somewhere in the source. Defects elsewhere do not invalidate that event. The exact used window will receive a separate complete inspection.`}` : prompt,
       (r) => validTimeline(r, shot.duration, inPoint) && (!r.artifacts || r.defects.length > 0 || r.checks.contactArtifact.yes || r.checks.identityChange.yes), look, dir);
@@ -562,7 +615,7 @@ ${pick.kind === "ambient" ? "This full-source pass locates the real moving spoke
     if (result.eventType === "continuous" && (motion.sustained ?? motion.mean) < continuousMinMotion && !(motion.local >= limits.localMinMotion)) defects.push(`continuous action motion ${motion.mean.toFixed(3)} below minimum ${continuousMinMotion.toFixed(1)} after background compensation; sustained ${motion.sustained}, local ${motion.local}`);
     if (motion.cameraSpeed > limits.maxCameraSpeed) defects.push(`sustained camera movement ${motion.cameraSpeed.toFixed(3)} frame widths/s exceeds ${limits.maxCameraSpeed}`);
     if (result.eventType === "continuous" && motion.approachGrowth > limits.maxApproachGrowth) defects.push(`rapid subject size growth ${motion.approachGrowth.toFixed(3)}/s exceeds ${limits.maxApproachGrowth}`);
-    if (pick.kind !== "ambient" && !selecting && result.onset > 1) defects.push("word-fitting action begins after the first second of the used interval");
+    if (pick.kind !== "ambient" && !selecting && !loose && result.onset > 1) defects.push("word-fitting action begins after the first second of the used interval");
     let ok = eventOnly ? result.shows && result.action : !defects.length && result.shows && result.action && !result.dark && result.physicsPlausible && result.identityStable && !result.artifacts && result.directionPlausible && !result.humanFaces && !result.readableText;
     let landing;
     if (ok && !eventOnly && open.contact !== null) {
@@ -662,7 +715,7 @@ export async function makeRunwayBroll({ workDir, groups, duration, hook, cta, se
           const keepDir = fs.mkdtempSync(path.join(dir, "keep-")), file = path.join(keepDir, "clip.mp4");
           fs.copyFileSync(approved.full, path.join(keepDir, "clip.full.mp4"));
           const cut = await trimRunwayClip(file, t.duration, { runFn: runner, dir: keepDir, timeline: approved.kind === "action" ? approved.sourceTimeline : null });
-          const moves = await checkRunwayVideo({ file, shot: kept, pick: { ...pick, kind: approved.kind }, groups, dir, inPoint: cut.inPoint, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, deps });
+          const moves = await checkRunwayVideo({ file, shot: kept, pick: { ...pick, kind: approved.kind }, groups, dir, inPoint: cut.inPoint, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, loose: !!settings.looseAction, deps });
           if (!moves.ok) throw new Error(moves.why || "the new cut did not pass inspection");
           kept = { ...kept, file, full: cut.full, inPoint: cut.inPoint, moves };
         } catch (e) { warn(`b-roll: approved ${approved.shows || "moving"} clip could not fit the new words (${String(e.message).split("\n")[0]})`); continue; }
@@ -674,7 +727,7 @@ export async function makeRunwayBroll({ workDir, groups, duration, hook, cta, se
   }
   if (!picks) {
     try {
-      const request = { candidates, transcript: groups.map((g) => g.text).join(" "), hook: hook?.text, count: max, spacing: gap, style: settings.style || "", recent: readRecent(), duration: len, world: settings.worldInPrompt ? settings.world || "" : "" };
+      const request = { candidates, transcript: groups.map((g) => g.text).join(" "), hook: hook?.text, count: max, spacing: gap, style: settings.style || "", recent: readRecent(), duration: len, world: settings.worldInPrompt ? settings.world || "" : "", ...(settings.pickGuidance ? { guidance: settings.pickGuidance } : {}) };
       const planned = deps.planPicks ? await deps.planPicks(request, dir) : firstJSON(await claude(runwayPicksPrompt(request), { timeoutMs: 240000 })).picks || [];
       const why = [];
       picks = validateBrollPicks(planned, candidates, groups, timing, settings, { onReject: (p, reason) => why.push(`line ${p.line}: ${reason}`) });
@@ -770,14 +823,23 @@ export async function makeRunwayBroll({ workDir, groups, duration, hook, cta, se
       for (; state.videoAttempt < (settings.retrySameModelFirst === false ? 2 : 3);) {
         save();
         let moves = { ok: false, why: clip.failure || "video missing", policy: clip.policy };
-        if (clip.mp4) {
+        // A look can ask for the jump check (broll.jumpCheck): a fresh download is cut to its longest stretch with no
+        // hard jump, or refused when that stretch cannot hold the shot.
+        let jumped = null;
+        if (clip.mp4 && settings.jumpCheck && !fs.existsSync(clip.mp4.replace(/\.mp4$/i, ".full.mp4"))) {
+          const cut = await (deps.cutAtJumps || cutAtJumps)(clip.mp4, s.duration, { runFn: runner, ...(typeof settings.jumpCheck === "number" ? { threshold: settings.jumpCheck } : {}) });
+          if (cut.jumps.length) log(`${path.basename(clip.mp4)}: hard jump at ${cut.jumps.map((j) => `${j.time}s`).join(", ")}; ${cut.short ? `the longest clean stretch is ${r3(cut.to - cut.from)}s, short of the ${s.duration}s shot` : `kept the clean ${cut.from}s to ${cut.to}s`}`);
+          if (cut.short) jumped = `hard jump inside the clip at ${cut.jumps.map((j) => `${j.time}s`).join(", ")}: no clean stretch of ${s.duration}s is left`;
+        }
+        if (jumped) moves = { ok: false, look: "pass", defects: [jumped], correction: "", why: jumped };
+        else if (clip.mp4) {
           const fullFile = clip.mp4.replace(/\.mp4$/i, ".full.mp4");
           const full = fs.existsSync(fullFile) ? fullFile : clip.mp4;
           const probe = await runner("ffprobe", ["-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", full], { capture: true });
           const clipDuration = Number(probe.out?.trim());
           clip.sourceDuration = clipDuration;
           if (!(clipDuration > 0)) throw Object.assign(new Error("clip duration unavailable"), { code: "LOCAL_PROCESS" });
-          const inspected = await checkRunwayVideo({ file: full, shot: { ...s, duration: clipDuration }, pick: { ...p, kind: models.kind }, groups, dir, selecting: true, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, deps });
+          const inspected = await checkRunwayVideo({ file: full, shot: { ...s, duration: clipDuration }, pick: { ...p, kind: models.kind }, groups, dir, selecting: true, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, loose: !!settings.looseAction, deps });
           if (inspected.unavailable) { state.review = inspected; throw Object.assign(new Error(inspected.why), { code: "CHECK_UNAVAILABLE" }); }
           moves = inspected;
           if (inspected.ok) {
@@ -785,7 +847,7 @@ export async function makeRunwayBroll({ workDir, groups, duration, hook, cta, se
             const timeline = models.kind === "action" ? inspected : null;
             try {
               Object.assign(clip, await trimRunwayClip(clip.mp4, s.duration, { runFn: runner, dir, timeline }));
-              moves = await checkRunwayVideo({ file: clip.mp4, shot: s, pick: { ...p, kind: models.kind }, groups, dir, inPoint: clip.inPoint, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, deps });
+              moves = await checkRunwayVideo({ file: clip.mp4, shot: s, pick: { ...p, kind: models.kind }, groups, dir, inPoint: clip.inPoint, threshold: settings.motionThreshold ?? 1, continuousMinMotion: settings.continuousMinMotion ?? 3, qcMeasurements: settings.qcMeasurements, loose: !!settings.looseAction, deps });
             } catch (e) { moves = { ok: false, unavailable: e.code !== "EVENT_WINDOW", why: `local selection unavailable: ${e.message}` }; }
           }
         }
