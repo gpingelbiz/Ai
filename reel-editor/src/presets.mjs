@@ -158,6 +158,7 @@ export function mergeOverrides(preset, o = {}) {
   if (o.noLadder) p.graphics.ladder = false;
   if (o.captionStyle) p.captions.style = o.captionStyle;
   if (o.noBroll) p.broll.enabled = false;
+  if (o.noBrollLife) delete p.brollLife;
   if (o.slams) p.slams.enabled = true;
   if (o.noSlams) p.slams.enabled = false;
   if (o.annotate) p.captions.annotate = true;
@@ -198,6 +199,8 @@ export function mergeOverrides(preset, o = {}) {
     // A look can say how its own Runway clips sit in the edit (brollRunway, beside broll): the pro look wants a few
     // short, quiet, real-looking cutaways, where the pingel-runway timing was set for the big moving analogy shots.
     if (o.brollEngine === "runway" && p.brollRunway) Object.assign(p.broll, p.brollRunway);
+    // Stills asked for by name are the cheap tier (Greg 11-02): they never spend Runway credits.
+    if (o.brollEngine === "codex") delete p.brollLife;
   }
   if (o.noCadence) p.zooms.cadence.enabled = false;
   if (o.coldOpen) p.coldOpen.enabled = true;

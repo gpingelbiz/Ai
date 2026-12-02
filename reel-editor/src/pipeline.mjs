@@ -366,7 +366,7 @@ async function replanMaster(workDir, plan, ids, deps) {
     const fontSizeFrac = style.captions?.fontSizeFrac ?? 0.04;
     const position = style.captions?.position ?? 0.65;
     const busy = [...(plan.graphics || []).filter((g) => !isPersistentScene(g)), ...(plan.evidence || []), ...(next.proGraphics || []).filter((g) => g.type !== "wordMark")];
-    const args = { workDir, groups, duration: video.duration, hook, cta, settings, force: true, busy, tail, footage, caption: { top: position - 0.6 * fontSizeFrac, height: 0.18, fontSizeFrac, uppercase: style.captions?.uppercase } };
+    const args = { workDir, groups, duration: video.duration, hook, cta, settings, life: style.brollLife, force: true, busy, tail, footage, caption: { top: position - 0.6 * fontSizeFrac, height: 0.18, fontSizeFrac, uppercase: style.captions?.uppercase } };
     let broll = await planBrollPicks(args, deps);
     if (plan.stitchScenes) broll = broll.filter((shot) => fitSceneWindow(shot, plan.stitchScenes));
     if (broll.length && ["window", "split", "mix", "full-split"].includes(settings.layout)) {
