@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { bringStillsToLife, lifeCheckPrompt, lifeMotion, lifeMovePrompt, lifePlan, lifeRepair, lifeTiming, lifeVerdict, lifeWindow, measureHold } from "../src/broll-life.mjs";
+import { bringStillsToLife, checkLifeClip, lifeCheckPrompt, lifeMotion, lifeMovePrompt, lifePlan, lifeRepair, lifeTiming, LIFE_VERSION, lifeVerdict, lifeWindow, measureHold } from "../src/broll-life.mjs";
 import { planBrollPicks } from "../src/edit/broll.mjs";
 import { loadPreset, mergeOverrides } from "../src/presets.mjs";
 import { run } from "../src/util.mjs";
@@ -19,7 +19,7 @@ const folder = (t) => {
 };
 const quiet = (n = 24, level = 2) => Array.from({ length: n }, () => level);
 const no = { yes: false, time: null, why: "compared every frame with the still" };
-const review = (over = {}) => ({ moves: "the pen writes", checks: { newThing: no, face: no, text: no, impossible: no, hands: no, camera: no, person: no, ...over }, alive: true, real: true, why: "reads as real" });
+const review = (over = {}) => ({ moves: "the pen writes", checks: { newThing: no, face: no, text: no, impossible: no, hands: no, camera: no, person: no, gone: no, wrong: no, ...over }, alive: true, real: true, why: "reads as real" });
 
 test("the movement: a clock, a screen or a calendar stays a still, and so does anything that asks for steam", () => {
   assert.deepEqual(lifePlan({ seen: "a pen on a page", subject: "pen and agreement", keep: false, move: "The hand moves the pen along the line", why: "" }),
@@ -49,6 +49,13 @@ test("the prompts: the writer is told what stays a still, and Runway is told to 
   assert.match(check, /Handwriting, a signature or marks that the movement itself makes are not a defect/);
   assert.match(check, /BEFORE the first yes/);
   assert.match(check, /"person":\{"yes"/);
+  assert.match(check, /"gone":\{"yes"/);
+  assert.match(check, /"wrong":\{"yes"/);
+  assert.match(check, /never where it comes back/);
+  assert.doesNotMatch(check, /A different movement from the one asked for is not a defect/);
+  assert.doesNotMatch(check, /The main thing in it is/, "no subject given, nothing is said about one");
+  const withSubject = lifeCheckPrompt({ still: "still.jpg", sheets: ["timeline-1.png"], frames: [{ time: 0 }], move: "The pen writes.", text: "deals finally sign up", subject: "pen and agreement" });
+  assert.match(withSubject, /The main thing in it is "pen and agreement"/);
   const motion = lifeMotion({ move: "The hand moves the pen along the line." });
   assert.equal(motion, "The hand moves the pen along the line. Real-time movement beginning immediately. Everything else in the picture stays exactly where it is. Locked camera.");
   assert.match(lifeMotion({ move: "The hand lifts the headset." }, { repair: "The camera is fixed on a tripod and the background never moves." }), /Locked camera\. The camera is fixed on a tripod/);
@@ -117,6 +124,68 @@ test("the verdict: a late defect costs the tail of the take, not the take", () =
   assert.match(jumps.why, /hard jump/);
   assert.match(jumps.repair, /One continuous take/);
   assert.equal(lifeRepair({ defects: [{ key: "text", time: 0, why: "letters" }] }), null);
+});
+
+test("the verdict: the plate lifted out of the picture", () => {
+  // The first real reel: the hand lifted the plate UP and out (asked for down into the tub), the tub sat empty,
+  // then the plate came back. No old question caught this before the reviewer's `impossible` guess at 2.233 s.
+  const base = { motion: { cameraSpeed: 0, changes: quiet() }, hold: { fps: 8, shares: quiet(24, 0.12) }, clipDuration: 3, want: 2, min: 1.4 };
+  const lifted = lifeVerdict({ ...base, check: review({
+    wrong: { yes: true, time: 0.233, why: "the hand lifts the plate up and away from the tub instead of down into it" },
+    gone: { yes: true, time: 0.6, why: "the plate leaves the top of frame" },
+    impossible: { yes: true, time: 2.233, why: "the plate reappears in the hand with no motion getting it there" },
+  }) });
+  assert.equal(lifted.ok, false);
+  assert.match(lifted.why, /wrong at 0\.233s/);
+  assert.match(lifted.repair, /stays fully in the picture/);
+
+  // A late exit (1.9 s) costs only the tail of the take, the way a late visor label did.
+  const late = lifeVerdict({ ...base, check: review({ gone: { yes: true, time: 1.9, why: "the plate leaves frame near the end" } }) });
+  assert.equal(late.ok, true);
+  assert.equal(late.duration, 1.799, "1.9 - 0.1 margin, floored to milliseconds by lifeWindow");
+
+  // An early exit (0.5 s) leaves no clean stretch at all: refused, with the new repair line.
+  const early = lifeVerdict({ ...base, check: review({ gone: { yes: true, time: 0.5, why: "the plate leaves frame early" } }) });
+  assert.equal(early.ok, false);
+  assert.equal(early.repair, "The moving thing stays fully in the picture from the first frame to the last and travels only the way described.");
+
+  // Camera still outranks gone/wrong: the tripod line, not the new one.
+  const panned = lifeVerdict({ ...base, motion: { cameraSpeed: 0.177, changes: quiet() }, check: review({ wrong: { yes: true, time: 1, why: "goes the wrong way" } }) });
+  assert.equal(panned.ok, false);
+  assert.match(panned.repair, /fixed on a tripod/);
+
+  // A face still buys no second take, even alongside a wrong-direction answer.
+  const faced = lifeVerdict({ ...base, check: review({ face: { yes: true, time: 1, why: "chin enters frame" }, wrong: { yes: true, time: 1.2, why: "goes the wrong way" } }) });
+  assert.equal(faced.ok, false);
+  assert.equal(faced.repair, null);
+
+  // A version bump would make every older reel buy its Runway takes again on a rebuild: stays life-v1.
+  assert.equal(LIFE_VERSION, "life-v1");
+});
+
+test("checkLifeClip: an old-shaped reply is retried, and a subject that goes the wrong way is refused", async (t) => {
+  const dir = folder(t);
+  const prompts = [];
+  const oldShaped = { moves: "the hand lifts the plate", checks: { newThing: no, face: no, text: no, impossible: no, hands: no, camera: no, person: no }, alive: true, real: true, why: "old shape, no gone/wrong" };
+  const wrongDirection = { moves: "the hand lifts the plate up and out of the tub", checks: { ...review().checks, wrong: { yes: true, time: 0.233, why: "the hand lifts the plate up and away from the tub instead of down into it" } }, alive: true, real: true, why: "wrong direction" };
+  let calls = 0;
+  const deps = {
+    runFn: async (_cmd, args) => { fs.writeFileSync(args.at(-1), "made"); return { out: "" }; },
+    measureJumps: async () => ({ jumps: [], duration: 3 }),
+    measureMotion: async () => ({ cameraSpeed: 0, changes: quiet(), fps: 8, peakTime: 0, mean: 6 }),
+    measureHold: async () => ({ fps: 8, shares: quiet(24, 0.1) }),
+    videoFrames: async () => [],
+    contactSheet: async () => ({ frames: [{ time: 0 }, { time: 0.233 }, { time: 1 }], sheets: [path.join(dir, "sheet-1.png")] }),
+    localClipCheck: async () => ({ ok: true }),
+    claudeLook: async (prompt) => { calls++; prompts.push(prompt); return JSON.stringify(calls === 1 ? oldShaped : wrongDirection); },
+  };
+  const plan = { subject: "plate", move: "The hand sliding plate lowers it into the tub." };
+  const verdict = await checkLifeClip({ file: path.join(dir, "clip.mp4"), still: path.join(dir, "still.png"), plan, shot: { text: "the deal lands" }, want: 2, min: 1.4, dir, limits: {}, deps });
+  assert.equal(calls, 2, "an old-shaped reply is retried once");
+  assert.match(prompts[1], /left out a field/);
+  assert.match(prompts[0], /hand sliding plate/);
+  assert.equal(verdict.ok, false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "verdict.json"), "utf8")).checkVersion, "life-check-v2");
 });
 
 test("a moving shot may hold a beat longer than the still, never into a card, the next shot or the ending", () => {
