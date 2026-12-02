@@ -52,6 +52,18 @@
     "runwayFallback": "codex",
     "minOneAfter": 20
   },
+  "brollLife": {
+    "enabled": true,
+    "videoModel": "gen4.5",
+    "seconds": 3,
+    "duration": 2,
+    "overrun": 0.4,
+    "minDuration": 1.4,
+    "retries": 1,
+    "motionThreshold": 0.3,
+    "maxChanged": 0.45,
+    "maxCreditsPerReel": 110
+  },
   "brollRunway": {
     "duration": 2.2,
     "gap": 5,

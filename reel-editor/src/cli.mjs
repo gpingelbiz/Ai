@@ -187,6 +187,8 @@ Options (edit / batch)
   --broll-cut <s>          hard (default) | flash | blur | whip (a horizontal slide with directional blur)
   --broll-engine <e>       codex (stills drawn by Codex) | runway (generated video clips via the Runway API; needs
                            RUNWAY_API_KEY, about 30 credits = $0.30 per 5-second clip; every clip goes in the usage ledger)
+  --no-broll-life          a look that brings its drawn stills to life on Runway (brollLife in the preset, about 36
+                           credits a still) keeps them as stills for this edit; --broll-engine codex does the same
   --no-cadence             no cut cadence (the frame otherwise cuts between two framings every 2.5-4.5 s)
   --cold-open              with b-roll: frame 0 shows a still under the hook for 0.6 s, then flashes to you. --no-cold-open off
   --sounds                 small CC0 sounds on the edits: card lands, word slam, camera move, flash, marker. --no-sounds off
@@ -322,6 +324,7 @@ const EDIT_OPTIONS = {
   "zoom-style": { type: "string" },
   "broll-cut": { type: "string" },
   "broll-engine": { type: "string" },
+  "no-broll-life": { type: "boolean" },
   "no-cadence": { type: "boolean" },
   "cold-open": { type: "boolean" },
   "no-cold-open": { type: "boolean" },
