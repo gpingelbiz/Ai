@@ -44,6 +44,24 @@ test("b-roll: Runway placing nothing falls back to Codex stills", async () => {
   assert.deepEqual(broll.map((b) => b.start), [4]);
 });
 
+test("b-roll: the fallback draws stills the look's own way, and never goes back to Runway", async () => {
+  // Clip 6 of the Nov 30 call, 2026-12-01: the Runway timing's animate: true rode into the fallback, the "stills"
+  // were sent to Runway again, and the reel came out with no B-roll at all.
+  const stills = { engine: "codex", duration: 1.6, max: 2, gap: 6, runwayFallback: "codex" };
+  const { run, calls } = setup([[], [shot(4)]], { engine: "runway", runwayFallback: "codex", animate: true, duration: 2.2, max: 3, gap: 5, sfx: false, fallbackSettings: stills });
+  await run();
+  const used = calls[1].settings;
+  assert.equal(used.engine, "codex");
+  assert.equal(used.animate, false);
+  assert.deepEqual([used.duration, used.max, used.gap], [1.6, 2, 6], "the look's still timing, not the Runway timing");
+  assert.equal(used.stillFallback, true);
+  // A look with no still settings of its own keeps what it has, still with animate off.
+  const plain = setup([[], [shot(4)]], { engine: "runway", runwayFallback: "codex", animate: true, duration: 2.5 });
+  await plain.run();
+  assert.equal(plain.calls[1].settings.animate, false);
+  assert.equal(plain.calls[1].settings.duration, 2.5);
+});
+
 test("b-roll: the cutout layout mattes the speaker over each shot", async () => {
   const { run } = setup([[shot(12)]], { layout: "cutout" });
   const { broll } = await run();

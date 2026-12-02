@@ -123,6 +123,12 @@ test("the pro look's Runway shots: few, short, quiet, jump-checked; every other 
   assert.match(pro.pickGuidance, /never a finished result/);
   assert.deepEqual([pro.videoModel, pro.clearStart, pro.tail, pro.layout, pro.cut, pro.runwayFallback], ["gen4.5", 2.5, 3, "full", "hard", "codex"]);
 
+  assert.match(pro.pickGuidance, /the scene sentence uses the shows word itself/);
+  // The look's still settings ride along for the reel where Runway places nothing.
+  assert.deepEqual([pro.fallbackSettings.engine, pro.fallbackSettings.duration, pro.fallbackSettings.max, pro.fallbackSettings.gap, pro.fallbackSettings.stillModel], ["codex", 1.6, 2, 6, "gpt-6.2-astra"]);
+  assert.equal(pro.fallbackSettings.animate, false);
+  assert.equal(pro.animate, true, "the Runway timing animates");
+
   // The pro look on Codex stills (two reels in three) does not change.
   const stills = mergeOverrides(loadPreset("pingel-pro"), {}).broll;
   assert.deepEqual([stills.engine, stills.duration, stills.max, stills.gap], ["codex", 1.6, 2, 6]);
@@ -135,6 +141,7 @@ test("the pro look's Runway shots: few, short, quiet, jump-checked; every other 
   const brand = mergeOverrides(loadPreset("pingel-brand"), { brollEngine: "runway" }).broll;
   assert.deepEqual([brand.engine, brand.duration, brand.max, brand.sfx], ["runway", 2.5, 5, true]);
   assert.equal(brand.jumpCheck, undefined);
+  assert.equal(brand.fallbackSettings, undefined, "a look with no runwayFallback carries none");
 });
 
 test("the clip check's wording for a loose look: the subject is required, the written movement is a suggestion", async () => {
