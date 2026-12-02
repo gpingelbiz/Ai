@@ -30,6 +30,8 @@ const CHECKS = {
   hands: "Does any hand gain or lose fingers, fuse with something, bend the wrong way or change shape?",
   camera: "Does the camera pan, tilt, zoom or drift, so that the whole background shifts?",
   person: "Does a person's body, shoulder, arm or head shift, lean or travel across the picture? A hand doing its one small movement, with the wrist and forearm that carry it, is not a defect.",
+  gone: "Does the main thing the asked movement is about leave the picture, get covered or hidden so it can no longer be seen, or disappear, at any time, even if it comes back later? Give the frame where it starts to leave or be covered, never the frame where it comes back. Being partly covered the way the asked movement itself says (fingers closing around a key they are handed) is not gone, and neither is a small part passing the edge while most of it stays in view.",
+  wrong: "Does the main thing do something clearly different from the asked movement: travel the opposite way (up instead of down, out instead of in, away instead of toward) or do a different action (lifted away instead of set down, put back instead of picked up)? Give the frame where it first goes the other way. Doing less of the asked movement, doing it slowly, holding nearly still, or something else in the picture moving naturally is not this.",
 };
 
 const sentence = (s) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t ? (/[.!?]$/.test(t) ? t : `${t}.`) : ""; };
@@ -87,15 +89,16 @@ export async function measureHold(file, { runFn = run, fps = 8, size = 64, level
 }
 
 /** What the reviewer is asked about a clip made from an approved still. */
-export function lifeCheckPrompt({ still, sheets, frames, move, text = "" }) {
+export function lifeCheckPrompt({ still, sheets, frames, move, text = "", subject = "" }) {
   return `${JSON.stringify(still)} is an approved still picture. The contact sheets ${JSON.stringify(sheets)} show a short video made from it, in page order and row-major time order, at ${frames.map((f) => f.time).join(", ")} seconds. Every frame has its time printed below it. Read the still and EVERY page.
-The video should be that same picture come to life with one small movement: ${JSON.stringify(move)}.
+The video should be that same picture come to life with one small movement: ${JSON.stringify(move)}.${subject ? ` The main thing in it is ${JSON.stringify(subject)}.` : ""}
 It plays as a two-second cutaway over these spoken words: ${JSON.stringify(text)}.
 First say what actually moves. Then answer each question yes or no on its own. For every yes give the FIRST printed frame time at which it is visible and say exactly what you see. For no use time=null and say what you compared.
+A thing that leaves and comes back, or goes wrong and later looks right, is timed at the frame where it starts to leave or go wrong, never where it comes back.
 ${Object.entries(CHECKS).map(([key, question]) => `${key}: ${question}`).join("\n")}
 alive: is there clear, natural movement a viewer would notice, rather than a frozen picture?
 real: looking only at the part of the video BEFORE the first yes above (the whole video when every answer is no), would a viewer take it for ordinary footage shot on a phone?
-Ordinary motion blur on a fast hand is not a defect. Look at how a thing travels between frames before calling it new: something that crosses the picture steadily was there all along. A different movement from the one asked for is not a defect when it is natural.
+Ordinary motion blur on a fast hand is not a defect. Look at how a thing travels between frames before calling it new: something that crosses the picture steadily was there all along. A smaller, slower or partial version of the asked movement is not a defect; the main thing going the opposite way, doing a different action, or leaving the picture is.
 Reply JSON only: {"moves":"...","checks":{${Object.keys(CHECKS).map((key) => `${JSON.stringify(key)}:{"yes":true|false,"time":S|null,"why":"..."}`).join(",")}},"alive":true|false,"real":true|false,"why":"..."}`;
 }
 
@@ -143,6 +146,7 @@ export function lifeRepair({ defects = [], jumps = [], window, check }) {
   if (has("face") || has("text")) return null;
   if (has("camera")) return "The camera is fixed on a tripod and the background never moves.";
   if (jumps.length && !window) return "One continuous take with one steady movement from the first frame to the last.";
+  if (has("gone") || has("wrong")) return "The moving thing stays fully in the picture from the first frame to the last and travels only the way described.";
   if (has("newThing") || has("impossible") || has("hands") || has("person") || has("changed") || check && !check.real) return "Nothing else in the picture changes and nothing comes into view.";
   if (window || check && !check.alive) return "The movement begins in the first frame and is clearly visible.";
   return null;
@@ -171,7 +175,7 @@ export async function checkLifeClip({ file, still, plan, shot, want, min, dir, l
   const found = local.ok ? [] : [{ key: /text/i.test(local.why) ? "text" : "face", time: r3(local.reports.at(-1)?.time ?? 0), why: local.why }];
   const first = path.join(evidence, "still.jpg");
   await runner("ffmpeg", ["-y", "-loglevel", "error", "-i", still, "-frames:v", "1", "-vf", "scale=360:640:force_original_aspect_ratio=increase,crop=360:640", first], { quiet: true });
-  const prompt = lifeCheckPrompt({ still: path.basename(first), sheets: sheets.map((s) => path.relative(evidence, s)), frames, move: plan.move, text: shot.text || "" });
+  const prompt = lifeCheckPrompt({ still: path.basename(first), sheets: sheets.map((s) => path.relative(evidence, s)), frames, move: plan.move, text: shot.text || "", subject: plan.subject });
   let check = null, next = prompt;
   for (let attempt = 0; attempt < 2 && !check; attempt++) {
     try {
@@ -181,7 +185,7 @@ export async function checkLifeClip({ file, still, plan, shot, want, min, dir, l
     } catch (e) { if (attempt) throw e; }
   }
   if (!check) throw Object.assign(new Error("the clip review gave no usable answer"), { code: "CHECK_UNAVAILABLE" });
-  const verdict = { ...lifeVerdict({ check, motion, hold, jumps, found, clipDuration, want, min, limits }), clipDuration, check, measured: { cameraSpeed: motion.cameraSpeed, mean: motion.mean, changed: Math.max(...hold.shares) } };
+  const verdict = { ...lifeVerdict({ check, motion, hold, jumps, found, clipDuration, want, min, limits }), clipDuration, check, measured: { cameraSpeed: motion.cameraSpeed, mean: motion.mean, changed: Math.max(...hold.shares) }, checkVersion: "life-check-v2" };
   writeJSON(path.join(evidence, "verdict.json"), verdict);
   return verdict;
 }
