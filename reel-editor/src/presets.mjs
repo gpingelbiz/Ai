@@ -190,6 +190,9 @@ export function mergeOverrides(preset, o = {}) {
     // timing and budget under its own look, instead of the 2-second still timing.
     if (o.brollEngine === "runway" && p.broll.engine !== "runway") Object.assign(p.broll, runwayTiming());
     p.broll.engine = o.brollEngine;
+    // A look can say how its own Runway clips sit in the edit (brollRunway, beside broll): the pro look wants a few
+    // short, quiet, real-looking cutaways, where the pingel-runway timing was set for the big moving analogy shots.
+    if (o.brollEngine === "runway" && p.brollRunway) Object.assign(p.broll, p.brollRunway);
   }
   if (o.noCadence) p.zooms.cadence.enabled = false;
   if (o.coldOpen) p.coldOpen.enabled = true;

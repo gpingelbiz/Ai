@@ -897,3 +897,72 @@ test("a terminal output-safety failure during re-animation gets one softened rem
   assert.match(f.videos[2].promptText, /gentle, harmless/);
   assert.equal(f.plan().tasks.find((t) => t.taskId === "vid-2").credits, 0);
 });
+
+test("with the jump check on, a clip that jumps is refused before any look and retried as one continuous take", async () => {
+  const f = runwayFixture({ cap: 60, settings: { jumpCheck: true } });
+  const asked = [];
+  f.deps.cutAtJumps = async (file, need, options) => {
+    asked.push({ file: path.basename(file), need, threshold: options.threshold });
+    return asked.length === 1
+      ? { jumps: [{ time: 0.708, score: 0.099 }, { time: 1.917, score: 0.171 }], duration: 3.042, from: 0.75, to: 1.834, short: true }
+      : { jumps: [], duration: 3.042 };
+  };
+  const [shot] = await f.run();
+  assert.equal(asked.length, 2, "each download is measured once");
+  assert.ok(asked.every((a) => a.need === shot.duration && a.threshold === undefined));
+  assert.match(asked[0].file, /still0\.mp4$/); assert.match(asked[1].file, /retry1\.mp4$/);
+  assert.equal(f.videos.length, 2);
+  assert.match(f.videos[1].promptText, /One continuous take\. The snake and everything around it stay in place from the first frame to the last/);
+  // The clip that jumped was never shown to the vision check: the two looks are the retry's full source and its used interval.
+  assert.equal(f.videoLooked.length, 2);
+  assert.equal(shot.moves.ok, true);
+  assert.match(shot.file, /retry1\.mp4$/);
+  assert.equal(f.plan().usage.reduce((n, i) => n + i.credits, 0), 55, "one still and two videos, as for any other retry");
+});
+
+test("a jump with a clean stretch long enough goes on to the checks, and a second jump ends the shot without a third clip", async () => {
+  const kept = runwayFixture({ cap: 60, settings: { jumpCheck: 0.07 } });
+  const seen = [];
+  kept.deps.cutAtJumps = async (_file, _need, options) => { seen.push(options.threshold); return { jumps: [{ time: 2.6, score: 0.09 }], duration: 2.5, from: 0, to: 2.5, cut: true }; };
+  const [shot] = await kept.run();
+  assert.deepEqual(seen, [0.07], "a look's own limit is passed on");
+  assert.equal(kept.videos.length, 1);
+  assert.equal(shot.moves.ok, true);
+
+  const twice = runwayFixture({ cap: 60, settings: { jumpCheck: true } });
+  twice.deps.cutAtJumps = async () => ({ jumps: [{ time: 1, score: 0.2 }], duration: 3, from: 1.042, to: 3, short: true });
+  assert.deepEqual(await twice.run(), []);
+  assert.equal(twice.videos.length, 2);
+  assert.equal(twice.videoLooked.length, 0, "no vision check was spent on either clip");
+  assert.match(Object.values(twice.plan().attempts)[0].review.why, /hard jump inside the clip at 1s: no clean stretch of [\d.]+s is left/);
+});
+
+test("without the jump check nothing measures jumps", async () => {
+  const f = runwayFixture({ cap: 60 });
+  f.deps.cutAtJumps = async () => { throw new Error("the jump measure ran"); };
+  const [shot] = await f.run();
+  assert.equal(shot.moves.ok, true);
+  assert.equal(f.videos.length, 1);
+});
+
+test("a look with looseAction accepts a late or different natural movement; every other look still refuses a late one", async () => {
+  // The lights reel, 2026-12-01: real-looking bulbs came on at 1.2 s where the pick had written "sways", and was refused.
+  const late = { shows: true, action: true, dark: false, eventType: "continuous", onset: 1.4, contact: null, completion: null, why: "the bulbs light up from 1.4 s" };
+  const strict = runwayFixture({ cap: 60, videoChecks: [late, late, late, late], videoOpenChecks: Array(4).fill({ seen: "lights on a rail", contact: null }) });
+  assert.deepEqual(await strict.run(), []);
+  assert.ok(strict.videoLooked.every((l) => !/This look uses quiet cutaways/.test(l.prompt)));
+  assert.match(strict.videoLooked.at(-1).prompt, /Meaningful word-fitting subject action must begin within its first 1 second/);
+
+  const loose = runwayFixture({ cap: 60, settings: { looseAction: true }, videoChecks: [late, late], videoOpenChecks: Array(2).fill({ seen: "lights on a rail", contact: null }) });
+  const [shot] = await loose.run();
+  assert.equal(shot.moves.ok, true);
+  assert.equal(loose.videos.length, 1, "no retry was bought");
+  for (const l of loose.videoLooked) {
+    assert.match(l.prompt, /Any natural movement or change of the subject or its setting counts/);
+    assert.match(l.prompt, /every other defect below still rejects the clip/);
+    assert.doesNotMatch(l.prompt, /must begin within its first 1 second/);
+  }
+  // Nothing moving at all is still refused: the measurement, not the wording, decides that.
+  const frozen = runwayFixture({ cap: 60, settings: { looseAction: true }, motionLevels: [0, 0] });
+  assert.deepEqual(await frozen.run(), []);
+});

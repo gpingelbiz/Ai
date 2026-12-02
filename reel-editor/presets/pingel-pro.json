@@ -52,6 +52,23 @@
     "runwayFallback": "codex",
     "minOneAfter": 20
   },
+  "brollRunway": {
+    "duration": 2.2,
+    "gap": 5,
+    "max": 3,
+    "maxWithGraphics": 3,
+    "every": 12,
+    "videoSeconds": 3,
+    "sfx": false,
+    "library": false,
+    "motionThreshold": 0.3,
+    "continuousMinMotion": 0.5,
+    "jumpCheck": true,
+    "looseAction": true,
+    "pickGuidance": "This look wants quiet, real-looking cutaways, like footage someone shot on a phone for this reel. action: ONE small movement that is already under way in the first frame and still going in the last, such as sand pouring into a jar, a string of lights swaying on a rail, a pen moving across a page or steam rising from a mug. It never has to start, finish or reach an end state inside the shot. Never a chain of steps. Never a hand reaching in, picking something up or putting it down, and never an object appearing or leaving. A hand may be in the shot only when it already holds the object in the first frame and stays where it is. need: the thing itself in plain words (\"a string of Christmas lights on a porch rail\", \"sand pouring into a jar\"), with no condition and never a finished result (\"a jar filled to the rim\"). scene: an ordinary real place and ordinary objects, with nothing staged or symbolic beyond the thing the words name.",
+    "maxCreditsPerReel": 220,
+    "hardCreditsPerReel": 320
+  },
   "houseLooks": {
     "enabled": false
   },
