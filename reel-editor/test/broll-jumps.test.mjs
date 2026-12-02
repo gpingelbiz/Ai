@@ -184,3 +184,40 @@ test("a spoken possessive names the thing itself, so its picture is not refused"
   assert.equal(checkPick(pick("banana"), candidate, groups), "shows word not spoken: banana", "a word nobody said is still refused");
   assert.equal(checkPick({ ...pick("cherry's"), scene: "A slice of frosted cake on a plate." }, candidate, groups), "scene does not contain cherry's", "and a scene without the thing is still refused");
 });
+
+test("a named thing the speaker leaves within a second still gets its cutaway in a look that allows it", async () => {
+  // 2026-12-01, the queued reels: pick after pick was refused with "endsBefore limit ... leaves 0.7s; needs 1.2s".
+  // An editor lets the shot run a beat into the next words, and opens it a few frames early.
+  const { runwayTiming } = await import("../src/broll-runway.mjs");
+  const timed = (text, at) => text.split(" ").map((t, i) => ({ text: t, start: +(at + i * 0.34).toFixed(3), end: +(at + 0.3 + i * 0.34).toFixed(3) }));
+  const groups = [["you grab your phone", 2], ["and scroll for an hour", 3.4], ["before you even move", 5.2]]
+    .map(([text, at], i) => ({ i, start: at, text, words: timed(text, at), end: timed(text, at).at(-1).end }));
+  const pick = { line: 0, shows: "phone", scene: "A phone on a nightstand", endsAt: { line: 0, wordIndex: 3, text: "phone" }, endsBefore: { line: 1, wordIndex: 0, text: "and" } };
+  const candidate = groups[0], why = [];
+  // Every other look: refused, as before.
+  assert.equal(runwayTiming(pick, candidate, groups, { len: 2.2, onReject: (w) => why.push(w) }), null);
+  assert.match(why[0], /endsBefore limit at 3\.4s leaves 0\.38s from 3\.02s; needs 1\.2s/);
+  // Held 0.6 s into the next words is 0.98 s, still short; opened 0.22 s early it is the 1.2 s minimum.
+  assert.equal(runwayTiming(pick, candidate, groups, { len: 2.2, overrun: 0.6 }), null);
+  const held = runwayTiming(pick, candidate, groups, { len: 2.2, overrun: 0.6, lead: 0.3 });
+  assert.ok(Math.abs(held.start - 2.8) < 1e-6 && Math.abs(held.duration - 1.2) < 1e-6, JSON.stringify(held));
+  assert.ok(held.start >= candidate.start, "never before its own caption line");
+  // Too little even then: refused, and the message still gives the spoken window.
+  const short = [];
+  assert.equal(runwayTiming(pick, candidate, groups, { len: 2.2, overrun: 0.2, lead: 0.3, onReject: (w) => short.push(w) }), null);
+  assert.match(short[0], /leaves 0\.58s from 3\.02s; needs 1\.2s/);
+  // A card right after stays a hard limit, and so does one right before.
+  const card = [];
+  assert.equal(runwayTiming(pick, candidate, groups, { len: 2.2, overrun: 0.6, lead: 0.3, busy: [{ start: 4.6, duration: 2 }], onReject: (w) => card.push(w) }), null);
+  assert.match(card[0], /busy\/clear limit/);
+  assert.equal(runwayTiming(pick, candidate, groups, { len: 2.2, overrun: 0.6, lead: 0.3, busy: [{ start: 0.2, duration: 1.2 }] }), null, "a card that ended 1.6 s before leaves no room to open early");
+  // A long enough idea is placed on the word, with or without the allowance.
+  const roomy = { ...pick, endsAt: { line: 1, wordIndex: 4, text: "hour" }, endsBefore: { line: 2, wordIndex: 0, text: "before" } };
+  assert.deepEqual(runwayTiming(roomy, candidate, groups, { len: 2.2, overrun: 0.6, lead: 0.3 }), runwayTiming(roomy, candidate, groups, { len: 2.2 }));
+  assert.equal(runwayTiming(roomy, candidate, groups, { len: 2.2 }).start, 3.02);
+  // A rapid list keeps its own short shots.
+  assert.equal(runwayTiming({ ...pick, rapidList: true }, candidate, groups, { len: 2.2, overrun: 0.6, lead: 0.3 }), null);
+  const pro = mergeOverrides(loadPreset("pingel-pro"), { brollEngine: "runway" }).broll;
+  assert.deepEqual([pro.overrun, pro.leadIn], [0.6, 0.3]);
+  assert.equal(loadPreset("pingel-runway").broll.overrun, undefined);
+});
