@@ -177,7 +177,12 @@ ${reply}`;
 }
 
 /** Start on an exact subject phrase across caption lines; report the limit that prevents a readable shot. */
-export function runwayTiming(pick, candidate, groups, { len = 2.4, until = Infinity, busy = [], clear = 1.5, onReject } = {}) {
+/**
+ * `overrun` and `lead` are a look's own (the pro look's Runway shots): a named thing the speaker leaves within a
+ * second still gets its cutaway, held up to `overrun` seconds into the next words and, if that is not enough, opened
+ * up to `lead` seconds before the named word, never before its own caption line. Cards and the reel's end stay hard.
+ */
+export function runwayTiming(pick, candidate, groups, { len = 2.4, until = Infinity, busy = [], clear = 1.5, overrun = 0, lead = 0, onReject } = {}) {
   const reject = (why) => { onReject?.(why); return null; };
   if (!candidate) return reject("line is not a candidate");
   const words = (s) => String(s || "").split(/\s+/).map(norm).filter(Boolean);
@@ -204,16 +209,19 @@ export function runwayTiming(pick, candidate, groups, { len = 2.4, until = Infin
   if (ideaEnd > unrelated) return reject("endsAt is after endsBefore");
   // A fast payoff may use the related words after it; unrelated words, cards and the reel end remain hard limits.
   const limits = [
-    { name: "endsBefore", end: unrelated },
+    { name: "endsBefore", end: unrelated + (pick.rapidList ? 0 : overrun) },
     { name: "until (reel/CTA)", end: until },
     { name: "busy/clear", end: card },
   ];
   const limit = limits.reduce((a, b) => b.end < a.end ? b : a);
   const ideaLimit = ideaEnd - start < minimum - 0.000001 ? Infinity : ideaEnd;
   const end = Math.min(start + Math.max(minimum, Math.min(pick.rapidList ? 1.2 : len, requested)), ideaLimit, limit.end);
-  const duration = end - start;
-  if (duration < minimum - 0.000001) return reject(`${limit.name} limit at ${r3(limit.end)}s leaves ${r3(Math.max(0, duration))}s from ${r3(start)}s; needs ${minimum}s`);
-  return { start, duration };
+  // Still short: open earlier, on the words that lead into the named one, clear of any card before it.
+  const before = Math.max(candidate.start ?? start, ...busy.filter((b) => b.start + b.duration <= start).map((b) => b.start + b.duration + clear));
+  const opened = !pick.rapidList && lead > 0 && end - start < minimum ? Math.max(start - lead, Math.min(start, before), end - minimum) : start;
+  const duration = end - opened;
+  if (duration < minimum - 0.000001) return reject(`${limit.name} limit at ${r3(limit.end)}s leaves ${r3(Math.max(0, end - start))}s from ${r3(start)}s; needs ${minimum}s`);
+  return { start: opened, duration };
 }
 
 /** Rank chooses the shots; neighbouring accepted shots can shorten a cutaway down to 1.2 seconds. */
@@ -662,7 +670,7 @@ export async function makeRunwayBroll({ workDir, groups, duration, hook, cta, se
   if (!max) return [];
   const candidates = brollCandidates(groups, duration, { hook, cta, len: settings.rapidLists === false ? 1.2 : 0.8, busy, tail, clearStart: settings.clearStart ?? 0 });
   if (!candidates.length) return [];
-  const timing = (p, c, onReject) => runwayTiming(p, c, groups, { len, until: Math.min(duration - tail, cta?.start ?? Infinity), busy, onReject });
+  const timing = (p, c, onReject) => runwayTiming(p, c, groups, { len, until: Math.min(duration - tail, cta?.start ?? Infinity), busy, overrun: settings.overrun ?? 0, lead: settings.leadIn ?? 0, onReject });
   const key = `${PROMPT_VERSION}|${JSON.stringify({ candidates, groups, settings, hook, cta, duration, busy, tail, footage, caption, stillSource })}`;
   const previous = fs.existsSync(planPath) ? readJSON(planPath) : {};
   const reusable = (s) => /\.mp4$/i.test(s.file || "") && s.move === "none" && s.moves?.ok && s.moves.look === "pass" && !s.soundPending && fs.existsSync(s.file) && (!s.sfx || fs.existsSync(s.sfx));
