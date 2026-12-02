@@ -18,11 +18,12 @@ export function listPresets() {
  * Client brand presets (`brand-<slug>`, written by brandkit) are built on pingel-brand. Greg's own captions and
  * punch-in spacing changed on 2026-11-02 (bigger caps, gold, markers, a punch-in about every 6 s); a client keeps
  * the October 30 captions and the old spacing unless its own preset says otherwise, including presets written
- * before this change. Chin clearance still inherits the current placement fix.
+ * before this change. Chin clearance still inherits the current placement fix. Client brands also keep faster-whisper as
+ * their local engine even on Greg's Macs; whisper.cpp is for Greg's own presets.
  */
 export const CLIENT_CAPTIONS = { uppercase: false, fontSizeFrac: 0.0355, animation: "cut", autoKeywords: false, annotate: false, dimFuture: false, keywordColorOnFootage: false, maxKeywordsPerLine: 1 };
 // Clients use real free footage first; an unmatched line stays on the speaker.
-export const CLIENT_BASE = { captions: CLIENT_CAPTIONS, zooms: { minSpacing: 10, maxPer30: 3, onKey: false }, broll: { animate: false, stock: ["pexels", "pixabay", "wikimedia"], library: true, stillFallback: false } };
+export const CLIENT_BASE = { transcribe: { localEngine: "faster-whisper" }, captions: CLIENT_CAPTIONS, zooms: { minSpacing: 10, maxPer30: 3, onKey: false }, broll: { animate: false, stock: ["pexels", "pixabay", "wikimedia"], library: true, stillFallback: false } };
 export const isClientBrand = (own = {}) => own.extends === "pingel-brand" && /^brand-/.test(String(own.name || ""));
 
 /** Default preset: REEL_PRESET (a name in presets/ or a path to a .json, set by install.sh), else pingel-brand. */
