@@ -153,8 +153,11 @@ export function spokenInShot(candidate, groups, { len = 2.4 } = {}) {
 const SUBJECT_STOP = new Set("a an the some my your his her their our this that these those in on at to of into onto with i i'm me you it it's is are was going coming just".split(" "));
 
 /** Whole-word inflections only; a snakeskin boot still cannot stand in for a snake. */
+/** A spoken possessive names the thing itself: "a cherry's only as good as the cake" is about a cherry. */
+const bare = (w) => String(w).replace(/'s$|'$/, "");
+
 export function subjectStem(word) {
-  const w = norm(word);
+  const w = bare(norm(word));
   if (["drive", "drives", "driving", "driven", "drove"].includes(w)) return "drive";
   if (["fly", "flies", "flying", "flight", "flights", "flew", "flown"].includes(w)) return "fly";
   if (w.length > 4 && w.endsWith("ies")) return `${w.slice(0, -3)}y`;
@@ -229,8 +232,8 @@ export function checkPick(pick, candidate, groups, { len = 2.4, stock = false } 
   const shows = subjectWords(pick.shows, pick.scene);
   if (!shows.length) return "shows missing";
   if (!candidate) return "line is not a candidate";
-  const spoken = new Set(words(spokenInShot(candidate, groups, { len })));
-  const missing = shows.find((w) => !spoken.has(w));
+  const spoken = new Set(words(spokenInShot(candidate, groups, { len })).flatMap((w) => [w, bare(w)]));
+  const missing = shows.find((w) => !spoken.has(w) && !spoken.has(bare(w)));
   if (missing) return `shows word not spoken: ${missing}`;
   const noun = shows.reduce((a, b) => b.length > a.length ? b : a);
   // Split the scene on any non-letter so "a wooden two-by-four" names "four".

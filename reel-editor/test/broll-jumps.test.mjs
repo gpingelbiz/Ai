@@ -163,3 +163,24 @@ test("the clip check's wording for a loose look: the subject is required, the wr
   assert.equal(mergeOverrides(loadPreset("pingel-pro"), { brollEngine: "runway" }).broll.looseAction, true);
   assert.equal(loadPreset("pingel-runway").broll.looseAction, undefined);
 });
+
+test("a spoken possessive names the thing itself, so its picture is not refused", async () => {
+  // Clip 8 of the Nov 30 call, 2026-12-01: "A cherry's only as good as the cake underneath". The pick for a cherry
+  // on a cake was refused with "scene does not contain cherry's", and the reel got no Runway shot.
+  const { checkPick, subjectStem } = await import("../src/broll.mjs");
+  for (const w of ["cherry's", "cherry’s", "cherry", "cherries"]) assert.equal(subjectStem(w), "cherry", w);
+  assert.equal(subjectStem("boss'"), "boss");
+  assert.equal(subjectStem("months"), "month", "plurals as before");
+  const timed = (text, at) => text.split(" ").map((t, i) => ({ text: t, start: at + i * 0.3, end: at + 0.3 + i * 0.3 }));
+  const groups = [
+    { start: 1, end: 4, text: "A cherry's only as good as the cake underneath", words: timed("A cherry's only as good as the cake underneath", 1) },
+    { start: 4, end: 6, text: "so build the cake", words: timed("so build the cake", 4) },
+  ];
+  const pick = (shows) => ({ line: 0, shows, kind: "action", scene: "A single glossy red cherry resting on top of a frosted cake on a kitchen counter.", action: "the light shifts", need: "a cherry on a cake" });
+  const candidate = { i: 0, ...groups[0] };
+  assert.equal(checkPick(pick("cherry's"), candidate, groups), null, "the spoken form");
+  assert.equal(checkPick(pick("cherry"), candidate, groups), null, "the plain noun, spoken as a possessive");
+  assert.equal(checkPick(pick("cake"), candidate, groups), null);
+  assert.equal(checkPick(pick("banana"), candidate, groups), "shows word not spoken: banana", "a word nobody said is still refused");
+  assert.equal(checkPick({ ...pick("cherry's"), scene: "A slice of frosted cake on a plate." }, candidate, groups), "scene does not contain cherry's", "and a scene without the thing is still refused");
+});
