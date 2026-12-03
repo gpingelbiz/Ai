@@ -152,6 +152,54 @@ test("ear check step: when the isolated re-check itself fails, the packed findin
   assert.equal(saved.pre.fixed.length, 1);
 });
 
+test("ear check step: a drawn-out word spanning a short silence cut removes the cut once the isolated hearing agrees", async (t) => {
+  const { workDir, input } = setup(t);
+  const cuts = { segments: [{ start: 0, end: 3 }, { start: 3.5, end: 20 }], removed: [{ start: 3, end: 3.5, reason: "silence" }], words: [] };
+  const words = [{ text: "Hi", start: 2.5, end: 2.9 }, { text: "out", start: 3, end: 3.1, drop: "silence" }, { text: "there", start: 4.0, end: 4.3 }];
+  const preset = loadPreset("pingel-brand");
+  const svc = {
+    hearWindows: async (inp, windows) => {
+      // Both the packed hearing and the isolated re-check hear "out" the same way, running clean across the whole
+      // 0.5 s gap — a drawn-out word, not a real pause.
+      const idx = windows.findIndex((w) => w.start <= 3 && w.end >= 3.5);
+      return { words: [{ text: "out", start: 2.9, end: 3.6, window: idx }], engine: "faster-whisper", seconds: 0.6 };
+    },
+  };
+  const { cuts: fixedCuts } = await earCheckStep({ cuts, cutsOn: true, dict: { terms: [] }, input, meta: { duration: 20, fps: 30, hasAudio: true }, opts: {}, preset, sourceScenes: null, svc, words, workDir });
+  assert.equal(fixedCuts.segments.length, 1, "the two segments either side of the cut merge into one");
+  assert.deepEqual(fixedCuts.segments[0], { start: 0, end: 20 });
+  assert.deepEqual(fixedCuts.removed, []);
+  const saved = readJSON(path.join(workDir, "earcheck.json"));
+  assert.equal(saved.pre.fixed.length, 1);
+  assert.equal(saved.pre.fixed[0].kind, "stretched-word");
+  assert.equal(saved.pre.flagged.length, 0);
+});
+
+test("ear check step: a drawn-out word the isolated hearing only confirms part of stays flagged, cut left in place", async (t) => {
+  const { workDir, input } = setup(t);
+  const cuts = { segments: [{ start: 0, end: 3 }, { start: 3.5, end: 20 }], removed: [{ start: 3, end: 3.5, reason: "silence" }], words: [] };
+  const words = [{ text: "Hi", start: 2.5, end: 2.9 }, { text: "out", start: 3, end: 3.1, drop: "silence" }, { text: "there", start: 4.0, end: 4.3 }];
+  const preset = loadPreset("pingel-brand");
+  // This fixture has only one gap, so the packed call and the isolated re-check both get exactly one window;
+  // tell them apart by call order (packed first), not by window count.
+  let calls = 0;
+  const svc = {
+    hearWindows: async (inp, windows) => {
+      calls++;
+      if (calls > 1) return { words: [{ text: "out", start: 2.9, end: 3.2, window: 0 }], engine: "faster-whisper", seconds: 0.3 }; // isolated: only the tail, same as the real IMG_3058 case
+      const idx = windows.findIndex((w) => w.start <= 3 && w.end >= 3.5);
+      return { words: [{ text: "out", start: 2.9, end: 3.6, window: idx }], engine: "faster-whisper", seconds: 0.6 };
+    },
+  };
+  const { cuts: fixedCuts } = await earCheckStep({ cuts, cutsOn: true, dict: { terms: [] }, input, meta: { duration: 20, fps: 30, hasAudio: true }, opts: {}, preset, sourceScenes: null, svc, words, workDir });
+  assert.equal(calls, 2, "the packed hearing, plus one isolated re-check");
+  assert.equal(fixedCuts.segments.length, 2, "the cut is left in place: the isolated hearing did not agree the word spans it");
+  const saved = readJSON(path.join(workDir, "earcheck.json"));
+  assert.equal(saved.pre.fixed.length, 0);
+  assert.equal(saved.pre.flagged.length, 1);
+  assert.equal(saved.pre.flagged[0].kind, "stretched-word");
+});
+
 test("ear check step: the cache means the engine is asked only once across two runs on the same source", async (t) => {
   const { run, workDir, input } = setup(t);
   let calls = 0;

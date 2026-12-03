@@ -79,7 +79,7 @@ export async function earCheckStep({ cuts, cutsOn, dict, input, meta, opts, pres
     const reconciled = reconcileFindings(findings, isolatedFindingsByWindow);
     const disagreed = findings.filter((f) => !reconciled.includes(f)).map((f) => ({ ...f, note: "a second, isolated hearing of this window did not agree" }));
 
-    const { cuts: fixedCuts, fixed, flagged } = applyEarFixes(cuts, reconciled, words, meta.duration, heardResult.words, { fps: meta.fps || preset.render?.fps || 30 });
+    const { cuts: fixedCuts, fixed, flagged } = applyEarFixes(cuts, reconciled, words, meta.duration, heardResult.words, { fps: meta.fps || preset.render?.fps || 30, sceneBoundaries: settings.sceneBoundaries });
     flagged.push(...disagreed);
     writeJSON(path.join(workDir, "earcheck.json"), { engine: heardResult.engine, pre: { windows: windows.length, seconds: r3(seconds), fixed: fixed.map(brief), flagged: flagged.map(brief) } });
     if (fixed.length) writeJSON(path.join(workDir, "cuts.json"), { ...fixedCuts, earFixes: fixed.map(brief) });

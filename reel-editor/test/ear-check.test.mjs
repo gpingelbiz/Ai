@@ -123,6 +123,70 @@ test("earFindings: a heard word within 0.05 s of its own window's edge is ignore
   assert.deepEqual(findings.map((f) => f.text), ["fine"]);
 });
 
+// ---- earFindings: stretched-word (a drawn-out word split by a silence cut) -------------------------------------
+
+// The real IMG_3058 edit (~/Reels/research/2026-12-02-ear-takes-motion/ear/img3058-after/ear-heard.json, window 3):
+// a single packed "out" token runs 20.22-21.44, straddling the whole 20.3-21.04 silence cut both ways — Greg
+// drawing the word out ("coming ouuut of the trees"), not a real pause.
+const IMG_3058_WINDOW = { start: 19.1, end: 22.24, kind: "edge" };
+const IMG_3058_HEARD = [
+  { text: "don't", start: 19.16, end: 19.16, prob: 0.932, window: 0 },
+  { text: "know", start: 19.16, end: 19.16, prob: 0.989, window: 0 },
+  { text: "what's", start: 19.16, end: 19.58, prob: 0.998, window: 0 },
+  { text: "going", start: 19.58, end: 19.72, prob: 0.983, window: 0 },
+  { text: "to", start: 19.72, end: 19.78, prob: 1, window: 0 },
+  { text: "be", start: 19.78, end: 19.9, prob: 1, window: 0 },
+  { text: "coming", start: 19.9, end: 20.22, prob: 1, window: 0 },
+  { text: "out", start: 20.22, end: 21.44, prob: 0.82, window: 0 },
+];
+const IMG_3058_CUT = { start: 20.3, end: 21.04, reason: "silence" };
+// The main transcript's own words over the same span, so only the stretched-word finding comes out (nothing here
+// reads as caption-missing). The main transcript's own "out" is a normal, short word — the ear check is what
+// shows it is really drawn out past the gap on both sides.
+const IMG_3058_WORDS = [
+  { text: "don't", start: 19.16, end: 19.3 }, { text: "know", start: 19.3, end: 19.4 }, { text: "what's", start: 19.4, end: 19.58 },
+  { text: "going", start: 19.58, end: 19.72 }, { text: "to", start: 19.72, end: 19.78 }, { text: "be", start: 19.78, end: 19.9 },
+  { text: "coming", start: 19.9, end: 20.22 }, { text: "out", start: 20.22, end: 20.3, drop: "silence" },
+];
+
+test("earFindings: stretched-word — the IMG_3058 'out' straddling its silence cut, both sides, real data", () => {
+  const findings = earFindings([IMG_3058_WINDOW], IMG_3058_HEARD, IMG_3058_WORDS, { removed: [IMG_3058_CUT] });
+  assert.equal(findings.length, 1, `expected only the merged finding, got ${JSON.stringify(findings)}`);
+  const f = findings[0];
+  assert.equal(f.kind, "stretched-word");
+  assert.equal(f.text, "out");
+  assert.equal(f.cut, IMG_3058_CUT);
+  assert.equal(f.heardStart, 20.22);
+  assert.equal(f.heardEnd, 21.44);
+  assert.equal(f.at, 20.67); // (20.3 + 21.04) / 2
+});
+
+test("earFindings: a different word on each side of the cut is not a stretched word", () => {
+  const windows = [{ start: 0, end: 5, kind: "edge" }];
+  const heard = [{ text: "coming", start: 1.0, end: 1.8, window: 0 }, { text: "later", start: 2.1, end: 2.9, window: 0 }];
+  const cuts = { removed: [{ start: 1.5, end: 2.5, reason: "silence" }] };
+  const findings = earFindings(windows, heard, [], cuts);
+  assert.deepEqual(findings.map((f) => f.kind).sort(), ["clipped-onset", "clipped-tail"]);
+});
+
+test("earFindings: a cut over 1.2 s is not a stretched word even with the same word both sides", () => {
+  const windows = [{ start: 0, end: 6, kind: "edge" }];
+  const heard = [{ text: "out", start: 1.0, end: 1.8, window: 0 }, { text: "out", start: 3.5, end: 4.3, window: 0 }];
+  const cuts = { removed: [{ start: 1.5, end: 3.8, reason: "silence" }] }; // 2.3 s, over the 1.2 s cap
+  const findings = earFindings(windows, heard, [], cuts);
+  assert.deepEqual(findings.map((f) => f.kind).sort(), ["clipped-onset", "clipped-tail"]);
+});
+
+test("earFindings: a retake or false-start cut is never treated as a stretched word", () => {
+  for (const reason of ["bad-take", "stutter", "filler", "dead-air"]) {
+    const windows = [{ start: 0, end: 5, kind: "edge" }];
+    const heard = [{ text: "out", start: 1.0, end: 1.8, window: 0 }, { text: "out", start: 2.1, end: 2.9, window: 0 }];
+    const cuts = { removed: [{ start: 1.5, end: 2.5, reason }] };
+    const findings = earFindings(windows, heard, [], cuts);
+    assert.deepEqual(findings.map((f) => f.kind).sort(), ["clipped-onset", "clipped-tail"], `reason ${reason}`);
+  }
+});
+
 // ---- applyEarFixes ----------------------------------------------------------------------------------------------
 
 test("applyEarFixes: a clipped-onset moves the edge outward, no further than needed", () => {
@@ -179,6 +243,40 @@ test("applyEarFixes: cut-word and caption-missing are always flagged, never fixe
   assert.equal(flagged.length, 2);
 });
 
+test("applyEarFixes: stretched-word removes the whole cut (real IMG_3058 'out' data), not just one edge", () => {
+  const cuts = { segments: [{ start: 0, end: 20.3 }, { start: 21.04, end: 30 }], removed: [IMG_3058_CUT], words: [] };
+  const finding = { kind: "stretched-word", at: 20.67, text: "out", cut: IMG_3058_CUT, heardStart: 20.22, heardEnd: 21.44 };
+  const { cuts: fixed, fixed: fx, flagged } = applyEarFixes(cuts, [finding], [], 30, []);
+  assert.equal(fx.length, 1);
+  assert.equal(flagged.length, 0);
+  assert.equal(fixed.segments.length, 1, "the two segments either side of the cut merge into one");
+  assert.equal(fixed.segments[0].start, 0);
+  assert.equal(fixed.segments[0].end, 30);
+  assert.deepEqual(fixed.removed, [], "the cut itself is gone, not just moved");
+});
+
+test("applyEarFixes: a stretched-word cut with another kept piece in the way is flagged, not fixed", () => {
+  // Something else sits between the two segments the cut's own edges name — not the sole gap — so removing it
+  // outright would swallow real content.
+  const cut = { start: 10, end: 11, reason: "silence" };
+  const cuts = { segments: [{ start: 0, end: 10 }, { start: 11.3, end: 20 }], removed: [cut], words: [] };
+  const finding = { kind: "stretched-word", at: 10.5, text: "out", cut, heardStart: 9.9, heardEnd: 11.1 };
+  const { cuts: fixed, fixed: fx, flagged } = applyEarFixes(cuts, [finding], [], 20, []);
+  assert.equal(fx.length, 0);
+  assert.equal(flagged.length, 1);
+  assert.equal(fixed.segments.length, 2);
+});
+
+test("applyEarFixes: a stretched-word cut is never removed across a scene boundary", () => {
+  const cut = { start: 10, end: 11, reason: "silence" };
+  const cuts = { segments: [{ start: 0, end: 10 }, { start: 11, end: 20 }], removed: [cut], words: [] };
+  const finding = { kind: "stretched-word", at: 10.5, text: "out", cut, heardStart: 9.9, heardEnd: 11.1 };
+  const { cuts: fixed, fixed: fx, flagged } = applyEarFixes(cuts, [finding], [], 20, [], { sceneBoundaries: [10.5] });
+  assert.equal(fx.length, 0);
+  assert.equal(flagged.length, 1);
+  assert.equal(fixed.segments.length, 2);
+});
+
 // ---- reconcileFindings --------------------------------------------------------------------------------------------
 
 test("reconcileFindings: only a finding an isolated hearing of its own window reproduces survives", () => {
@@ -199,6 +297,11 @@ test("reconcileFindings: a window with no isolated check at all trusts the packe
 test("confirm: clipped-onset/tail only count when the isolated hearing still straddles the join", () => {
   assert.equal(confirm({ kind: "clipped-onset", at: 6 }, [{ start: 5.9, end: 6.3 }], []), true);
   assert.equal(confirm({ kind: "clipped-onset", at: 6 }, [{ start: 6.0, end: 6.3 }], []), false);
+});
+
+test("confirm: a flagged stretched-word counts the same way — still straddling its cut's midpoint", () => {
+  assert.equal(confirm({ kind: "stretched-word", at: 20.67 }, [{ start: 20.3, end: 21.0 }], []), true);
+  assert.equal(confirm({ kind: "stretched-word", at: 20.67 }, [{ start: 20.3, end: 20.5 }], []), false);
 });
 
 test("confirm: merged-retake only counts when the isolated hearing still looks like a restart", () => {
