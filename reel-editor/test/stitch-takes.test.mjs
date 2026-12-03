@@ -25,10 +25,14 @@ test("header credit names the ported method and the licence sidecar carries its 
   assert.match(sidecar, /END OF TERMS AND CONDITIONS/);
 });
 
-test("the switch is on by default and inherited, and off for client brands", () => {
-  assert.equal(loadPreset("pingel-brand").stitch.takes.enabled, true);
-  assert.equal(loadPreset("clean").stitch.takes.enabled, true);
+test("the switch is on by default (no preset sets it) and off for client brands", () => {
+  // The same expression stitch.mjs reads: a missing setting is on, so no preset needs to say so.
+  const enabled = (preset) => preset.stitch?.takes?.enabled !== false;
+  assert.equal(loadPreset("pingel-brand").stitch, undefined, "no preset sets the switch; a missing setting is treated as on");
+  assert.equal(enabled(loadPreset("pingel-brand")), true);
+  assert.equal(enabled(loadPreset("clean")), true);
   assert.equal(CLIENT_BASE.stitch.takes.enabled, false);
+  assert.equal(enabled({ stitch: CLIENT_BASE.stitch }), false);
 });
 
 test("lineUnits splits on a sentence end or a 0.6s+ pause, and joins a unit under 3 words to a neighbour", () => {

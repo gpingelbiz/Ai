@@ -82,7 +82,8 @@ export async function runStitch(inputs, opts = {}, deps = {}) {
   // CLI --use/--drop win for this run only; Takes.txt (read above) is never rewritten here.
   const hasCli = (opts.use?.length || 0) + (opts.drop?.length || 0) > 0;
   const takes = hasCli ? { overrides: { ...fileTakes.overrides, ...cliOverrides }, all: false } : fileTakes;
-  const takesEnabled = !!preset.stitch?.takes?.enabled;
+  // No preset says the switch is on; only CLIENT_BASE turns it off for client brands. A missing setting is on.
+  const takesEnabled = preset.stitch?.takes?.enabled !== false;
   // Energy only ever breaks a near-tie between takes of the same line, so a drop with no repeated line (most of
   // them) never reads a clip's audio for it, and a drop that does only reads the clips a repeated line actually
   // picks from, never every clip.
