@@ -996,7 +996,7 @@ ${hk.side ? `        // A plaque beside the head wraps inside its column, and a 
           }
           tl.set(el, { opacity: 0 }, g.end);
         });
-${glow ? GLOW_LIGHT_JS : ""}${bold ? BOLD_JS + boldOverlayTimeline(plan, boldStyle) : ""}${pro ? proTimeline(proGraphics) : ""}        // Face-tracking reframe: slide the crop window across a wide source as the speaker moves.
+${glow ? GLOW_LIGHT_JS : ""}${bold ? BOLD_JS + boldOverlayTimeline(plan, boldStyle) : ""}${pro ? proTimeline(proGraphics, { motion: s.pro?.motion, scramble: s.pro?.scramble }) : ""}        // Face-tracking reframe: slide the crop window across a wide source as the speaker moves.
         if (PLAN.reframe.length) {
           const first = PLAN.reframe[0];
           tl.set(FOOT, { objectPosition: first.x + "% 50%" }, 0);
