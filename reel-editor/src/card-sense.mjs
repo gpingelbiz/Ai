@@ -47,9 +47,13 @@ export const WEAK_MARK = new Set([
   "i'm", "you're", "we're", "they're", "it's", "that's", "he's", "she's",
   ...PRONOUNS, ...BE_FORMS, ...AUX, ...LONE_VAGUE, ...GATE_FILLER,
 ]);
+// T9: these read as plenty strong standing alone under an underline — the opposite of the vague "this/that/it"
+// LONE_VAGUE is about — so they are never weak and always worth scoring highly as a mark's new word.
+export const MARK_STRONG = new Set([
+  "nobody", "everybody", "everyone", "everything", "nothing", "anything", "anyone", "never", "always", "all",
+  "none", "every",
+]);
 
-// Filler words that may trail a comma-cut item without the rule firing ("that's it, okay" is fine to cut on).
-const COMMA_FILLER_TAIL = new Set(["okay", "ok", "right", "yeah", "you", "know", "alright", "guys", "man", "bro", "dude", "brother"]);
 const SENTENCE_FILLER_LEAD = new Set(["okay", "ok", "right", "yeah", "alright", "well", "so", "and", "but", "now", "um", "uh"]);
 
 const TEASE_LIST = [
@@ -133,59 +137,42 @@ export function lowPunct(words, i) {
 // AM/PM written in caps is the time unit, not the auxiliary verb "am"; only the lowercase spelling means "am" the
 // filler word ("1:00 AM" trimming to "1:00" would quietly swap a real clock time for an ambiguous one).
 const isTimeUnit = (raw) => /^(AM|PM)\.?$/.test(String(raw || "").trim());
-const trailPunct = (word) => (String(word?.text || "").trim().match(/([,;:–-])\s*$/) || [])[1] || null;
-const isContentWord = (w) => { const c = clean(w); return c.length >= 3 && !WEAK_MARK.has(c); };
 
-/** Everything after `after` up to the next sentence end (or the end of the transcript). */
-function restOfSentence(words, after) {
-  const out = [];
-  for (let k = after + 1; k < words.length; k++) {
-    out.push(words[k]);
-    if (endsSentenceAt(words[k])) break;
-  }
-  return out;
+// T1 (2026-12-02 tuning round, Greg via the coordinator): a trailing comma is display clean-up only (displayText
+// already drops it on every item, giving a "tidied" card), never a reason to drop or shorten a card. The old
+// comma rule is removed outright; checkOpensUnfinished below covers the case it used to catch along with R2b.
+
+const QUESTION_OPENERS = new Set([
+  "what", "why", "how", "who", "whom", "whose", "where", "when", "which", "is", "are", "was", "were", "do", "does",
+  "did", "can", "could", "would", "should", "will", "have", "has",
+]);
+
+/** T2: a span that opens on a subordinator (if/when/because/while/once/...), wherever it sits, must run the whole
+ * length of its sentence — the main clause belongs with it just as much as the subordinate clause does ("because
+ * there's no time." needs "[they don't chase] anything beyond the deals they already have in the pipeline,"
+ * ahead of it just as much as "if you keep pushing things off like this," needs what follows the comma). Checked
+ * against the run's own first and last word, never a seam inside it. Repair grows the run out to its sentence
+ * (both directions); if that still does not fit the slot, the card is dropped. */
+function checkOpensUnfinished(item, words, { role, isRunStart, runFrom, runTo }) {
+  if (!["line", "question", "speech"].includes(role) || !isRunStart) return null;
+  if (!SUBORDINATORS.has(clean(words[runFrom].text))) return null;
+  let sentFrom = runFrom;
+  while (sentFrom > 0 && !endsSentenceAt(words[sentFrom - 1])) sentFrom--;
+  let sentTo = runTo;
+  while (sentTo < words.length - 1 && !endsSentenceAt(words[sentTo])) sentTo++;
+  if (runFrom === sentFrom && runTo === sentTo) return null;
+  return `opens a thought it does not finish (${words[runFrom].text})`;
 }
 
-function onlyFiller(rest) {
-  return rest.every((w) => COMMA_FILLER_TAIL.has(clean(w.text)) || !clean(w.text));
-}
-
-/** R1: cut at a comma (etc.) the sentence runs past, with real words still to come. Line and speech items only. */
-function checkR1(item, words, punct, role) {
-  if (!["line", "speech"].includes(role)) return null;
-  if (!punct || !/[,;:–-]/.test(punct)) return null;
-  const rest = restOfSentence(words, item.to);
-  if (!rest.length || onlyFiller(rest)) return null;
-  return "cut at a comma the sentence runs past";
-}
-
-/** R2a: a line/question item that starts mid-sentence. Runs (contiguous slots in the same card) share one start. */
-// A sweep over 302 real cards (2026-12-02) showed R2a firing on almost any mid-sentence start regardless of the
-// opening word ("just keep doing it again and again and record yourself." dropped nearly half the corpus's
-// non-mark cards: 65 of 104 reels fell under the 2-card floor). Spoken English chains clauses with no hard
-// boundary far more often than it leaves one dangling, so the rule is narrowed to the case the evidence actually
-// shows: a span that opens on a subordinating word (if/when/because/while/once/...) and so needs the clause it
-// was cut from. A plain word with no comma before it ("just", "getting", "someone", and the like) is left to read as the
-// complete thought the planner meant it to be; R2b still catches the preposition/relative-pronoun openers.
-function checkR2a(item, words, { role, isRunStart, runFrom }) {
-  if (!["line", "question"].includes(role) || !isRunStart) return null;
-  if (item.exemptStart) return null;
-  const from = runFrom;
-  if (!SUBORDINATORS.has(clean(words[from].text))) return null;
-  if (startsNewSentence(words, from)) return null;
-  const prevWord = words[from - 1];
-  const prevText = String(prevWord.text || "").trim();
-  if (/[,;:"]$/.test(prevText)) return null;
-  const prevClean = clean(prevWord.text);
-  if (CLAUSE_CONJ.has(prevClean) && from - 2 >= 0 && /[,;:"]$/.test(String(words[from - 2].text || "").trim())) return null;
-  return "starts in the middle of a thought";
-}
-
-/** R2b: a line/question/speech item whose first word needs what came before it. */
+/** R2b: a line/question/speech item whose first word needs what came before it. T7: a wh-word that is also a
+ * normal question opener (who/which/whom/whose) is exempt when the span itself is a question. */
 function checkR2b(item, words, { role, isRunStart, runFrom }) {
   if (!["line", "question", "speech"].includes(role) || !isRunStart) return null;
   const first = clean(words[runFrom].text);
   if (!DEPENDENT.has(first)) return null;
+  const text = words.slice(item.from, item.to + 1).map((w) => w.text).join(" ");
+  const isQuestion = role === "question" || /\?\s*$/.test(text.trim());
+  if (isQuestion && QUESTION_OPENERS.has(first)) return null;
   // Exception: the item runs to the end of its sentence and has a comma-separated main clause after the opener.
   const rest = words.slice(runFrom, item.to + 1);
   const endsSentence = endsSentenceAt(words[item.to]);
@@ -194,15 +181,16 @@ function checkR2b(item, words, { role, isRunStart, runFrom }) {
   return `starts on a word that needs what came before (${words[runFrom].text})`;
 }
 
-/** R3: any spoken item that ends hanging on a word that needs what comes after it. A real question is exempt: a
- * question idiomatically ends on a preposition all the time ("what's going on?", "who's it to?"), where the same
- * ending in a declarative genuinely reads as cut off. */
+// T5: a last word that ends its sentence (. ? !) is not hanging — a declarative ending on a vague pronoun
+// ("Keep track of that.", "Prospects can hear that.") or a sentence-final preposition ("...what they invested
+// into.") is a real, if plain, finished sentence — except "so." and "like.", which read as cut off regardless.
 function checkR3(item, words) {
   const lastWordRaw = String(words[item.to].text || "").trim();
-  if (/\?$/.test(lastWordRaw) || isTimeUnit(lastWordRaw)) return null;
-  const last = clean(lastWordRaw);
   const lastRaw = lc(lastWordRaw).replace(/[^a-z.]/g, "");
-  if (HANG.has(last) || lastRaw === "so." || lastRaw === "like.") return `ends hanging on ${words[item.to].text}`;
+  if (lastRaw === "so." || lastRaw === "like.") return `ends hanging on ${words[item.to].text}`;
+  if (/[.?!]$/.test(lastWordRaw) || isTimeUnit(lastWordRaw)) return null;
+  const last = clean(lastWordRaw);
+  if (HANG.has(last)) return `ends hanging on ${words[item.to].text}`;
   return null;
 }
 
@@ -221,7 +209,12 @@ function checkR3c(item, words, role) {
   return "stops in the middle of a clause";
 }
 
-/** R4: a lone word that says nothing alone. Numbers always pass; name uses W1/W3/W6, list uses only W1. */
+// T8: "followed by a comma" (W2) and "comes right after the/a" (W3) are about a word that was visibly cut off a
+// longer phrase — that reading only holds for the one big word a sentence turns on. A label/name item, a pair
+// side, a correction side or a list item is already a short, planner- or planner-adjacent unit by design ("cake",
+// "summit", "finished," / "started."), so only W1 (too short or filler) and, for name, W6 (its own sentence) ever
+// apply to them; a pair/correction/list side that is nothing but filler ("okay?") still fails on W1.
+/** R4: a lone word that says nothing alone. Numbers always pass; name uses W1/W6, everything but word uses W1. */
 function checkR4(item, words, role) {
   const oneWord = item.from === item.to;
   if (!oneWord && role !== "word") return null;
@@ -230,7 +223,7 @@ function checkR4(item, words, role) {
   const word = words[item.from];
   const c = clean(word.text);
   const raw = String(word.text || "").trim();
-  const subset = role === "name" ? ["W1", "W3", "W6"] : role === "list" ? ["W1"] : ["W1", "W2", "W3", "W4", "W5", "W6"];
+  const subset = role === "word" ? ["W1", "W2", "W3", "W4", "W5", "W6"] : role === "name" ? ["W1", "W6"] : ["W1"];
   const fails = [];
   if (subset.includes("W1")) {
     const prevForHyphen = words[item.from - 1], nextForHyphen = words[item.from + 1];
@@ -266,10 +259,14 @@ function checkR5(item, words) {
   return null;
 }
 
-const MIN_WORDS = { line: 4, question: 3, speech: 2 };
+// T6: a span that is a whole sentence (starts where a sentence starts, ends where it ends) is exempt outright —
+// "It's changing perspective.", "He's very persuasive." are both complete sentences despite being short. A span
+// that is only PART of a sentence still needs the line minimum, now 3 rather than 4 ("talk extremely fast.").
+const MIN_WORDS = { line: 3, question: 3, speech: 2 };
 function checkMinWords(item, words, role) {
   const min = MIN_WORDS[role];
   if (!min) return null;
+  if (startsNewSentence(words, item.from) && endsSentenceAt(words[item.to])) return null;
   let span = words.slice(item.from, item.to + 1);
   let i = 0;
   while (i < span.length - 1 && SENTENCE_FILLER_LEAD.has(clean(span[i].text))) i++;
@@ -279,14 +276,17 @@ function checkMinWords(item, words, role) {
 
 const TRUE_FALSE_RE = /\b(true|false|not|isn'?t|aren'?t|wasn'?t|never|wrong|right|myth|lie)\b/i;
 const VERDICT_RE = /\b(yes|no|not|never|keep|cut|approved?|reject(ed)?|wrong|right)\b/i;
-const COST_RE = /\d|\$|%|\b(dollars?|grand|k|money|cash|deals?|clients?|sales?|commissions?|income|revenue|hours?|days?|weeks?|months?|years?|time|calls?|appointments?|leads?)\b/i;
+const COST_RE = /\d|\$|%|\b(dollars?|grand|k|money|cash|broke|bankrupt|debt|savings|paycheck|rent|deals?|clients?|sales?|commissions?|income|revenue|hours?|days?|weeks?|months?|years?|time|calls?|appointments?|leads?)\b/i;
 const UNLOCK_RE = /\b(permission|yes|yeah|okay|ok|sure|allow\w*|go ahead|agree\w*|let me|green light)\b/i;
 const ARROW_IGNORE = new Set(["here", "there", "this", "that", "look", "see", "over", "right"]);
 
-/** R6: the card's type fit the words it is given. */
+/** R6: the card's type fit the words it is given. T7: a question also passes on an interrogative opener (who,
+ * what, where, is, do, can, ...), not only a literal "?". */
 function checkR6(item, words, { role, type }) {
   const text = words.slice(item.from, item.to + 1).map((w) => w.text).join(" ");
-  if (role === "question" && !/\?\s*$/.test(text.trim())) return `type does not fit: ${type} needs a question`;
+  if (role === "question" && !/\?\s*$/.test(text.trim()) && !QUESTION_OPENERS.has(clean(words[item.from].text))) {
+    return `type does not fit: ${type} needs a question`;
+  }
   const root = rootOf(type);
   if (root === "true-false" && !TRUE_FALSE_RE.test(text)) return `type does not fit: ${type} needs a true/false judgment`;
   if (root === "verdict-stamp" && !VERDICT_RE.test(text)) return `type does not fit: ${type} needs a verdict`;
@@ -299,15 +299,16 @@ function checkR6(item, words, { role, type }) {
   return null;
 }
 
-/** Judge one spoken item (already has integer from/to). Returns a reason string, or null when it passes. */
+/** Judge one spoken item (already has integer from/to). T4: the opening checks only ever run on the run's first
+ * word (isRunStart, already threaded through ctx); the closing checks (R3, R3c) only ever run on the run's last
+ * word (isRunEnd) — a seam between two slots of the same run is judged by neither. Returns a reason string, or
+ * null when it passes. */
 function judgeItem(item, words, ctx) {
-  const { role, type } = ctx;
-  const punct = trailPunct(words[item.to]);
-  return checkR1(item, words, punct, role)
-    || checkR2a(item, words, ctx)
+  const { role, type, isRunEnd } = ctx;
+  return checkOpensUnfinished(item, words, ctx)
     || checkR2b(item, words, ctx)
-    || checkR3(item, words)
-    || checkR3c(item, words, role)
+    || (isRunEnd ? checkR3(item, words) : null)
+    || (isRunEnd ? checkR3c(item, words, role) : null)
     || checkR4(item, words, role)
     || checkR5(item, words)
     || checkMinWords(item, words, role)
@@ -315,16 +316,22 @@ function judgeItem(item, words, ctx) {
     || null;
 }
 
-/** Trim trailing HANG/filler words off an item; the minimum word count must still hold. */
+// T3: a trim may remove at most 2 trailing HANG/filler words, never more, and the minimum word count must still
+// hold; the result is then re-judged from scratch like any other candidate, so a trim that still ends badly
+// ("When you say you're gonna do something and you do it," trimmed only down to "When you say you do") is
+// rejected rather than accepted, and repairItem falls through to growing the span or dropping the card.
+/** Trim at most 2 trailing HANG/filler words off an item; the minimum word count must still hold. */
 function trimTrailing(item, words, role) {
   let to = item.to;
   const min = MIN_WORDS[role] || 1;
-  while (to > item.from) {
+  let removed = 0;
+  while (to > item.from && removed < 2) {
     const w = clean(words[to].text);
     const isFiller = !isTimeUnit(words[to].text) && (HANG.has(w) || WEAK_MARK.has(w));
     if (!isFiller) break;
     if (to - item.from + 1 <= min) break;
     to--;
+    removed++;
   }
   return to === item.to ? null : { from: item.from, to, how: "dangling end cut" };
 }
@@ -354,9 +361,10 @@ export function repairItem(item, words, ctx) {
   for (const cand of candidates) {
     if (!cand) continue;
     const next = { from: cand.from, to: cand.to };
-    // A candidate's own start is what R2a/R2b must judge, not the original run's start: a span grown left past it
-    // is itself the new run (and a trimmed or unchanged span is still the run it always was).
-    const nextCtx = next.from === ctx.runFrom ? ctx : { ...ctx, runFrom: next.from, isRunStart: true };
+    // A candidate's own start and end are what the opening/closing checks must judge, not the original run's: a
+    // span grown or trimmed away from either edge is itself the new run (start to end).
+    const moved = next.from !== ctx.runFrom || next.to !== ctx.runTo;
+    const nextCtx = moved ? { ...ctx, runFrom: next.from, isRunStart: true, runTo: next.to, isRunEnd: true } : ctx;
     if (!judgeItem(next, words, nextCtx)) return { from: next.from, to: next.to, how: cand.how || "as is" };
   }
   return null;
@@ -384,8 +392,7 @@ export function displayText(text, role) {
 function applyLowPunctSkip(reason, item, words, role) {
   if (!reason) return reason;
   if (!lowPunct(words, item.from)) return reason;
-  const skipped = ["cut at a comma the sentence runs past", "starts in the middle of a thought", "stops in the middle of a clause"];
-  if (skipped.includes(reason)) return null;
+  if (reason === "stops in the middle of a clause") return null;
   if (role === "question" && reason.endsWith("needs a question")) return null;
   return reason;
 }
@@ -407,12 +414,19 @@ export function judgeCard(card, words, { mode = "plan" } = {}) {
     const have = stripLettersDigits(it.text);
     if (said !== have) return { status: "drop", reasons: [`words differ from what is said`] };
   }
-  // Runs: contiguous items (no gap) share one start for R2a/R2b.
-  const runFromOf = new Map();
+  // T4: contiguous items (no gap) are one run. The opening checks read only the run's first word and the closing
+  // checks only its last; a seam between two slots of the same run ("the stakes are" + "small enough") is judged
+  // by neither.
+  const runFromOf = new Map(), runToOf = new Map();
   for (let i = 0; i < ordered.length; i++) {
     const prev = ordered[i - 1];
     const runFrom = prev && prev.to + 1 === ordered[i].from ? runFromOf.get(prev) : ordered[i].from;
     runFromOf.set(ordered[i], runFrom);
+  }
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const next = ordered[i + 1];
+    const runTo = next && ordered[i].to + 1 === next.from ? runToOf.get(next) : ordered[i].to;
+    runToOf.set(ordered[i], runTo);
   }
   // Only a line/question/speech span is ever worth growing to a clause or sentence edge: a pair, list, name, number
   // or the one big word is a short identifying phrase by design, so a failing one is trimmed or dropped, not grown.
@@ -425,9 +439,10 @@ export function judgeCard(card, words, { mode = "plan" } = {}) {
     // line/pair/word battery that judges an item meant to stand on its own.
     if (it.role === "mark") continue;
     const runFrom = runFromOf.get(it) ?? it.from;
+    const runTo = runToOf.get(it) ?? it.to;
     const isRunStart = runFrom === it.from;
-    const exemptStart = isRunStart && ["name", "number"].includes(it.role);
-    const ctx = { role: it.role, type, isRunStart, runFrom, exemptStart, canGrow: canGrowRole(it.role) };
+    const isRunEnd = runTo === it.to;
+    const ctx = { role: it.role, type, isRunStart, runFrom, runTo, isRunEnd, canGrow: canGrowRole(it.role) };
     let reason = judgeItem(it, words, ctx);
     reason = applyLowPunctSkip(reason, it, words, it.role);
     if (!reason) continue;
@@ -435,23 +450,25 @@ export function judgeCard(card, words, { mode = "plan" } = {}) {
     if (fix && (fix.from !== it.from || fix.to !== it.to)) { spans[it.name] = { ...fix, because: reason }; anyFixed = true; }
     else { reasons.push(reason); }
   }
-  // Passage: pair sides at most 20 words apart; list items within 40 words. An empty spoken item.
+  // T10: pair sides at most 45 words apart; list items within 60 words. An empty spoken item.
   for (const it of items) if (it.from > it.to) reasons.push("an empty slot");
   const pairItems = items.filter((it) => it.role === "pair");
   if (pairItems.length >= 2) {
     const a = pairItems[0], b = pairItems.at(-1);
-    if (Math.abs(a.from - b.from) > 20) reasons.push("pair sides are too far apart");
+    if (Math.abs(a.from - b.from) > 45) reasons.push("pair sides are too far apart");
   }
   const listItems = items.filter((it) => it.role === "list");
   if (listItems.length >= 2) {
     const a = listItems[0], b = listItems.at(-1);
-    if (Math.abs(a.from - b.from) > 40) reasons.push("pair sides are too far apart");
+    if (Math.abs(a.from - b.from) > 60) reasons.push("pair sides are too far apart");
   }
-  // Marks: a wordMark word in WEAK_MARK or shorter than 3 letters.
+  // Marks: a wordMark word shorter than 3 letters or in WEAK_MARK is weak, except a digit (a "24" or "150" is
+  // never weak to begin with — flagging it only sent it looking for, and finding, itself) and the quantifiers in
+  // MARK_STRONG (T9), which read as plenty strong standing alone.
   if (type === "wordMark") {
     const it = items[0];
     const c = clean(words[it.from]?.text);
-    if (c.length < 3 || WEAK_MARK.has(c)) reasons.push("weak underline");
+    if (!MARK_STRONG.has(c) && !/\d/.test(c) && (c.length < 3 || WEAK_MARK.has(c))) reasons.push("weak underline");
   }
   if (reasons.length) return { status: "drop", reasons };
   if (anyFixed) return { status: "fixed", reasons: [], spans };

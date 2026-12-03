@@ -3,7 +3,7 @@
 // repair that passes the rules; final mode (the gate and the master check, after placement) also protects the
 // render: a repair may not move the card's window more than a beat, grow it, or create a new collision.
 import { CARDS } from "./pro-cards/index.mjs";
-import { WEAK_MARK, clean, displayText, endsSentenceAt, judgeCard, roleOf } from "./card-sense.mjs";
+import { MARK_STRONG, WEAK_MARK, clean, displayText, endsSentenceAt, judgeCard, roleOf } from "./card-sense.mjs";
 import {
   PRO_MIN_CARDS, attachProWordMarks, findProCollisions, fitHolds, fitLines, groundCard, groundProOverlay, proSize,
   proSoundCues,
@@ -142,7 +142,7 @@ function repairWeakMark(card, words, captions) {
     const k = words.findIndex((w) => Math.abs(w.start - gw.start) < 0.005);
     if (k < 0) continue;
     const w = words[k], c = clean(w.text);
-    let score = /\d/.test(c) ? 3 : c.length >= 5 && !WEAK_MARK.has(c) ? c.length / 10 : 0;
+    let score = /\d/.test(c) ? 3 : MARK_STRONG.has(c) ? 2 : c.length >= 5 && !WEAK_MARK.has(c) ? c.length / 10 : 0;
     if (score <= 0) continue;
     if (endsSentenceAt(w)) score += 0.5;
     candidates.push({ k, score });
@@ -189,11 +189,17 @@ export function senseCards(cards, words, { mode = "plan", captions = [], fps = 3
     let result = card;
     const reasons = [];
     if (verdict.status === "fixed") {
-      const next = reground(card, verdict.spans, words);
-      if (!next) {
+      const grounded = reground(card, verdict.spans, words);
+      if (!grounded) {
         report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: Object.values(verdict.spans).map((s) => s.because) });
         continue;
       }
+      // T12: a freshly regrounded card still carries its full raw hold (fitHolds has not shortened it yet, since
+      // that only happens once for the whole kept array below) — comparing the raw `end` against a placed
+      // neighbour's real, already-shortened `end` reported a collision that was never really there (a trim that
+      // only shrinks a card was being rejected for a timing overrun it did not actually have). Shorten it the
+      // same way before the window/collision check so both sides compare like with like.
+      const next = fitHolds([grounded], words)[0];
       if (mode === "final") {
         const ok = finalRepairOk(card, next, { allCards: cards, captions, hook });
         if (!ok) {

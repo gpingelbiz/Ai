@@ -244,6 +244,31 @@ test("card-sense blocks a card that says nothing and the fix drops it and rebuil
   assert.equal(repaired.audio.tracks.some((t) => t.eventId === "pro-0"), false);
 });
 
+test("a reel the card check leaves under the floor gets one floor replan, then a defined fail, never a loop", async () => {
+  // T15: card-sense itself only ever runs once (senseAttempted); the worry is whether dropping a card into a
+  // floor breach then sends card-floor's own once-only replan looping too. It does not: attempted.has("card-floor")
+  // is set the first time it is tried, whatever the result, so a replan that finds nothing better still only
+  // runs once and the check still finishes with a plain, defined result instead of hanging.
+  const words = speech("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,": dropped
+  const rule = groundCard({ rule: { from: 6, to: 9 } }, "rule", words); // the only card left after that
+  const { dir } = fixture({
+    preset: "pingel-pro", words, video: { src: normal, width: 90, height: 160, duration: 20, fps: 30 },
+    proGraphics: [{ ...emphasis, id: "pro-0" }, { ...rule, id: "pro-1" }],
+    audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] },
+  });
+  let replans = 0, builds = 0;
+  const result = await runMasterCheck(dir, {
+    fix: true, deps: { ...deps, runPreflight: async () => ({ items: [], measures: { duration: 20 } }) },
+    rebuild: async (next) => { builds++; writeJSON(path.join(dir, "plan.json"), next); },
+    replan: async (plan) => { replans++; return { ...plan, proGraphics: plan.proGraphics }; }, // finds nothing better
+  });
+  assert.equal(replans, 1, "the floor replan ran exactly once, never looped");
+  assert.equal(result.status, "fail", JSON.stringify(result));
+  assert.match(get(result, "card-floor").detail, /Replanned once/);
+  assert.equal(get(result, "card-sense").fixed, true, "card-sense still did its own job and rebuilt");
+});
+
 test("banned words report each surface and privacy warnings report named details at their spoken timestamps", async () => {
   const words = speech("My wife and kids fly to New York tonight near Thanksgiving.", 0, 0.23);
   const { dir } = fixture({
