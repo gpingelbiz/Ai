@@ -18,6 +18,10 @@ test("proPrompt asks for complete thoughts and no longer asks for 1-6 word slots
   assert.match(prompt, /Every card must make sense to someone watching with the sound off/);
   assert.match(prompt, /Greg wants 3 to 4 cards per 30 seconds/);
   assert.match(prompt, /only points or teases/);
+  // S6: a span must carry its own subject (no dangling it/they/that/"the second one") and never drop a clause's
+  // own opening word (There's, It's, Which is, That's).
+  assert.match(prompt, /A card must carry its own subject/);
+  assert.match(prompt, /Never drop the first words of a clause \(There's, It's, Which is, That's\)/);
 });
 
 test("makeProGraphics drops or repairs bad direction picks with an injected ask", async (t) => {
