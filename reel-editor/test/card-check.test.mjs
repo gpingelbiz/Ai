@@ -174,3 +174,30 @@ test("checkPlanCards itself still throws on a malformed plan.audio.tracks entry 
   const plan = basePlan({ words, proGraphics: [emphasis], audio: { tracks: [null] } });
   assert.throws(() => checkPlanCards(plan));
 });
+
+test("a dropped card that stood in for the captions gives the captions back", () => {
+  const words = say("That part felt totally crazy, honestly. I booked 150 appointments for them this month.", 0);
+  const group = (from, to) => ({ start: words[from].start, end: words[to].end, words: words.slice(from, to + 1), text: words.slice(from, to + 1).map((w) => w.text).join(" ") });
+  const source = [group(0, 2), group(3, 5), group(6, 9), group(10, 13)];
+  const lone = { ...groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words), id: "pro-0" };
+  lone.place = { slot: "caption-swap", x: 165, y: 1241, w: 720, h: 200 };
+  const stat = { ...groundProOverlay({ type: "stat", value: { from: 8, to: 8 }, label: { from: 9, to: 9 } }, words), id: "pro-1", place: { slot: "upper", x: 150, y: 184, w: 720, h: 280 } };
+  // Before: the captions under the swap card were hidden.
+  const shown = source.filter((g) => !(g.start < lone.end && g.end > lone.start));
+  assert.ok(shown.length < source.length);
+  const plan = basePlan({ words, proGraphics: [lone, stat], captions: shown, proCaptionSource: source, audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] } });
+  const r = checkPlanCards(plan);
+  assert.ok(r.applied.some((l) => l.startsWith("card sense: dropped pro-0")), r.applied.join("\n"));
+  assert.ok(r.applied.some((l) => l.startsWith("card sense: captions put back")), r.applied.join("\n"));
+  assert.equal(r.plan.captions.length, source.length, "every caption line is back");
+  assert.equal(plan.captions.length, shown.length, "the input plan is not changed");
+});
+
+test("a plan whose dropped card did not stand in for the captions keeps its captions as they were", () => {
+  const words = say("That part felt totally crazy, honestly. I booked 150 appointments for them.", 0);
+  const emphasis = { ...groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words), id: "pro-0", place: { slot: "upper" } };
+  const caps = [{ start: 0, end: 1, words: words.slice(0, 3), text: "That part felt" }];
+  const plan = basePlan({ words, proGraphics: [emphasis], captions: caps, proCaptionSource: [...caps, { start: 1, end: 2, words: words.slice(3, 6) }] });
+  const r = checkPlanCards(plan);
+  assert.equal(r.plan.captions, caps);
+});
