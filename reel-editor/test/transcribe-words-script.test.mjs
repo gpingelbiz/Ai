@@ -65,6 +65,14 @@ test("a faster-whisper without hotwords still runs: the text goes to the first w
   assert.equal(r.out.words.length, 2);
 });
 
+test("--no-vad turns the speech-detection filter off; without it, the default stays on", (t) => {
+  const off = runScript(t, ["--no-vad"]);
+  if (!off) return;
+  assert.equal(off.given.vad_filter, false);
+  const on = runScript(t, []);
+  assert.equal(on.given.vad_filter, true);
+});
+
 test("told nothing, or told with --prompt, the script runs as it always did", (t) => {
   const plain = runScript(t, []);
   if (!plain) return;

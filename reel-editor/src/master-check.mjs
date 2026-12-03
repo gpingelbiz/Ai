@@ -438,11 +438,14 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   const edges = cleanEdges(shiftedSpeech, duration);
   if (fix && plan.clipSource?.snapped) fixes.set("clean-edges", "Moved the source cut to complete sentence boundaries.");
   const flashProblems = flashError ? [flashError] : flash.spikes.map((frame) => `Frame ${frame.i + 1} at ${at(frame.time)} has luma ${frame.luma.toFixed(1)}. The reference median is ${flash.median.toFixed(1)}.`);
+  const earcheck = optionalJSON(path.join(workDir, "earcheck.json"));
+  const earMessages = (earcheck?.post?.confirmedItems || []).map((f) => `${f.kind} at ${at(f.at)}: ${f.message || f.text || f.heard || ""}`.trim());
   const rules = [
     ...faces, cardFloor, fewCards, brollPresent,
     rule("broll-no-repeat", "warn", repeats, "No B-roll insert repeats a recent motif."),
     { id: "clean-edges", severity: isLongClip(workDir, plan) ? "block" : "warn", ...edges },
     rule("no-flash", "block", flashProblems, "Opening luma stays within 35 levels of the reference median."),
+    rule("ear-check", "warn", earMessages, "No ear-check findings."),
     textPlan(plan).rule,
     rule("card-sense", "block", masterIsPro(plan) ? checkPlanCards(plan).problems : [], "Every card reads as a complete thought and fits its type."),
     bannedRule(plan, workDir, shiftedSpeech),

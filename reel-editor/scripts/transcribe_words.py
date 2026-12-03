@@ -25,6 +25,10 @@ def main():
     p.add_argument("--every-window", default="")
     p.add_argument("--device", default=os.environ.get("REEL_WHISPER_DEVICE", "cpu"))
     p.add_argument("--compute", default=os.environ.get("REEL_WHISPER_COMPUTE", "int8"))
+    # The ear check hears a short window alone, packed against others with a real gap of silence between them:
+    # Whisper's own voice-activity filter can read that gap as "no speech here" and drop the window entirely. Off
+    # by default (every other caller wants it); the ear check always passes this.
+    p.add_argument("--no-vad", action="store_true")
     a = p.parse_args()
 
     try:
@@ -50,7 +54,7 @@ def main():
         model = WhisperModel(model_path, device=a.device, compute_type=a.compute)
         options = dict(
             language=a.lang or None,
-            vad_filter=True,
+            vad_filter=not a.no_vad,
             beam_size=5,
             word_timestamps=True,
             initial_prompt=a.prompt or None,

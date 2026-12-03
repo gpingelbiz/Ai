@@ -69,6 +69,7 @@ function standIns(used) {
     measureSfxFile: () => { used.add("measureSfxFile"); return { peak: 0, transient: 0 }; },
     run: mark("run", async () => ({ out: "", err: "" })),
     whisperCpp: mark("whisperCpp", async () => ({ words, meta: { engine: "whisper-cpp", seconds: 0.1 } })),
+    hearWindows: mark("hearWindows", async () => ({ words: [], packed: [], duration: 0, engine: "faster-whisper", seconds: 0 })),
   };
 }
 

@@ -44,6 +44,11 @@ export async function cutPlanStep({ early, meta, opts, preset, sourceScenes, wor
     cuts = removeRanges(cuts, opts.cutGaps, "dead-air");
     log(`cuts: ${opts.cutGaps.length} no-word stretch${opts.cutGaps.length === 1 ? "" : "es"} the master gate found taken out`);
   }
+  // The ear check's after-render scan confirmed a leftover repeat at a join (runEdit's gate retry in edit/finish.mjs).
+  if (cutsOn && opts.earCuts?.length) {
+    cuts = removeRanges(cuts, opts.earCuts, "ear-check");
+    log(`cuts: ${opts.earCuts.length} leftover repeat${opts.earCuts.length === 1 ? "" : "s"} the ear check confirmed taken out`);
+  }
   if (sourceScenes && endingOverride != null) cuts = endSceneCuts(cuts, sourceScenes, endingOverride, meta.duration);
   if (cutsOn) {
     // Frame-aligned edges keep video and audio cutting at the same instants (no lip-sync drift over many cuts).

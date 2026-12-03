@@ -13,6 +13,8 @@
     "_shadowEngine": "Greg 2026-11-28 \"Ok do it\": whisper.cpp hears every reel alongside faster-whisper for a week and is only recorded (engine-trial.json, ~/Reels/.engine-trial/trial.jsonl); client kits never run it",
     "shadowEngine": "whisper-cpp"
   },
+  "_earCheck": "Greg 2026-12-02: on for his own presets (pingel-pro, bold, runway, v2 all extend this one). Off for client brands (CLIENT_BASE, src/presets.mjs) and everywhere else, pending a week's trial.",
+  "earCheck": { "enabled": true },
   "captions": {
     "enabled": true,
     "wordsPerLine": 3,

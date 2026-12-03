@@ -57,6 +57,8 @@ import { readJSONSafe } from "./edit/shared.mjs";
 import { secondOpinionStep } from "./edit/second-opinion.mjs";
 import { wordFixStep } from "./edit/word-fix.mjs";
 import { cutPlanStep } from "./edit/cut-plan.mjs";
+import { earCheckStep, earScan } from "./edit/ear-check.mjs";
+import { hearWindows } from "./hear-windows.mjs";
 import { cleanFootageStep } from "./edit/clean-footage.mjs";
 import { captionsHookStep } from "./edit/captions-hook.mjs";
 import { cardsStep } from "./edit/cards.mjs";
@@ -81,15 +83,16 @@ export const EDIT_SERVICES = Object.freeze({
   makeProGraphics, makeGraphics, makeEvidence, restyleBold, restyleGlow, composeProject, renderProject,
   scoreCoverFrames, makeCover, makeFrameCover,
   chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline, whisperCpp: whisperCppWords,
+  hearWindows,
 });
 
 /** The services one edit uses: the real ones, with any of `deps` in their place. */
 export const editServices = (deps = {}) => ({ ...EDIT_SERVICES, ...deps });
 
 /**
- * The edit's steps, in the order runEdit runs them (GLOSSARY.md "Step"): setup, then the nine steps (words, second
- * opinion, word fix, cut plan, clean footage, captions and hook, cards, B-roll, audio extras) with the layout pass
- * between B-roll and audio, then the finish. `deps.steps` replaces one by name (a test records the order).
+ * The edit's steps, in the order runEdit runs them (GLOSSARY.md "Step"): setup, then the ten steps (words, second
+ * opinion, word fix, cut plan, ear check, clean footage, captions and hook, cards, B-roll, audio extras) with the
+ * layout pass between B-roll and audio, then the finish. `deps.steps` replaces one by name (a test records the order).
  */
 export const EDIT_STEPS = Object.freeze({
   setup: setupEdit,
@@ -97,6 +100,7 @@ export const EDIT_STEPS = Object.freeze({
   secondOpinion: secondOpinionStep,
   wordFix: wordFixStep,
   cutPlan: cutPlanStep,
+  earCheck: earCheckStep,
   cleanFootage: cleanFootageStep,
   captionsHook: captionsHookStep,
   cards: cardsStep,
@@ -126,6 +130,9 @@ export async function runEdit(input, opts = {}, deps = {}) {
   // 2. Cut plan
   let cleanScenes, cuts, cutsOn, endingOverride;
   ({ cleanScenes, cuts, cutsOn, endingOverride, words } = await step.cutPlan({ early, meta, opts, preset, sourceScenes, words, workDir }));
+
+  // 2b. Ear check
+  ({ cuts, words } = await step.earCheck({ cuts, cutsOn, dict, input, meta, opts, preset, sourceScenes, svc, words, workDir }));
 
   // 3. Clean footage
   let { cleanMeta, cleanWords, duration, mirrored, videoSrc } = await step.cleanFootage({ cuts, cutsOn, early, input, meta, opts, preset, sourceScenes, svc, words, workDir });
@@ -274,6 +281,12 @@ export async function renderProject(workDir, opts = {}, deps = {}) {
   // The master gate: measured overlap, safe zone, caption text and the spoken ask. It fixes what it can in plan.json,
   // re-renders (at most twice) and holds the rest; gate.txt says what it did. Skipped on the measuring first passes.
   const intermediate = opts.boldMeasure || opts.masterIntermediate;
+  // The ear check's after-render scan, once per finished file: not on a measuring pass, a gate-fix round (the cuts
+  // did not change) or a master-check rebuild (its own short-lived temp file).
+  if (!intermediate && gateOn && !opts.gateRound && !opts.masterRebuild) {
+    const scanned = await (deps.earScan || earScan)(workDir, output).catch(() => null);
+    if (scanned?.candidates) log(`ear scan: ${scanned.confirmed} of ${scanned.candidates} candidate${scanned.candidates === 1 ? "" : "s"} confirmed, ${scanned.seconds} s`);
+  }
   if (!intermediate && gateOn) {
     const round = opts.gateRound || 0, before = opts.gateFixes || [];
     const gate = await (deps.runGate || runGate)(workDir, { round, fixes: before });
