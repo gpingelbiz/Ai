@@ -493,9 +493,15 @@ export function planFixes(plan = {}, { minShow = 0.3 } = {}) {
   // The pro look's cards: a card whose words say nothing complete is repaired from the speaker's own words or
   // dropped (src/card-sense.mjs, src/card-check.mjs). Runs before every render when the gate is on.
   if (Array.isArray(next.proGraphics) && next.proGraphics.length && Array.isArray(next.words) && next.words.length) {
-    const sense = checkPlanCards(next);
-    next = sense.plan;
-    applied.push(...sense.applied);
+    // S5: a broken check must not hold a reel — a throw from checkPlanCards (an odd card shape the rules did
+    // not expect) leaves the plan exactly as it already was, with one applied line saying so, not a crash.
+    try {
+      const sense = checkPlanCards(next);
+      next = sense.plan;
+      applied.push(...sense.applied);
+    } catch (e) {
+      applied.push(`card sense: skipped (${String(e.message).split("\n")[0]})`);
+    }
   }
   // Lines on screen under 0.3 s join the next line when it follows at once (or the one before); pro captions carry
   // their own layout per line, so they are left to the text check.

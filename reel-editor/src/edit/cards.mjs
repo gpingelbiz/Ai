@@ -6,6 +6,7 @@ import { isPersistentScene } from "../graphics.mjs";
 import { log, r3 } from "../util.mjs";
 import { makeVslGraphics } from "../vsl-script.mjs";
 import { proEnabled } from "../pro.mjs";
+import { coldReadCards } from "../card-reader.mjs";
 import { readVoice } from "./shared.mjs";
 
 /**
@@ -39,8 +40,13 @@ export async function cardsStep({ behindHead, behindPlan, canvas0, captionTop, c
   }
   const vslPlan = scriptPath ? makeVslGraphics({ scriptPath, workDir, words: cleanWords, groups: shownGroups, duration, settings: { ...preset.graphics, houseLooks: preset.houseLooks?.enabled === false ? [] : preset.brand?.houseLooks || [] } }) : null;
   const proOn = !scriptPath && proEnabled(preset, { preset: preset.name, canvas: canvas0 });
+  const cardReaderOn = preset.pro?.cardReader !== false && process.env.REEL_CARD_READER !== "0";
   let proGraphics = proOn && preset.graphics?.enabled
-    ? await svc.makeProGraphics({ workDir, words: cleanWords, groups: shownGroups, duration, hook, force: !!opts.newGraphics, ...(svc.proDirection || {}) }) : [];
+    ? await svc.makeProGraphics({
+        workDir, words: cleanWords, groups: shownGroups, duration, hook, force: !!opts.newGraphics,
+        review: cardReaderOn ? (cards, ctx) => coldReadCards(cards, ctx.words, { workDir: ctx.workDir }) : undefined,
+        ...(svc.proDirection || {}),
+      }) : [];
   let graphics = vslPlan ? vslPlan.scenes : proOn ? [] : preset.graphics?.enabled && shownGroups.length
     ? await svc.makeGraphics({ workDir, groups: shownGroups, words: cleanWords, duration, hook, cta, settings: { ...preset.graphics, houseLooks: preset.houseLooks?.enabled === false ? [] : preset.brand?.houseLooks || [], modes: preset.brand?.modes || preset.brand?.contentModes || {} }, voice: readVoice({ style: preset }), force: !!opts.newGraphics, handle: preset.carousel?.handle || "", tail })
     : [];

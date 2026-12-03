@@ -199,56 +199,67 @@ function repairWeakMark(card, words, captions) {
 export function senseCards(cards, words, { mode = "plan", captions = [], fps = 30, level, hook = null } = {}) {
   const report = [];
   const kept = [];
+  // S5 (independent check of Task 3): a card shape the rules did not expect (a slot value that is not the
+  // integer/text pair everything above assumes, from/to past the end of `words`, a null slots object) must never
+  // take the whole check down. Each card is judged in its own try; one that throws is left exactly as it was,
+  // "unchecked", with the reason naming what broke.
+  const safeShown = (c) => { try { return shownOf(c); } catch { return ""; } };
   for (const card of cards || []) {
-    const items = itemsOf(card);
-    const verdict = judgeCard({ type: card.type, items }, words, { mode });
-    if (verdict.status === "unchecked") {
-      kept.push(card);
-      report.push({ id: card.id, type: card.type, before: shownOf(card), after: shownOf(card), status: "unchecked", reasons: [] });
-      continue;
-    }
-    if (verdict.status === "drop") {
-      if (card.type === "wordMark") {
-        const moved = repairWeakMark(card, words, captions);
-        if (moved) {
-          kept.push(moved);
-          report.push({ id: card.id, type: card.type, before: shownOf(card), after: shownOf(moved), status: "repaired", reasons: [`underline moved to ${moved.phrases?.[0]?.text || ""}`] });
-          continue;
-        }
-      }
-      report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: verdict.reasons });
-      continue;
-    }
-    let result = card;
-    const reasons = [];
-    if (verdict.status === "fixed") {
-      const grounded = reground(card, verdict.spans, words);
-      if (!grounded) {
-        report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: Object.values(verdict.spans).map((s) => s.because) });
+    try {
+      const items = itemsOf(card);
+      const verdict = judgeCard({ type: card.type, items }, words, { mode });
+      if (verdict.status === "unchecked") {
+        kept.push(card);
+        report.push({ id: card.id, type: card.type, before: shownOf(card), after: shownOf(card), status: "unchecked", reasons: [] });
         continue;
       }
-      // T12: a freshly regrounded card still carries its full raw hold (fitHolds has not shortened it yet, since
-      // that only happens once for the whole kept array below) — comparing the raw `end` against a placed
-      // neighbour's real, already-shortened `end` reported a collision that was never really there (a trim that
-      // only shrinks a card was being rejected for a timing overrun it did not actually have). Shorten it the
-      // same way before the window/collision check so both sides compare like with like.
-      const next = fitHolds([grounded], words)[0];
-      if (mode === "final") {
-        const ok = finalRepairOk(card, next, { allCards: cards, captions, hook });
-        if (!ok) {
+      if (verdict.status === "drop") {
+        if (card.type === "wordMark") {
+          const moved = repairWeakMark(card, words, captions);
+          if (moved) {
+            kept.push(moved);
+            report.push({ id: card.id, type: card.type, before: shownOf(card), after: shownOf(moved), status: "repaired", reasons: [`underline moved to ${moved.phrases?.[0]?.text || ""}`] });
+            continue;
+          }
+        }
+        report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: verdict.reasons });
+        continue;
+      }
+      let result = card;
+      const reasons = [];
+      if (verdict.status === "fixed") {
+        const grounded = reground(card, verdict.spans, words);
+        if (!grounded) {
           report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: Object.values(verdict.spans).map((s) => s.because) });
           continue;
         }
+        // T12: a freshly regrounded card still carries its full raw hold (fitHolds has not shortened it yet, since
+        // that only happens once for the whole kept array below) — comparing the raw `end` against a placed
+        // neighbour's real, already-shortened `end` reported a collision that was never really there (a trim that
+        // only shrinks a card was being rejected for a timing overrun it did not actually have). Shorten it the
+        // same way before the window/collision check so both sides compare like with like.
+        const next = fitHolds([grounded], words)[0];
+        if (mode === "final") {
+          const ok = finalRepairOk(card, next, { allCards: cards, captions, hook });
+          if (!ok) {
+            report.push({ id: card.id, type: card.type, before: shownOf(card), after: "", status: "dropped", reasons: Object.values(verdict.spans).map((s) => s.because) });
+            continue;
+          }
+        }
+        result = next;
+        reasons.push(...Object.values(verdict.spans).map((s) => s.because));
       }
-      result = next;
-      reasons.push(...Object.values(verdict.spans).map((s) => s.because));
+      const tidyReasons = [];
+      result = retidy(result, tidyReasons);
+      const before = shownOf(card), after = shownOf(result);
+      const status = verdict.status === "fixed" ? "repaired" : before === after ? "kept" : "tidied";
+      kept.push(result);
+      report.push({ id: card.id, type: card.type, before, after, status, reasons: [...reasons, ...tidyReasons] });
+    } catch (e) {
+      kept.push(card);
+      const shown = safeShown(card);
+      report.push({ id: card.id, type: card.type, before: shown, after: shown, status: "unchecked", reasons: [`check failed: ${String(e.message || e).split("\n")[0]}`] });
     }
-    const tidyReasons = [];
-    result = retidy(result, tidyReasons);
-    const before = shownOf(card), after = shownOf(result);
-    const status = verdict.status === "fixed" ? "repaired" : before === after ? "kept" : "tidied";
-    kept.push(result);
-    report.push({ id: card.id, type: card.type, before, after, status, reasons: [...reasons, ...tidyReasons] });
   }
   // K: a plain label field (the stat's own `.label`, or any registry "label" slot) is tidied last, on every kept
   // card regardless of its spoken-item status — it carries no word range, so it is never part of the judge/repair

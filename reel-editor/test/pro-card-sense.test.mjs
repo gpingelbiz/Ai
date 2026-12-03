@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { makeProGraphics, proPrompt, refillPrompt, groundCard } from "../src/pro.mjs";
 import { replanProCards } from "../src/pipeline.mjs";
+import { checkPlanCards } from "../src/card-check.mjs";
 
 const wordsAt = (text, start = 3, step = 0.3) => text.split(" ").map((text, i) => ({ text, start: +(start + i * step).toFixed(3), end: +(start + i * step + 0.25).toFixed(3) }));
 const temp = (t) => { const root = fs.mkdtempSync(path.join(os.tmpdir(), "pro-card-sense-")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; };
@@ -18,6 +19,10 @@ test("proPrompt asks for complete thoughts and no longer asks for 1-6 word slots
   assert.match(prompt, /Every card must make sense to someone watching with the sound off/);
   assert.match(prompt, /Greg wants 3 to 4 cards per 30 seconds/);
   assert.match(prompt, /only points or teases/);
+  // S6: a span must carry its own subject (no dangling it/they/that/"the second one") and never drop a clause's
+  // own opening word (There's, It's, Which is, That's).
+  assert.match(prompt, /A card must carry its own subject/);
+  assert.match(prompt, /Never drop the first words of a clause \(There's, It's, Which is, That's\)/);
 });
 
 test("makeProGraphics drops or repairs bad direction picks with an injected ask", async (t) => {
@@ -30,6 +35,24 @@ test("makeProGraphics drops or repairs bad direction picks with an injected ask"
     workDir, words, duration: 30, refill: false, available: () => true,
     ask: async () => JSON.stringify({ overlays: direction }),
   });
+  assert.equal(overlays.length, 1, JSON.stringify(overlays));
+  assert.equal(overlays[0].type, "stat", JSON.stringify(overlays));
+});
+
+// S1 (independent check of Task 3): the FIRST round's own sense-and-review step (senseReview, about line 389)
+// had no try unlike the refill round below it — a throw from `review` (the cold reader) there escaped
+// makeProGraphics and would have broken the whole edit, with nothing to fall back to.
+test("S1: a review that throws on the first call keeps whatever the plain rules already passed", async (t) => {
+  const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
+  const workDir = temp(t);
+  const direction = [{ type: "weight-emphasis", word: { from: 4, to: 4 } }, { type: "stat", valueRange: { from: 8, to: 8 }, labelRange: { from: 9, to: 9 } }];
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, refill: false, available: () => true,
+    ask: async () => JSON.stringify({ overlays: direction }),
+    review: async () => { throw new Error("review blew up on the first round"); },
+  });
+  // "crazy," still failed the plain rules (senseCards ran fine); the stat, which the plain rules already kept,
+  // stands even though the reader never got a chance to run on it.
   assert.equal(overlays.length, 1, JSON.stringify(overlays));
   assert.equal(overlays[0].type, "stat", JSON.stringify(overlays));
 });
@@ -146,4 +169,174 @@ test("Q: a full-mode replan whose ask returns text that is not JSON leaves card-
   });
   assert.equal(result.asked, true, "the model was asked");
   assert.equal(result.answered, false, "a reply with no JSON in it is not an answer, so card-floor would still block");
+});
+
+// Task 3, item A: refill mode hands every kept card to a reader too, not only the fresh candidates.
+test("replanProCards' refill mode reads the kept cards with a reader and refills what it drops", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const good2 = { ...groundCard({ rule: { from: 9, to: 16 } }, "rule", words), id: "pro-1", place: { slot: "torso", x: 10, y: 900, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { proGraphics: [good1, good2] }); // duration 40 -> target 4, so this is short either way
+
+  // makeProGraphics/replanProCards reuse the same `review` for the refill's own fresh candidates too, so this
+  // records every call rather than the last one.
+  const reviewCalls = [];
+  const review = async (cards) => {
+    reviewCalls.push(cards);
+    return {
+      cards: cards.filter((c) => c.id !== "pro-1"),
+      report: cards.map((c) => c.id === "pro-1"
+        ? { id: c.id, type: c.type, shown: "x", verdict: "dropped", why: "says nothing alone" }
+        : { id: c.id, type: c.type, shown: "x", verdict: "kept", why: "fine" }),
+    };
+  };
+  const prompts = [];
+  const refillReply = JSON.stringify({ overlays: [{ type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  const result = await replanProCards(workDir, plan, {
+    mode: "refill", available: () => true, detectFaces: faceStub, review,
+    ask: async (prompt) => { prompts.push(prompt); return refillReply; },
+  });
+
+  const keptCardsCall = reviewCalls.find((cards) => cards.some((c) => c.id === "pro-1"));
+  assert.equal(keptCardsCall?.length, 2, "both kept cards are handed to the reader, not only new candidates");
+  assert.ok(!result.proGraphics.some((c) => c.id === "pro-1"), "the card the reader dropped is gone");
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"), "the card the reader kept stays");
+  assert.equal(result.report.find((r) => r.id === "pro-1")?.status, "dropped");
+  assert.match(prompts[0], /9-16 rule: says nothing alone/, "the refill ask is told what the reader lost, not only what the plain check lost");
+});
+
+// Task 4: a reel the refill cannot fill gets one fresh pick of cards. See
+// ~/Reels/research/2026-12-02-card-sense/PLAN.md and the coordinator's Task 4 brief: on real scheduled reels the
+// refill's own budget/placement step (which, in refill mode, may never move or bump a kept card) ate the model's
+// candidates down to 0 or 1 placed, even though they all passed the sense check. A full pick starts clean and
+// can place anywhere.
+test("Task 4: nothing kept at all skips the refill ask and goes straight to a full pick", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  // A single word ("a") fails the plain rules outright (R4: a lone word that says nothing alone) and is dropped
+  // by checkPlanCards before the refill ever runs, leaving checkedKept empty.
+  const bad = { ...groundCard({ rule: { from: 2, to: 2 } }, "rule", words), id: "pro-bad", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 20, fps: 30 }, proGraphics: [bad] });
+  // Two different types/families (not two "rule" cards): budgetProOverlays's "one type per reel" and "no two of
+  // the same family in a row" rules would otherwise eat the second candidate regardless of the fallback.
+  const fullDirection = JSON.stringify({ overlays: [{ type: "rule", rule: { from: 0, to: 8 } }, { type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  let refillAsked = 0, fullAsked = 0;
+  const ask = async (prompt) => {
+    if (prompt.includes("Your first answer lost these cards")) { refillAsked++; return JSON.stringify({ overlays: [] }); }
+    fullAsked++; return fullDirection;
+  };
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  assert.equal(refillAsked, 0, "nothing survived to refill around, so the refill ask never ran");
+  assert.ok(fullAsked >= 1, "a full pick was asked instead");
+  const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
+  assert.ok(nonMark.length >= 2, JSON.stringify(result));
+  assert.ok(result.report.some((r) => r.id === "pro-bad" && r.status === "replaced"), JSON.stringify(result.report));
+  assert.ok(nonMark.every((c) => c.id !== "pro-bad"), "the old, failed card is gone");
+});
+
+test("Task 4: refill under the floor falls back to a fuller full pick", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 20, fps: 30 }, proGraphics: [good1] });
+  const fullDirection = JSON.stringify({ overlays: [{ type: "rule", rule: { from: 0, to: 8 } }, { type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  let refillAsked = 0, fullAsked = 0;
+  const ask = async (prompt) => {
+    if (prompt.includes("Your first answer lost these cards")) { refillAsked++; return JSON.stringify({ overlays: [] }); }
+    fullAsked++; return fullDirection;
+  };
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  assert.ok(refillAsked >= 1, "the refill was attempted first");
+  assert.ok(fullAsked >= 1, "a fresh pick was attempted as a fallback, since the refill left the reel under the floor");
+  const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
+  assert.ok(nonMark.length >= 2, JSON.stringify(result));
+  assert.ok(result.report.some((r) => r.id === "pro-0" && r.status === "replaced"), JSON.stringify(result.report));
+});
+
+test("Task 4: refill under the floor keeps the refill when the fresh pick is no better", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 10, fps: 30 }, proGraphics: [good1] });
+  // Both the refill ask and the fallback full pick's ask come back with nothing usable.
+  const ask = async () => JSON.stringify({ overlays: [] });
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
+  assert.equal(nonMark.length, 1, JSON.stringify(result));
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"), "the original kept card is still there, not replaced by a worse fresh pick");
+});
+
+test("Task 4: refill at or over the floor never asks a second time for a fresh pick", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  // duration 40 (the proPlan default) -> target 4, so this is short and the refill ask runs once.
+  const plan = proPlan(workDir, words, { proGraphics: [good1] });
+  const refillReply = JSON.stringify({ overlays: [{ type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  let askCount = 0;
+  const result = await replanProCards(workDir, plan, {
+    mode: "refill", available: () => true, detectFaces: faceStub, ask: async () => { askCount++; return refillReply; },
+  });
+  const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
+  assert.ok(nonMark.length >= 2, JSON.stringify(result));
+  assert.equal(askCount, 1, "the refill reached the floor on its own, so no fallback full pick was ever asked");
+});
+
+test("Task 4: a throwing fresh pick keeps the refill result", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 10, fps: 30 }, proGraphics: [good1] });
+  const ask = async (prompt) => {
+    if (prompt.includes("Your first answer lost these cards")) return JSON.stringify({ overlays: [] });
+    throw new Error("fresh pick exploded");
+  };
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
+  assert.equal(nonMark.length, 1, JSON.stringify(result));
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"));
+});
+
+test("a card check that throws inside the refill keeps the plan's cards and the refill goes on", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const lone = { ...groundCard({ word: { from: 2, to: 2 } }, "weight-emphasis", words), id: "pro-1" }; // dropped by the plain rules
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 10, fps: 30 }, proGraphics: [good1, lone] });
+  plan.audio = { tracks: [null] }; // with a card dropped, the sound-cue rebuild in checkPlanCards throws on this
+  assert.throws(() => checkPlanCards(plan));
+  const ask = async () => JSON.stringify({ overlays: [] });
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"), JSON.stringify(result));
+});
+
+test("Task 4: a plan with no existing cards (full mode) is unaffected by the fallback", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt("He booked a call and closed the deal fast. Then he followed up the very next morning.", 5);
+  const result = await replanProCards(workDir, proPlan(workDir, words), {
+    mode: "full", available: () => true, ask: async () => JSON.stringify({ overlays: [{ type: "rule", rule: { from: 0, to: 8 } }] }), detectFaces: faceStub,
+  });
+  assert.deepEqual(result.report, [], "full mode's own report stays empty, as before");
 });

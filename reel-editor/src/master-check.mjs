@@ -17,6 +17,18 @@ const visible = (item, time) => (item.start ?? 0) <= time && time < endOf(item);
 const firstLine = (error) => String(error.message || error).split("\n")[0];
 const optionalJSON = (file) => { try { return readJSON(file); } catch { return null; } };
 export const masterIsPro = (plan) => /^(?:pingel-)?pro$/i.test(plan.preset || "") || /^(?:pingel-)?pro$/i.test(plan.style?.name || plan.style || "") || plan.style?.pro?.enabled === true;
+// S5: a broken card check must never hold a reel. Every call to checkPlanCards(plan) in this file goes through
+// these two instead: a throw leaves the plan exactly as it was, with no problems reported, and the card-sense
+// rule passes carrying the skip as its detail rather than the usual "reads as a complete thought" line.
+function safeCheckPlanCards(plan) {
+  try { return checkPlanCards(plan); }
+  catch (e) { return { plan, applied: [], problems: [], skipped: `card sense: skipped (${firstLine(e)})` }; }
+}
+function senseRule(plan) {
+  if (!masterIsPro(plan)) return rule("card-sense", "block", [], "Every card reads as a complete thought and fits its type.");
+  const { problems, skipped } = safeCheckPlanCards(plan);
+  return rule("card-sense", "block", problems, skipped || "Every card reads as a complete thought and fits its type.");
+}
 const cardsOf = (plan) => (plan.proGraphics || []).filter((card) => card.type !== "wordMark");
 const isFull = (card) => card.fullscreen || card.place?.slot === "full";
 
@@ -387,7 +399,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   await measure();
   while (fix) {
     const text = textPlan(plan);
-    const sense = rule("card-sense", "block", masterIsPro(plan) ? checkPlanCards(plan).problems : [], "Every card reads as a complete thought and fits its type.");
+    const sense = senseRule(plan);
     const planning = masterPlanningRules(plan, preflight.measures?.duration ?? plan.video?.duration);
     const missing = planning.filter((r) => !r.ok && ["card-floor", "broll-present"].includes(r.id) && !attempted.has(r.id));
     if (rebuild && replan && missing.length) {
@@ -408,7 +420,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
       if (await attempt([text.rule.id], () => rebuildPlan(textPlan(plan, true).plan))) fixes.set(text.rule.id, "Cleaned display text and dropped filler cards, then rebuilt.");
     } else if (rebuild && !senseAttempted && !sense.ok) {
       senseAttempted = true;
-      if (await attempt([sense.id], () => rebuildPlan(checkPlanCards(plan).plan))) fixes.set(sense.id, "Repaired or dropped cards that did not make sense, then rebuilt.");
+      if (await attempt([sense.id], () => rebuildPlan(safeCheckPlanCards(plan).plan))) fixes.set(sense.id, "Repaired or dropped cards that did not make sense, then rebuilt.");
     } else if (!trimAttempted && flash?.spikes.length && flash.trim > 0) {
       trimAttempted = true;
       if (await attempt(["no-flash"], async () => {
@@ -447,7 +459,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
     rule("no-flash", "block", flashProblems, "Opening luma stays within 35 levels of the reference median."),
     rule("ear-check", "warn", earMessages, "No ear-check findings."),
     textPlan(plan).rule,
-    rule("card-sense", "block", masterIsPro(plan) ? checkPlanCards(plan).problems : [], "Every card reads as a complete thought and fits its type."),
+    senseRule(plan),
     bannedRule(plan, workDir, shiftedSpeech),
     rule("private-details", "warn", timedMatches(shiftedSpeech, PRIVATE).map((hit) => `Greg to review ${hit}.`), "No family details, travel plans or time-sensitive dates detected in the spoken words."),
     fullScreen, ...preflightRules(plan, preflight, savedGate()),

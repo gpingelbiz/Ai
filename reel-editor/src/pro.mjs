@@ -318,6 +318,7 @@ export function proPrompt(words, { duration = 0 } = {}) {
     "Every card must make sense to someone watching with the sound off who reads only the card. Each spoken slot is a complete thought: a whole sentence, or a whole clause from its first word to its last. Start where the thought starts, never on of, to, into, that, which, who, because or based, and never in the middle of a phrase. End where it ends: never at a comma the sentence runs past, and never on about, of, to, the, a, are, is, so, like or and. A short span is good only when the short span is itself complete; a span that needs the words around it to mean anything is not a card.",
     "The type must say what the words say: red-flag, stop-sign, trap and crossed-out only for a mistake or bad habit he names; rule only for an instruction he gives; ask-this, lesson-question and search-bar only for a real question he asks, whole and ending in a question mark; true-false and verdict-stamp only when his judgment words (not, wrong, true, false, keep, cut) are inside the span; cost only when the loss is money, time or a count he says; unlock only for a yes or a permission; big-word only for the one word a sentence turns on; arrow only when the label names the thing he points at.",
     `Never make a card from a phrase that only points or teases: "think about this", "over here", "you know what happens?", "here's the thing", "your best guess". If a moment has no complete thought that fits a type, leave it and use another moment: a card that says nothing is worse than no card.`,
+    'A card must carry its own subject. If a span says it, they, them, that, this, those, he, she or "the second one", the thing it stands for must be inside the span, so start earlier and take the words that name it. Never drop the first words of a clause (There\'s, It\'s, Which is, That\'s) to make a span shorter. If the thought only makes sense with the sentence before it, take both sentences or leave the moment.',
     "Correction phrases at most 22 characters each; compare phrases at most 18; steps at most 12 each; stat value at most 8 and label at most 26. Keep qualifiers with numbers. Labels last at most 2.5s.",
     words.map((w, i) => `${i} ${w.start.toFixed(3)} ${w.text}`).join("\n"),
     "Beat jobs from the existing planner (word range: job). Use correction/compare for distinctions, steps for procedures, stat for numerical proof, wordMark for emphasis. Greg wants 3 to 4 cards per 30 seconds: most teaching sentences that state a whole thought can carry one (a takeaway -> rule, tip-badge, quote, gold-frame, sticky-note, big-word; a question -> ask-this; a mistake -> red-flag, cost; a conversation -> objection, text-thread, incoming-call).",
@@ -353,12 +354,28 @@ export function proCardRange(card) {
 
 /** Sense-check (the plain rules, card-sense.mjs/card-check.mjs) and review an already-GROUNDED batch of cards,
  * one report row per input card, in order. A dynamic import keeps pro.mjs from statically importing
- * card-check.mjs, which itself imports pro.mjs. */
+ * card-check.mjs, which itself imports pro.mjs.
+ * S1 (independent check of Task 3): this feeds the plan's FIRST round of cards directly — unlike the refill
+ * round inside makeProGraphics, nothing wrapped this in a try, so a throw from `senseCards` or from `review`
+ * (the cold reader) escaped and broke the whole edit. A throw from `senseCards` itself keeps the grounded
+ * candidates exactly as given (nothing has judged them yet); a throw from `review` keeps what the plain rules
+ * already judged, skipping only the reader. */
 async function senseReview(groundedCards, words, { workDir, duration, review }) {
   const { senseCards } = await import("./card-check.mjs");
-  const { cards, report } = senseCards(groundedCards, words, { mode: "plan" });
-  const { cards: reviewed } = await review(cards, { words, workDir, duration });
-  return { cards: reviewed, report };
+  let cards, report;
+  try {
+    ({ cards, report } = senseCards(groundedCards, words, { mode: "plan" }));
+  } catch (e) {
+    log(`pro cards: card check skipped (${String(e.message).split("\n")[0]})`);
+    return { cards: groundedCards, report: [] };
+  }
+  try {
+    const { cards: reviewed } = await review(cards, { words, workDir, duration });
+    return { cards: reviewed, report };
+  } catch (e) {
+    log(`pro cards: card check skipped (${String(e.message).split("\n")[0]})`);
+    return { cards, report };
+  }
 }
 
 export async function makeProGraphics({ workDir, words, groups = [], duration, hook, force = false, ask = claudeText, available = hasClaude, graphics = [], picks = null, review = async (cards) => ({ cards, report: [] }), refill = true }) {
