@@ -79,7 +79,14 @@ async function faceRules(file, plan, duration, offset, detect) {
   ];
 }
 
-export function masterPlanningRules(plan, duration = plan.video?.duration || 0) {
+/**
+ * `cardFloorLook`, when given, is the `{ asked, answered }` the one card-floor replan returned (J). It only ever
+ * matters when the reel is still short of the floor: if that replan got an answer from the model — whatever
+ * survived the check — card-floor passes (an honest look found nothing else) and the separate `few-cards` warn
+ * rule reports the count instead. No look yet, or a look that got no answer (unavailable, timed out, threw),
+ * leaves card-floor blocking exactly as before.
+ */
+export function masterPlanningRules(plan, duration = plan.video?.duration || 0, cardFloorLook = null) {
   const pro = masterIsPro(plan);
   const cards = cardsOf(plan);
   // A reel proof (plan.proofReel) is made of real client texts: those are its cards, and it has no B-roll by design.
@@ -87,8 +94,14 @@ export function masterPlanningRules(plan, duration = plan.video?.duration || 0) 
   const needsBroll = pro && plan.style?.broll?.enabled && duration >= 20 && !plan.proofReel;
   const count = plan.broll?.length || 0;
   const full = cards.filter(isFull);
+  const shortOfFloor = needsCards && cards.length < PRO_MIN_CARDS;
+  const honestLook = shortOfFloor && cardFloorLook?.answered === true;
   return [
-    rule("card-floor", "block", needsCards && cards.length < PRO_MIN_CARDS ? [`Found ${cards.length} teaching cards. A pro reel of 15 seconds or more needs ${PRO_MIN_CARDS}.`] : [], needsCards ? `Found ${cards.length} teaching cards.` : "Card minimum does not apply."),
+    rule("card-floor", "block",
+      shortOfFloor && !honestLook ? [`Found ${cards.length} teaching cards. A pro reel of 15 seconds or more needs ${PRO_MIN_CARDS}.`] : [],
+      honestLook ? `Found ${cards.length} teaching cards after a second look; no other moment had a whole thought.`
+        : needsCards ? `Found ${cards.length} teaching cards.` : "Card minimum does not apply."),
+    rule("few-cards", "warn", honestLook ? [`Only ${cards.length} teaching cards on a ${Math.round(duration)} second pro reel.`] : [], "The reel has enough teaching cards for its length, or the floor replan has not been looked at yet."),
     rule("broll-present", "block", needsBroll && !count ? ["This pro reel is at least 20 seconds with B-roll enabled. It needs a B-roll insert."] : [], needsBroll ? `Found ${count} B-roll inserts.` : "B-roll minimum does not apply."),
     rule("full-screen-max", "block", pro && full.length > 1 ? [`${full.length} full-screen cards at ${full.map((card) => at(card.start)).join(", ")}. Keep at most one.`] : [], pro ? `Found ${full.length} full-screen cards.` : "Full-screen card limit does not apply."),
   ];
@@ -367,6 +380,10 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
     preflight = null;
   };
 
+  // J: the one card-floor replan's own { asked, answered } (from replanMaster/replanProCards), so the final
+  // rules below can tell "asked and the model answered, whatever survived" from "no answer came back" — a bare
+  // plan returned by an older-style replan mock (no `cardFloor` key) is read the same as "no answer".
+  let cardFloorStatus = null;
   await measure();
   while (fix) {
     const text = textPlan(plan);
@@ -378,9 +395,11 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
       for (const id of ids) attempted.set(id, "Replanned once. The minimum is still unmet.");
       let rebuilt = false;
       await attempt(ids, async () => {
-        const next = await replan(plan, ids);
-        if (!next) return;
-        await rebuildPlan(next);
+        const result = await replan(plan, ids);
+        const changed = result && typeof result === "object" && "plan" in result ? result.plan : result;
+        if (ids.includes("card-floor")) cardFloorStatus = result && typeof result === "object" && "cardFloor" in result ? result.cardFloor : null;
+        if (!changed) return;
+        await rebuildPlan(changed);
         rebuilt = true;
       });
       if (rebuilt) for (const id of ids) fixes.set(id, "Replanned once and rebuilt.");
@@ -408,7 +427,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   const speech = spokenWords(plan.words).filter((w) => w.end > offset && w.start < duration + offset);
   const shiftedSpeech = offset ? speech.map((w) => ({ ...w, start: Math.max(0, w.start - offset), end: w.end - offset })) : speech;
   const faces = await faceRules(file, plan, duration, offset, deps.detectFaces || detectFaces);
-  const [cardFloor, brollPresent, fullScreen] = masterPlanningRules(plan, duration);
+  const [cardFloor, fewCards, brollPresent, fullScreen] = masterPlanningRules(plan, duration, cardFloorStatus);
   const shots = plan.broll || [];
   const own = new Set(uniqueScenes(shots.map((shot) => shot.scene || "")));
   const recent = shots.length ? (deps.readRecent || readRecent)(undefined, { excludeReel: workDir, ownScenes: own }) : [];
@@ -420,7 +439,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   if (fix && plan.clipSource?.snapped) fixes.set("clean-edges", "Moved the source cut to complete sentence boundaries.");
   const flashProblems = flashError ? [flashError] : flash.spikes.map((frame) => `Frame ${frame.i + 1} at ${at(frame.time)} has luma ${frame.luma.toFixed(1)}. The reference median is ${flash.median.toFixed(1)}.`);
   const rules = [
-    ...faces, cardFloor, brollPresent,
+    ...faces, cardFloor, fewCards, brollPresent,
     rule("broll-no-repeat", "warn", repeats, "No B-roll insert repeats a recent motif."),
     { id: "clean-edges", severity: isLongClip(workDir, plan) ? "block" : "warn", ...edges },
     rule("no-flash", "block", flashProblems, "Opening luma stays within 35 levels of the reference median."),

@@ -5,7 +5,7 @@ import { classifyBeats, linesFromWords, findFlips } from "./beat-jobs.mjs";
 import { GREG_PRESETS, isClientJob } from "./client-mode.mjs";
 import { readFrame, viewFor, overlaps } from "./frame-place.mjs";
 import { eventClock } from "./event-clock.mjs";
-import { r3, writeJSON, warn } from "./util.mjs";
+import { r3, writeJSON, warn, log } from "./util.mjs";
 import { CARDS, CARD_GROUPS, rootOf, tagsOf } from "./pro-cards/index.mjs";
 import { zoneFor, rightLimit } from "./safe-zone.mjs";
 import { PRO_CAPTION_PLATE, PRO_HOOK_PLATE } from "./pro-captions.mjs";
@@ -390,30 +390,49 @@ export async function makeProGraphics({ workDir, words, groups = [], duration, h
   let candidates = fitHolds(dropFragments(firstCards, words), words);
   let overlays = budgetProOverlays(candidates, { duration, hookEnd });
   const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
-  let refillReply = cacheHit && "refill" in saved ? saved.refill : null;
+  let refillReply = cacheHit && saved?.refill ? saved.refill.reply : null;
+  let refillInfo = cacheHit && saved?.refill ? saved.refill.info : null;
   const short = () => overlays.filter((o) => o.type !== "wordMark").length < target;
-  if (!cacheHit && refill && available() && short()) {
-    const rejected = firstRaw
-      .map((c, i) => ({ c, row: senseReport[i] }))
-      .filter(({ row }) => row?.status === "dropped")
-      .map(({ c, row }) => { const r = proCardRange(c); return r && { ...r, type: c.type, reason: row.reasons[0] || "did not make sense" }; })
-      .filter(Boolean);
-    const takenRanges = overlays.filter((o) => o.type !== "wordMark").map(proCardRange).filter(Boolean);
-    try {
-      refillReply = firstJSON(await ask(refillPrompt(words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
-    } catch (e) { warn(`pro graphics refill: ${String(e.message).split("\n")[0]}`); refillReply = null; }
-  }
-  if (refillReply) {
-    const more = Array.isArray(refillReply.overlays) ? refillReply.overlays : [];
-    if (more.length) {
-      const groundedMore = more.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean);
-      const { cards: moreCards } = await senseReview(groundedMore, words, { workDir, duration, review });
-      const ready = fitHolds(dropFragments(moreCards, words), words);
-      const added = budgetProOverlays(ready, { duration, hookEnd, existing: overlays });
-      if (added.length) overlays = [...overlays, ...added].sort((a, b) => a.start - b.start);
+  const nonMarkCount = () => overlays.filter((o) => o.type !== "wordMark").length;
+  if (!cacheHit && refill && short()) {
+    if (!available()) {
+      refillInfo = { status: "unavailable", candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+      log(`pro refill: unavailable; kept the ${nonMarkCount()} card${nonMarkCount() === 1 ? "" : "s"} that already passed`);
+    } else {
+      const rejected = firstRaw
+        .map((c, i) => ({ c, row: senseReport[i] }))
+        .filter(({ row }) => row?.status === "dropped")
+        .map(({ c, row }) => { const r = proCardRange(c); return r && { ...r, type: c.type, reason: row.reasons[0] || "did not make sense" }; })
+        .filter(Boolean);
+      const takenRanges = overlays.filter((o) => o.type !== "wordMark").map(proCardRange).filter(Boolean);
+      try {
+        refillReply = firstJSON(await ask(refillPrompt(words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
+      } catch (e) {
+        warn(`pro graphics refill: ${String(e.message).split("\n")[0]}`);
+        refillReply = null;
+        refillInfo = { status: "failed", reason: String(e.message).split("\n")[0], candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+        log(`pro refill: ask failed (${refillInfo.reason}); kept the ${nonMarkCount()} card${nonMarkCount() === 1 ? "" : "s"} that already passed`);
+      }
     }
   }
-  writeJSON(file, { schema: 2, key, direction, refill: refillReply, sense: senseReport, overlays });
+  if (refillReply) {
+    // Recomputed every call (fresh ask or a cached reply alike) because `overlays` itself is never cached;
+    // only the logging and the saved numbers below are skipped on a cache hit, so a repeat build stays quiet.
+    const more = Array.isArray(refillReply.overlays) ? refillReply.overlays : [];
+    const groundedMore = more.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean);
+    const { cards: moreCards, report: moreReport } = await senseReview(groundedMore, words, { workDir, duration, review });
+    const ready = fitHolds(dropFragments(moreCards, words), words);
+    const added = budgetProOverlays(ready, { duration, hookEnd, existing: overlays });
+    if (!cacheHit) {
+      const sensedDropped = moreReport.filter((r) => r.status === "dropped").map((r) => ({ type: r.type, reason: r.reasons[0] || "did not make sense" }));
+      // L: no separate placement step runs inside makeProGraphics (that happens later in the pipeline), so
+      // "placed" here is the same count as "budgeted" — everything that survives the budget step is handed on.
+      refillInfo = { status: "answered", candidates: more.length, grounded: groundedMore.length, sensedKept: moreCards.length, sensedDropped, budgeted: added.length, placed: added.length };
+      log(`pro refill: answered — ${more.length} candidate${more.length === 1 ? "" : "s"}, ${groundedMore.length} grounded, ${moreCards.length} passed sense (${sensedDropped.length} dropped), ${added.length} survived the budget step`);
+    }
+    if (added.length) overlays = [...overlays, ...added].sort((a, b) => a.start - b.start);
+  }
+  writeJSON(file, { schema: 2, key, direction, refill: refillReply || refillInfo ? { reply: refillReply, info: refillInfo } : null, sense: senseReport, overlays });
   return overlays;
 }
 

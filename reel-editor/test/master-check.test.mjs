@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { readRecent, rememberScenes } from "../src/broll.mjs";
 import { makeClips, sliceWords } from "../src/clips.mjs";
 import { masterPlanningRules, refreshMasterCaption, runMasterCheck } from "../src/master-check.mjs";
-import { buildProject, runEdit } from "../src/pipeline.mjs";
+import { buildProject, replanMaster, runEdit } from "../src/pipeline.mjs";
 import { groundCard } from "../src/pro.mjs";
 import { loadPreset } from "../src/presets.mjs";
 import { probe } from "../src/probe.mjs";
@@ -100,12 +100,14 @@ test("unavailable samples fail the affected face rule while a sampled frame with
 
 test("pro floors start at 15 and 20 seconds, word marks do not count, and full-screen holds are capped at one", async () => {
   const pro = { preset: "pro", style: { broll: { enabled: true } }, proGraphics: [card("one"), { type: "wordMark" }] };
+  // [card-floor, few-cards, broll-present, full-screen-max]; few-cards only ever fires alongside an honest
+  // (answered) look at an under-floor reel, which none of these calls supply, so it stays ok throughout.
   const status = (plan, duration) => masterPlanningRules(plan, duration).map(({ ok }) => ok);
-  assert.deepEqual(status(pro, 14.99), [true, true, true]);
-  assert.deepEqual(status(pro, 15), [false, true, true]);
-  assert.deepEqual(status(pro, 20), [false, false, true]);
-  assert.deepEqual(status({ ...pro, style: { broll: { enabled: false } } }, 20), [false, true, true]);
-  assert.deepEqual(status({ ...pro, preset: "clean" }, 20), [true, true, true]);
+  assert.deepEqual(status(pro, 14.99), [true, true, true, true]);
+  assert.deepEqual(status(pro, 15), [false, true, true, true]);
+  assert.deepEqual(status(pro, 20), [false, true, false, true]);
+  assert.deepEqual(status({ ...pro, style: { broll: { enabled: false } } }, 20), [false, true, true, true]);
+  assert.deepEqual(status({ ...pro, preset: "clean" }, 20), [true, true, true, true]);
   const proGraphics = [card("one", 1, null, { fullscreen: true }), card("two", 2, null, { fullscreen: true })];
   const { dir } = fixture({ ...pro, proGraphics });
   const result = await runMasterCheck(dir, { deps });
@@ -267,6 +269,78 @@ test("a reel the card check leaves under the floor gets one floor replan, then a
   assert.equal(result.status, "fail", JSON.stringify(result));
   assert.match(get(result, "card-floor").detail, /Replanned once/);
   assert.equal(get(result, "card-sense").fixed, true, "card-sense still did its own job and rebuilt");
+});
+
+test("J: card-floor passes with a warn once an honest, answered replan still finds too few cards", async () => {
+  const words = speech("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,": dropped
+  const rule = groundCard({ rule: { from: 6, to: 9 } }, "rule", words); // the only card left after that
+  const { dir } = fixture({
+    preset: "pingel-pro", words, video: { src: normal, width: 90, height: 160, duration: 20, fps: 30 },
+    proGraphics: [{ ...emphasis, id: "pro-0" }, { ...rule, id: "pro-1" }],
+    audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] },
+  });
+  const result = await runMasterCheck(dir, {
+    fix: true, deps: { ...deps, runPreflight: async () => ({ items: [], measures: { duration: 20 } }) },
+    rebuild: async (next) => writeJSON(path.join(dir, "plan.json"), next),
+    // The model was asked and answered — a reply came back and was read — but nothing else survived the check.
+    replan: async () => ({ plan: null, cardFloor: { asked: true, answered: true } }),
+  });
+  assert.equal(get(result, "card-floor").ok, true, JSON.stringify(get(result, "card-floor")));
+  assert.match(get(result, "card-floor").detail, /after a second look; no other moment had a whole thought/);
+  const few = get(result, "few-cards");
+  assert.equal(few.severity, "warn");
+  assert.match(few.detail, /Only 1 teaching cards on a 20 second pro reel\./);
+});
+
+test("J: card-floor still blocks when the model was unavailable for the one replan", async () => {
+  const words = speech("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words);
+  const rule = groundCard({ rule: { from: 6, to: 9 } }, "rule", words);
+  const { dir } = fixture({
+    preset: "pingel-pro", words, video: { src: normal, width: 90, height: 160, duration: 20, fps: 30 },
+    proGraphics: [{ ...emphasis, id: "pro-0" }, { ...rule, id: "pro-1" }],
+    audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] },
+  });
+  const result = await runMasterCheck(dir, {
+    fix: true, deps: { ...deps, runPreflight: async () => ({ items: [], measures: { duration: 20 } }) },
+    rebuild: async (next) => writeJSON(path.join(dir, "plan.json"), next),
+    replan: async () => ({ plan: null, cardFloor: { asked: false, answered: false } }), // no model available
+  });
+  assert.equal(get(result, "card-floor").ok, false);
+  assert.match(get(result, "card-floor").detail, /^Found 1 teaching cards\. A pro reel/);
+  assert.equal(get(result, "few-cards").ok, true, "no warn fires without an honest, answered look");
+});
+
+test("N: replanMaster picks refill mode once the plan already has a card that passes, and keeps it exactly", async () => {
+  // Three separated sentences: enough gap and a different type/family for the second card so it clears
+  // budgetProOverlays' own minGap and one-type/one-family-in-a-row rules alongside the first.
+  const part1 = speech("Volume always beats skill.", 5, 0.3);
+  const part2 = speech("He keeps making double the income.", part1.at(-1).end + 1, 0.3);
+  const part3 = speech("Give yourself a month end every week.", part2.at(-1).end + 3, 0.3);
+  const words = [...part1, ...part2, ...part3];
+  const kept = { ...groundCard({ rule: { from: 0, to: 3 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const plan = {
+    name: "reel", canvas: { width: 1080, height: 1920 }, preset: "pingel-pro",
+    video: { src: normal, width: 90, height: 160, duration: 20, fps: 30 },
+    style: loadPreset("pingel-pro"), words, captions: [], audio: { tracks: [] },
+    proGraphics: [kept],
+  };
+  let asked = 0;
+  const reply = JSON.stringify({ overlays: [{ type: "red-flag", mistake: { from: 10, to: 16 } }] }); // "Give yourself a month end every week."
+  const result = await replanMaster(path.dirname(normal), plan, ["card-floor"], {
+    detectFaces: faceNone, available: () => { asked++; return true; }, ask: async () => reply,
+  });
+  assert.ok(asked >= 1, "refill mode asked the model directly (deps.ask/available override Codex), not full mode's fresh ask for everything");
+  assert.ok(result.cardFloor.asked && result.cardFloor.answered, JSON.stringify(result.cardFloor));
+  assert.ok(result.plan, "a usable new card arrived, so the plan changed");
+  const keptBack = result.plan.proGraphics.find((c) => c.id === "pro-0");
+  assert.ok(keptBack, "the original card is still there");
+  assert.equal(keptBack.type, kept.type);
+  assert.deepEqual(keptBack.slots, kept.slots, "same words");
+  assert.equal(keptBack.start, kept.start, "same time");
+  assert.deepEqual(keptBack.place, kept.place, "same place");
+  assert.ok(result.plan.proGraphics.some((c) => c.id !== "pro-0"), "a second, new card was added alongside it");
 });
 
 test("banned words report each surface and privacy warnings report named details at their spoken timestamps", async () => {

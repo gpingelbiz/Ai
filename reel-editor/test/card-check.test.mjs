@@ -78,28 +78,37 @@ test("a checked plan checks clean", () => {
   assert.deepEqual(second.plan.proGraphics, first.plan.proGraphics);
 });
 
-test("I: tidied text matches everywhere a kept card keeps its words — slots, phrases and lines", () => {
+test("I/K: tidied text matches everywhere a kept card keeps its words — slots, phrases, lines and the stat label", () => {
   // A registry card (topic-drum, real-world example): its own `.phrases` is a second copy of the same spoken
   // items, kept separate from `.slots` for timing. Before I, retidy() only wrote the tidied text into `.slots`.
-  const words = say("He tracked booked appointments, and completed conversations, every single week.", 0);
+  const words = say("He tracked booked appointments, and completed conversations, every single week. So far this year, we've cleared 210.", 0);
   const topicDrum = { ...groundCard({ items: [{ from: 2, to: 3 }, { from: 5, to: 6 }] }, "topic-drum", words), id: "pro-0" };
   assert.ok(topicDrum, "topic-drum grounds");
   assert.match(topicDrum.slots.items[0].text, /,$/, "fixture starts with its comma still on");
-  const plan = basePlan({ words, proGraphics: [topicDrum] });
+  // K: the stat built-in's own `.label` (no word range once grounded) still shows its trailing comma today.
+  const stat = { ...groundProOverlay({ type: "stat", valueRange: { from: 16, to: 16 }, labelRange: { from: 10, to: 13 } }, words), id: "pro-1" };
+  assert.ok(stat, "stat grounds");
+  assert.match(stat.label, /,$/, "fixture starts with its label comma still on");
+  const plan = basePlan({ words, proGraphics: [topicDrum, stat] });
   const result = checkPlanCards(plan);
-  assert.equal(result.plan.proGraphics.length, 1, JSON.stringify(result.report));
-  const kept = result.plan.proGraphics[0];
+  assert.equal(result.plan.proGraphics.length, 2, JSON.stringify(result.report));
   const bad = /[,;:]\s*$/;
-  for (const it of kept.slots.items) {
-    assert.ok(!bad.test(it.text), `slot text "${it.text}" still ends in punctuation`);
-    assert.ok(!bad.test(it.lines.at(-1)), `slot last line "${it.lines.at(-1)}" still ends in punctuation`);
+  for (const kept of result.plan.proGraphics) {
+    for (const it of kept.slots?.items || []) {
+      assert.ok(!bad.test(it.text), `slot text "${it.text}" still ends in punctuation`);
+      assert.ok(!bad.test(it.lines.at(-1)), `slot last line "${it.lines.at(-1)}" still ends in punctuation`);
+    }
+    for (const p of kept.phrases || []) {
+      assert.ok(!bad.test(p.text), `phrase text "${p.text}" still ends in punctuation`);
+      assert.ok(!bad.test(p.lines.at(-1)), `phrase last line "${p.lines.at(-1)}" still ends in punctuation`);
+      const match = (kept.slots?.items || []).find((s) => s.from === p.from && s.to === p.to);
+      if (match) assert.equal(p.text, match.text, "phrase text must match its slot's tidied text");
+    }
+    if (typeof kept.label === "string") assert.ok(!bad.test(kept.label), `label "${kept.label}" still ends in punctuation`);
   }
-  for (const p of kept.phrases) {
-    assert.ok(!bad.test(p.text), `phrase text "${p.text}" still ends in punctuation`);
-    assert.ok(!bad.test(p.lines.at(-1)), `phrase last line "${p.lines.at(-1)}" still ends in punctuation`);
-    const match = kept.slots.items.find((s) => s.from === p.from && s.to === p.to);
-    assert.equal(p.text, match.text, "phrase text must match its slot's tidied text");
-  }
+  const keptStat = result.plan.proGraphics.find((c) => c.id === "pro-1");
+  assert.equal(keptStat.label, "So far this year");
+  assert.ok(result.applied.some((l) => /^card sense: tidied pro-1 \(stat\)/.test(l)));
 });
 
 test("a plan without proGraphics comes back unchanged", () => {

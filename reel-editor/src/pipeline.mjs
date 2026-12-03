@@ -370,7 +370,7 @@ export async function replanProCards(workDir, plan, deps = {}) {
     const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
     const short = checkedKept.filter((c) => c.type !== "wordMark").length < target;
     if (!short || !plan.words?.length) {
-      return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report };
+      return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report, asked: false, answered: false };
     }
     const rejected = checkReport.filter((r) => r.status === "dropped").map((r) => {
       const original = (plan.proGraphics || []).find((c) => c.id === r.id);
@@ -379,15 +379,27 @@ export async function replanProCards(workDir, plan, deps = {}) {
     }).filter(Boolean);
     const takenRanges = checkedKept.filter((c) => c.type !== "wordMark").map(proCardRange).filter(Boolean);
     let more = [];
-    if (available()) {
+    // L: every refill logs one line and saves the same numbers beside the plan, in card-refill.json — a timeout
+    // or an unavailable model is logged (and saved) differently from "answered with nothing usable", so M can
+    // read exactly where candidates were lost without re-running anything.
+    let info;
+    if (!available()) {
+      info = { status: "unavailable", candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+      log(`pro refill: unavailable; kept the ${checkedKept.filter((c) => c.type !== "wordMark").length} card(s) that already passed`);
+    } else {
       try {
         const reply = firstJSON(await ask(refillPrompt(plan.words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
         more = Array.isArray(reply.overlays) ? reply.overlays : [];
-      } catch (e) { warn(`pro refill: ${String(e.message).split("\n")[0]}`); }
+      } catch (e) {
+        const reason = String(e.message).split("\n")[0];
+        warn(`pro refill: ${reason}`);
+        info = { status: "failed", reason, candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+        log(`pro refill: ask failed (${reason}); kept the ${checkedKept.filter((c) => c.type !== "wordMark").length} card(s) that already passed`);
+      }
     }
     const grounded = more.map((p) => groundProOverlay(p, plan.words, { groups })).filter(Boolean);
     const { senseCards } = await import("./card-check.mjs");
-    const { cards: sensed } = senseCards(grounded, plan.words, { mode: "plan" });
+    const { cards: sensed, report: sensedReport } = senseCards(grounded, plan.words, { mode: "plan" });
     const { cards: reviewed } = await review(sensed, { words: plan.words, workDir, duration });
     const ready = fitHolds(dropFragments(reviewed, plan.words), plan.words);
     const addedBudgeted = budgetProOverlays(ready, { duration, hookEnd, existing: checkedKept });
@@ -404,20 +416,35 @@ export async function replanProCards(workDir, plan, deps = {}) {
       const hits = findProCollisions({ cards: [...checkedKept, ...safeNew, c], captions: captionsNow, hook, ...dimensions }).filter((h) => h.a === c.id || h.b === c.id);
       if (!hits.length) safeNew.push(c);
     }
+    if (!info) {
+      const sensedDropped = sensedReport.filter((r) => r.status === "dropped").map((r) => ({ type: r.type, reason: r.reasons[0] || "did not make sense" }));
+      info = { status: "answered", candidates: more.length, grounded: grounded.length, sensedKept: sensed.length, sensedDropped, budgeted: addedBudgeted.length, placed: safeNew.length };
+      log(`pro refill: answered — ${more.length} candidate(s), ${grounded.length} grounded, ${sensed.length} passed sense (${sensedDropped.length} dropped), ${addedBudgeted.length} survived the budget step, ${safeNew.length} placed`);
+    }
+    writeJSON(path.join(workDir, "card-refill.json"), info);
     const finalCards = attachProWordMarks([...checkedKept, ...safeNew].sort((a, b) => a.start - b.start), captionsNow);
     const addedReport = safeNew.map((c) => ({ id: c.id, type: c.type, status: "added" }));
-    return { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport] };
+    return { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport], asked: info.status !== "unavailable", answered: info.status === "answered" };
   }
 
   // Full mode: ask fresh for the whole reel, as this always has (now via replanProCards instead of inline).
+  // L/J: wrap `ask` only to notice whether makeProGraphics's own first-round and internal-refill asks were
+  // attempted and succeeded; makeProGraphics logs and saves its own refill numbers in pro-graphics.json already.
+  let asked = false, answered = false;
+  const trackedAsk = async (...args) => { asked = true; const reply = await ask(...args); answered = true; return reply; };
   const captions = style.captions?.enabled === false ? [] : groups;
-  const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask, review, ...deps.proDirection, force: true });
+  const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask: trackedAsk, review, ...deps.proDirection, force: true });
   const final = await placeBatch(overlays, captions);
-  return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, report: [] };
+  return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, report: [], asked, answered };
 }
 
-/** Retry only the missing lanes of a saved plan, including hand-edited build projects. */
-async function replanMaster(workDir, plan, ids, deps) {
+/**
+ * Retry only the missing lanes of a saved plan, including hand-edited build projects. Returns
+ * `{ plan: <changed plan, or null>, cardFloor: { asked, answered } | null }` — `cardFloor` is set only when
+ * `ids` asked for "card-floor"; `asked`/`answered` come straight from `replanProCards` (J), so the master check
+ * can tell "the model was asked and answered, whatever survived" from "no answer came back".
+ */
+export async function replanMaster(workDir, plan, ids, deps) {
   const { style, video, hook, cta, canvas } = plan;
   const next = { ...plan };
   const groups = plan.proCaptionSource || plan.lines || plan.captions || [];
@@ -429,12 +456,14 @@ async function replanMaster(workDir, plan, ids, deps) {
     return sameShape ? detection : plan.reframe?.length ? reframeDetection(detection, plan.reframe, video, canvas) : null;
   };
   let changed = false;
+  let cardFloor = null;
   if (ids.includes("card-floor") && plan.words?.length) {
     const result = await replanProCards(workDir, plan, {
-      available: hasCodex, ask: (prompt, options) => codexExec(prompt, { cwd: workDir, ...options }),
+      available: deps.available || hasCodex, ask: deps.ask || ((prompt, options) => codexExec(prompt, { cwd: workDir, ...options })),
       detectFaces: deps.detectFaces, proDirection: deps.proDirection,
       mode: (plan.proGraphics || []).length ? "refill" : "full",
     });
+    cardFloor = { asked: result.asked, answered: result.answered };
     const count = (cards) => (cards || []).filter((c) => c.type !== "wordMark").length;
     if (count(result.proGraphics) > count(plan.proGraphics)) {
       next.proGraphics = result.proGraphics;
@@ -468,7 +497,7 @@ async function replanMaster(workDir, plan, ids, deps) {
       changed = true;
     }
   }
-  return changed ? next : null;
+  return { plan: changed ? next : null, cardFloor };
 }
 
 export async function checkProject(workDir, { fix = false, video, preflight, opts = {}, deps = {}, onPreflight } = {}) {

@@ -135,6 +135,35 @@ function retidy(card, reasons) {
   return next;
 }
 
+/** K (2026-12-02): plain label fields a card carries with no word range to check against — the built-in stat's
+ * top-level `.label`, and any registry slot of kind "label" (a heading the planner wrote, never spoken). These
+ * are tidied like any other display text (as a "name" item) but never repaired or dropped for it: there is
+ * nothing to re-derive them from. */
+function tidyLabelFields(card, reasons) {
+  let next = card;
+  if (card.type === "stat" && typeof card.label === "string") {
+    const { text, reasons: r } = displayText(card.label, "name");
+    if (text !== card.label) { next = { ...next, label: text }; reasons.push(...r); }
+  }
+  const def = CARDS[card.type];
+  for (const [name, slot] of Object.entries(def?.slots || {})) {
+    if (slot.kind !== "label") continue;
+    const existing = next.slots?.[name];
+    if (!Array.isArray(existing) || !existing.length) continue;
+    let changed = false;
+    const updated = existing.map((item) => {
+      if (!item || typeof item.text !== "string") return item;
+      const { text, reasons: r } = displayText(item.text, "name");
+      if (text === item.text) return item;
+      changed = true;
+      reasons.push(...r);
+      return { ...item, text };
+    });
+    if (changed) next = { ...next, slots: { ...next.slots, [name]: updated } };
+  }
+  return next;
+}
+
 /** Move a weak underline to the strongest word of the same caption cue: a digit scores 3, a content word of 5+
  * letters scores length/10, plus 0.5 for the last content word of its sentence. No qualifying word drops the mark. */
 function repairWeakMark(card, words, captions) {
@@ -221,7 +250,23 @@ export function senseCards(cards, words, { mode = "plan", captions = [], fps = 3
     kept.push(result);
     report.push({ id: card.id, type: card.type, before, after, status, reasons: [...reasons, ...tidyReasons] });
   }
-  return { cards: fitHolds(kept, words), report };
+  // K: a plain label field (the stat's own `.label`, or any registry "label" slot) is tidied last, on every kept
+  // card regardless of its spoken-item status — it carries no word range, so it is never part of the judge/repair
+  // pass above and never changes a card's drop/keep fate, only whether its own text still ends in punctuation.
+  const labelReasonsById = new Map();
+  const finalKept = kept.map((card) => {
+    const labelReasons = [];
+    const tidied = tidyLabelFields(card, labelReasons);
+    if (labelReasons.length) labelReasonsById.set(card.id, labelReasons);
+    return labelReasons.length ? tidied : card;
+  });
+  const finalReport = report.map((row) => {
+    const labelReasons = labelReasonsById.get(row.id);
+    if (!labelReasons) return row;
+    const status = row.status === "dropped" || row.status === "repaired" ? row.status : "tidied";
+    return { ...row, status, reasons: [...row.reasons, ...labelReasons] };
+  });
+  return { cards: fitHolds(finalKept, words), report: finalReport };
 }
 
 /** Final mode's guard on a repair: it may not start earlier than 0.6s before, end later than 1.0s after, grow
