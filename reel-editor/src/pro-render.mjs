@@ -1,5 +1,6 @@
 import { PRO_MOTION, proSize } from "./pro.mjs";
 import { CARDS } from "./pro-cards/index.mjs";
+import { kitSource, treatmentFor } from "./pro-motion.mjs";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const copy = (p) => { const t = (p.lines || [p.text]).map(esc).join("<br>"); return p.fontSize ? `<span style="font-size:${p.fontSize}px;line-height:${Math.round(p.fontSize * 1.18)}px">${t}</span>` : t; };
@@ -74,9 +75,29 @@ export function renderProOverlay(overlay) {
   return render ? render(overlay) : { html: "", timeline: "" };
 }
 
-export function proTimeline(overlays) {
+/**
+ * `motion: "fixed"` (the default) is today's output, byte for byte. `motion: "kit"` wraps each card's own
+ * generated calls so `tl` is a recorder (src/pro-motion.mjs `proKitCard`): the card's unchanged render code runs
+ * against it, then `flush()` re-times what it recorded onto the real timeline (named curves, follower reactions,
+ * the ported text treatments) and replays it. The three eases stay real cubic-bezier functions in both modes, so a
+ * card's own code (and this function's own output for a plain card) never has to know which mode it is in.
+ */
+export function proTimeline(overlays, { motion = "fixed", scramble = false } = {}) {
   if (!overlays.length) return "";
-  return `const proEase = ${proBezier.toString()};\nconst proEnter=proEase(.16,1,.3,1),proState=proEase(.65,0,.35,1),proExit=proEase(.4,0,1,1);\n${overlays.map((o) => renderProOverlay(o).timeline).join("\n")}\n`;
+  const header = `const proEase = ${proBezier.toString()};\nconst proEnter=proEase(.16,1,.3,1),proState=proEase(.65,0,.35,1),proExit=proEase(.4,0,1,1);\n`;
+  if (motion !== "kit") return `${header}${overlays.map((o) => renderProOverlay(o).timeline).join("\n")}\n`;
+  const cards = overlays.map((o) => {
+    const size = proSize(o), scale = o.place?.scale || 1;
+    const spec = js({
+      heightPx: size ? size.h * scale : null,
+      fullscreen: Boolean(o.fullscreen),
+      treatment: treatmentFor(o, CARDS),
+      chars: (o.phrases || []).reduce((n, p) => n + (p.text?.length || 0), 0),
+      scramble: Boolean(scramble),
+    });
+    return `{ const tl = proKitCard(__reelTl, ${spec}, { enter: proEnter, state: proState, exit: proExit }); ${renderProOverlay(o).timeline}\ntl.flush(); }`;
+  }).join("\n");
+  return `${header}${kitSource()}\nconst __reelTl = tl;\n${cards}\n`;
 }
 
 /** The pro look's styles. With `types`, only those cards' own rules are added (a reel carries a few of hundreds). */

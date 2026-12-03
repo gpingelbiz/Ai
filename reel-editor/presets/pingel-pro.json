@@ -2,7 +2,8 @@
   "name": "pingel-pro",
   "extends": "pingel-brand",
   "pro": {
-    "enabled": true
+    "enabled": true,
+    "motion": "kit"
   },
   "glow": {
     "enabled": false,
