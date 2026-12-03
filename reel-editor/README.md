@@ -433,12 +433,21 @@ The last check every reel passes before it is delivered, and the one that fixes 
 | a CTA card too wide for the frame (under the button column or into a side strip) | its text made smaller to fit, pulse included |
 | dead air: no words for more than 2 s on a vertical talking-head reel (Greg reading the chat; 6.2 s of it passed in an IMG_4766 clip) | the edit runs again with that stretch cut (`gate.json` `retry.cutGaps`, in source seconds). The silence guard also only puts back sound within 1 s of a word, so room sound never comes back in the first place |
 | pro captions from an older, wider plate reaching a side strip or the button column | broken again for today's plate |
+| a leftover repeat the ear check cut out, confirmed still there by a second, isolated hearing of the finished file | the edit runs again with it cut (`gate.json` `retry.earCuts`, the same as dead air); a repeat that survives that one re-edit holds for good |
 
 The plan-only fixes (caption lines, silence, hook words, cards) go into `plan.json` before the first render, so they cost nothing; the measured ones need one re-render.
 
 **A client's CTA from their own words** (`cta.keywords` in the preset): `[{ "say": ["bootcamp", "business builder"], "text": "Comment BOOTCAMP" }]`. When the client names an offer, its card comes up then (no earlier than 6 s and no later than 2.5 s before the end) and stays to the end; the offer named last wins. A CTA given for the reel (`--cta`, `REEL_WATCH_CTA`) still wins, and `--no-cta` / `#nocta` turns both off.
 
 After a fix the project is rebuilt and checked again, twice at most. Anything still wrong (or a layout that could not be measured) holds the reel: `gate.txt` says why, `gate.json` has the detail, the watcher delivers it with `Why it's held.txt` beside it (a `HELD` line in `~/Reels/watch.log`, a "HELD, not ready to post" notification), and `textcheck.json` turns to `hold`, so the Publish folder and the Content Studio only ever make a draft of it. Full-screen layers (a photo, a full card) are not checked as text. A reel with no spoken ask and no CTA card gets a note, never a hold. Off with `gate.enabled: false` in a preset or `REEL_GATE=0`. `reel gate <workdir>` runs it on an existing work folder (fixes and re-renders; `--no-fix` only reports).
+
+### Ear check (`src/ear-check.mjs`, `src/hear-windows.mjs`, `src/edit/ear-check.mjs`)
+
+A second opinion on every cut edge and every stretched word, before the gate ever sees the reel. A short window (±1.2 s) around each inner cut, and around any kept word a full transcript pass stretched past a second (a hidden pause, or a whole collapsed retake the transcript heard as one long word), is packed into one WAV with a second of silence between pieces and heard once, speech detection off, on the edit's local engine (faster-whisper, or whisper.cpp on Greg's Macs; either falls back to faster-whisper on any failure). A packed window can mishear a word an isolated window next to it would have heard clean — measured on five real stutter-cut edges from an IMG_3058 Runway edit, only 60% word agreement against the same five edges heard alone — so a finding is only trusted enough to fix once an isolated re-hearing of its own window agrees too.
+
+What it fixes outright: a kept segment's edge moves outward (at most 0.4 s) when the isolated hearing shows real sound starting before it or running past it, never crossing a dropped word, another heard word, or a neighbouring cut; a collapsed retake (one transcript "word" that was really an abandoned take and the one that followed it) is cut out. Everything else — a real word inside a cut the transcript never had, a word heard in kept footage the transcript is missing — is a note, unless the after-render scan (`scripts/ear-scan.mjs <workdir> [video]`, `earScan`) re-hears it alone on the finished file and confirms it: a confirmed leftover repeat holds and the edit runs again with it cut (`gate.json` `retry.earCuts`, the table above); a confirmed missing word holds only when it is a number, a negation, or inside the first 3 s. `earcheck.json` keeps every window, fix and finding; `master-check.txt` carries an `ear-check` warning for anything confirmed but not fixed.
+
+On for Greg's own looks (`pingel-brand`, and `pingel-pro`, `pingel-bold`, `pingel-runway`, `pingel-v2` which build on it); off everywhere else, including every client brand, pending a week's trial. `REEL_EAR_CHECK=0` turns it off for one edit regardless of the preset, with the reel coming out exactly as it would with the preset switch off. The method — ground-truth a cut boundary with a short, isolated re-transcription instead of trusting a full pass's own timing, because a full pass can drift and collapse a repeated line into one on retake-heavy or noisy footage — is `louisedesadeleer/cut-video`'s (MIT): `src/CUT-VIDEO-LICENSE.md`.
 
 ## Dictionary
 
@@ -580,7 +589,7 @@ For a finished render, run `node scripts/sync-check.mjs render.mp4 plan.json [--
 
 ## Credits
 
-Built on [HyperFrames](https://github.com/heygen-com/hyperframes) (Apache-2.0) and GSAP (bundled `assets/vendor/gsap.min.js`, GreenSock standard license). Fonts: Anton and Inter (SIL OFL).
+Built on [HyperFrames](https://github.com/heygen-com/hyperframes) (Apache-2.0) and GSAP (bundled `assets/vendor/gsap.min.js`, GreenSock standard license). Fonts: Anton and Inter (SIL OFL). The ear check's ground-truth method is `louisedesadeleer/cut-video`'s (MIT, `src/CUT-VIDEO-LICENSE.md`).
 
 ## Speaker reels on the Desktop
 
