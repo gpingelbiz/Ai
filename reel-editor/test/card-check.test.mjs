@@ -142,3 +142,35 @@ test("a plan without proGraphics comes back unchanged", () => {
   assert.deepEqual(result.problems, []);
   assert.deepEqual(result.report, []);
 });
+
+// S5 (independent check of Task 3): a card shape the rules did not expect must never take the whole check down.
+test("senseCards: a malformed slot or a null slots object does not throw and comes back unchanged", () => {
+  const words = say("Hello world.", 0);
+  const malformedSlot = { id: "bad-1", type: "rule", slots: { rule: [{ text: "x", from: "a", to: null }] } };
+  const nullSlots = { id: "bad-2", type: "rule", slots: null };
+  const { cards, report } = senseCards([malformedSlot, nullSlots], words, { mode: "plan" });
+  assert.deepEqual(cards, [malformedSlot, nullSlots], "both cards come back exactly as given");
+  assert.ok(report.every((r) => r.status === "unchecked"), JSON.stringify(report));
+});
+
+test("senseCards: a card whose words run off the end of the transcript is left unchecked, with a reason, never a throw", () => {
+  const words = say("Hello world.", 0); // only 2 words
+  // from/to are both integers (pass itemsOf's own guard) but point far past the transcript; the integrity check
+  // can be made to pass too (empty text against an empty slice), reaching the word-indexing rules beneath it.
+  const outOfRange = { id: "bad-3", type: "rule", slots: { rule: [{ text: "", from: 1000, to: 999 }] } };
+  const { cards, report } = senseCards([outOfRange], words, { mode: "plan" });
+  assert.deepEqual(cards, [outOfRange]);
+  assert.equal(report[0].status, "unchecked");
+  assert.match(report[0].reasons[0], /^check failed: /);
+});
+
+test("checkPlanCards itself still throws on a malformed plan.audio.tracks entry (gate.mjs/master-check.mjs guard this, not checkPlanCards)", () => {
+  const words = say("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = { ...groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words), id: "pro-0" }; // dropped by the plain rules
+  // A null track entry makes the sound-cue rebuild throw once pro-0 is dropped — outside any single card's own
+  // judging, which senseCards already guards per card. checkPlanCards's own callers (planFixes, the master
+  // check's card-sense rule and fix branch) are the ones that must survive this, by design (S5 item 2); this
+  // test documents the boundary rather than asking checkPlanCards to swallow it itself.
+  const plan = basePlan({ words, proGraphics: [emphasis], audio: { tracks: [null] } });
+  assert.throws(() => checkPlanCards(plan));
+});

@@ -246,6 +246,22 @@ test("card-sense blocks a card that says nothing and the fix drops it and rebuil
   assert.equal(repaired.audio.tracks.some((t) => t.eventId === "pro-0"), false);
 });
 
+// S5 (independent check of Task 3): a broken card check must not hold a reel. A null track entry alongside a
+// card the plain rules drop makes checkPlanCards itself throw while rebuilding plan.audio.tracks (not a single
+// card's own judging, which senseCards already guards) — the master check must survive it, not fail or hang.
+test("card-sense survives a checkPlanCards that throws: the rule passes with the skip as its detail", async () => {
+  const words = speech("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,": dropped
+  const { dir } = fixture({
+    preset: "pingel-pro", words,
+    proGraphics: [{ ...emphasis, id: "pro-0" }],
+    audio: { tracks: [null] },
+  });
+  const result = await runMasterCheck(dir, { deps });
+  assert.equal(get(result, "card-sense").ok, true);
+  assert.match(get(result, "card-sense").detail, /^card sense: skipped \(/);
+});
+
 test("a reel the card check leaves under the floor gets one floor replan, then a defined fail, never a loop", async () => {
   // T15: card-sense itself only ever runs once (senseAttempted); the worry is whether dropping a card into a
   // floor breach then sends card-floor's own once-only replan looping too. It does not: attempted.has("card-floor")

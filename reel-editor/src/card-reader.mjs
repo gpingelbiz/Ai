@@ -85,6 +85,11 @@ function spokenRange(card) {
   return { from: Math.min(...items.map((it) => it.from)), to: Math.max(...items.map((it) => it.to)) };
 }
 
+/** The longest spoken item's text length — how much room a type swap would need to keep. */
+function maxSpokenLen(card) {
+  return Math.max(0, ...displayItems(card).filter((it) => !it.label).map((it) => String(it.text || "").length));
+}
+
 /** The card's own sentence, plus the one before it (item D): enough for the reader to tell "says nothing alone"
  * from "short but whole" without hearing the audio. */
 function sentenceWindow(words, from, to) {
@@ -102,19 +107,19 @@ function sentenceWindow(words, from, to) {
 }
 
 /** The allowed-list for a type swap: every SINGLE_LINE_TYPES root whose own slot is at least as long as the
- * longest spoken item already on the card (so a repair never needs to invent room that is not there). */
+ * longest spoken item already on the card (so a repair never needs to invent room that is not there). S2: this
+ * is also the whitelist applyRepair checks a reader-suggested type against. */
 function allowedTypes(maxLen) {
   return Object.entries(SINGLE_LINE_TYPES)
     .filter(([type, slotName]) => (CARDS[type]?.slots?.[slotName]?.maxChars || 0) >= maxLen)
     .map(([type]) => type);
 }
+const allowedFor = (card) => allowedTypes(maxSpokenLen(card));
 
 export function readerPrompt(cards, words) {
   const lines = cards.map((card, i) => {
     const range = spokenRange(card);
-    const items = displayItems(card);
-    const maxLen = Math.max(0, ...items.filter((it) => !it.label).map((it) => String(it.text || "").length));
-    const allowed = allowedTypes(maxLen);
+    const allowed = allowedFor(card);
     const win = range ? sentenceWindow(words, range.from, range.to) : null;
     const sentence = win ? words.slice(win.from, win.to + 1).map((w, k) => `${win.from + k} ${w.text}`).join(" ") : "(no spoken words)";
     return `c${i} | ${card.type} (${hintFor(card.type)}) | shows: ${shownText(card)} | sentence: ${sentence} | allowed types: ${allowed.join(", ") || "(none)"}`;
@@ -134,11 +139,15 @@ export function readerPrompt(cards, words) {
  * left it out), in a type from the allowed list for that card, carrying over any label text the card already had
  * (a heading is never spoken, so a repair can never re-derive it from words). Null when the card or the
  * suggestion does not fit the single-spoken-slot shape this can rebuild — a pair, list, correction, compare,
- * steps or built-in card is dropped rather than guessed at. */
-function applyRepair(card, answer, words) {
+ * steps or built-in card is dropped rather than guessed at.
+ * S2: a suggested type that is neither the card's own type nor on `allowed` is ignored outright — the repair
+ * falls back to the card's own type (a span-only repair) rather than accepting an arbitrary registry type. */
+function applyRepair(card, answer, words, allowed = []) {
   if (BUILTIN_TYPES.has(card.type)) return null;
   if (!singleSpokenSlot(card.type)) return null;
-  const targetType = typeof answer.type === "string" && CARDS[answer.type] ? answer.type : card.type;
+  const requested = typeof answer.type === "string" ? answer.type : null;
+  const typeOk = requested && CARDS[requested] && (requested === card.type || allowed.includes(requested));
+  const targetType = typeOk ? requested : card.type;
   const slotName = singleSpokenSlot(targetType);
   if (!slotName) return null;
   const range = spokenRange(card);
@@ -172,11 +181,40 @@ function finalModeOk(original, repaired, others) {
   return !collisions.length;
 }
 
-/** The cache key for one card: the sha1 of its type, shown words, spoken range and the word count — the same
- * card read against a changed transcript, or after a span repair, gets a fresh question. */
+/**
+ * Apply one answer (fresh from the model, or replayed from the cache — S3b) to one card: build the repair, run
+ * it back through the plain rules (mode "plan"), and, for an already-placed card, the final-mode window/size/
+ * collision guard above. Returns `{ verdict, why, finalCard?, after? }`; never throws on a bad `answer` shape,
+ * only on something genuinely unexpected in `senseCards`/`finalModeOk` (S1 wraps the caller, not this).
+ */
+function attemptRepair(card, answer, words, allowed, shown, siblings) {
+  const hasRepair = Number.isInteger(answer.from) || Number.isInteger(answer.to) || (typeof answer.type === "string" && answer.type !== card.type);
+  if (!hasRepair) return { verdict: "dropped", why: answer.why || "did not read as one complete thing" };
+  const repairedCard = applyRepair(card, answer, words, allowed);
+  if (!repairedCard) return { verdict: "dropped", why: answer.why || "did not read as one complete thing" };
+  const { cards: checked, report: checkReport } = senseCards([repairedCard], words, { mode: "plan" });
+  const row = checkReport[0];
+  const passedPlain = row && (row.status === "kept" || row.status === "tidied");
+  const candidate = passedPlain ? checked[0] : null;
+  const passedFinal = !candidate || !card.place || finalModeOk(card, candidate, siblings.filter((c) => c !== card));
+  if (candidate && passedFinal) {
+    const after = shownText(candidate);
+    return { verdict: after === shown ? "kept" : "repaired", why: answer.why || "repaired from the speaker's own words", finalCard: candidate, after };
+  }
+  return {
+    verdict: "dropped",
+    why: passedPlain ? `${answer.why || "did not read as one complete thing"} (repair would move past the final-mode window)` : (answer.why || "did not read as one complete thing"),
+  };
+}
+
+// S3a: the key carries which pass judged the card — "final" once it has a `.place` (replanProCards's refill
+// mode, item A), "plan" before placement (makeProGraphics) — the simpler of the two fixes the brief offered,
+// over re-running the final-mode check on every cache hit: a plan-time verdict is never handed back once the
+// same card is later read again after placement, and vice versa.
 function cacheKey(card, wordCount) {
   const range = spokenRange(card) || {};
-  return sha1(JSON.stringify([card.type, shownText(card), range.from ?? null, range.to ?? null, wordCount]));
+  const pass = card.place ? "final" : "plan";
+  return sha1(JSON.stringify([pass, card.type, shownText(card), range.from ?? null, range.to ?? null, wordCount]));
 }
 
 function withTimeout(promise, ms, message) {
@@ -185,15 +223,6 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-/**
- * Read every card as a viewer with the sound off. Returns `{ cards, report }`: `cards` is the input, in order,
- * with a reader-approved repair swapped in or a rejected card removed; `report` is one row per input card,
- * `{ id, type, shown, verdict: "kept" | "repaired" | "dropped", why, after? }`.
- *
- * Fails safe: any throw, timeout, bad JSON or an unavailable model keeps every card that reached this function
- * (the ones that already passed the plain rules) and logs it — never half-applies an answer it could not finish
- * reading.
- */
 // E.3 tuning (item-E proof on the four known-weak reels): a wordMark underlines one word inside a caption that
 // is already fully on screen — it is never its own "card" a viewer reads alone, so judging it by "does this say
 // one complete thing" is the wrong standard (the plain rules' own "weak underline" check already owns its
@@ -202,31 +231,52 @@ function withTimeout(promise, ms, message) {
 // the reader; both are kept untouched.
 const READER_EXEMPT = new Set(["wordMark", "label"]);
 
+/**
+ * Read every card as a viewer with the sound off. Returns `{ cards, report }`: `cards` is every card the reader
+ * decided to keep (as given, or repaired), ordered by `start` — never by `id`, which a plan-time candidate (and
+ * some cached rows) may not carry at all (S4); `report` is one row per input card, in that same order,
+ * `{ id, type, shown, verdict: "kept" | "repaired" | "dropped", why, after? }`.
+ *
+ * Fails safe: any throw, timeout, bad JSON or an unavailable model keeps every card that reached this function
+ * (the ones that already passed the plain rules) and logs it — never half-applies an answer it could not finish
+ * reading. S1: this now covers the whole per-card pass (a throw from `applyRepair`, `senseCards` or
+ * `finalModeOk` on any one card falls back exactly the same way a failed ask does), not only the ask itself. A
+ * cache write that fails is its own, gentler case: the verdicts already decided this call are kept, only the
+ * cache file is skipped, logged once.
+ */
 export async function coldReadCards(cards, words, { workDir, ask = claudeText, available = hasClaude, timeoutMs = 120000 } = {}) {
   const all = cards || [];
   if (!all.length) return { cards: all, report: [] };
-  const exempt = all.filter((c) => READER_EXEMPT.has(c.type));
-  const exemptReport = exempt.map((c) => ({ id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: "not read: not a card a viewer reads alone" }));
-  const merge = ({ cards: readCards, report: readReport }) => {
-    const byId = new Map(all.map((c, i) => [c.id, i]));
-    const cardsOut = [...readCards, ...exempt].sort((a, b) => (byId.get(a.id) ?? 0) - (byId.get(b.id) ?? 0));
-    const reportOut = [...readReport, ...exemptReport].sort((a, b) => (byId.get(a.id) ?? 0) - (byId.get(b.id) ?? 0));
-    return { cards: cardsOut, report: reportOut };
-  };
+  const exemptRowOf = (c) => ({ id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: "not read: not a card a viewer reads alone" });
   const list = all.filter((c) => !READER_EXEMPT.has(c.type));
-  if (!list.length) return { cards: all, report: exemptReport };
+
+  // S4: assemble the final order from `all` itself, by `start` — not by matching `id`s back together, which
+  // breaks the moment any card (routine for a plan-time candidate) has none.
+  const finish = (outcomeByRef) => {
+    const entries = all.map((c) => {
+      if (READER_EXEMPT.has(c.type)) return { start: c.start, card: c, row: exemptRowOf(c) };
+      const o = outcomeByRef.get(c);
+      return { start: c.start, card: o ? o.card : c, row: o ? o.row : exemptRowOf(c) };
+    });
+    entries.sort((a, b) => (a.start ?? 0) - (b.start ?? 0));
+    return { cards: entries.filter((e) => e.card).map((e) => e.card), report: entries.map((e) => e.row) };
+  };
+  const keepAll = (reason) => {
+    log(`card reader: ${reason}; kept the ${list.length} card${list.length === 1 ? "" : "s"} that passed the plain rules`);
+    const m = new Map();
+    for (const c of list) m.set(c, { card: c, row: { id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: reason } });
+    return m;
+  };
+  if (!list.length) return finish(new Map());
+  if (!available()) return finish(keepAll("unavailable (no model available)"));
+
   const cacheFile = workDir ? path.join(workDir, "card-reader.json") : null;
   let cache = {};
   if (cacheFile) { try { cache = JSON.parse(fs.readFileSync(cacheFile, "utf8")) || {}; } catch {} }
   const keys = list.map((c) => cacheKey(c, words.length));
-  const keep = (reason) => {
-    log(`card reader: ${reason}; kept the ${list.length} card${list.length === 1 ? "" : "s"} that passed the plain rules`);
-    return { cards: list, report: list.map((c, i) => ({ id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: reason })) };
-  };
-  if (!available()) return merge(keep("unavailable (no model available)"));
 
   const pending = list.map((c, i) => ({ card: c, index: i, key: keys[i] })).filter(({ key }) => !cache[key]);
-  let answers = new Map(); // index -> raw model answer ({reads, fits, type, from, to, why}) or null (not mentioned)
+  const answers = new Map(); // index -> raw model answer ({reads, fits, type, from, to, why}) or null (not mentioned)
   const start = Date.now();
   if (pending.length) {
     let reply;
@@ -237,7 +287,7 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
       if (!Array.isArray(reply?.cards)) throw new Error("bad JSON: no cards array in the reply");
     } catch (e) {
       const msg = String(e?.message || e).split("\n")[0];
-      return merge(keep(`unavailable (${msg})`));
+      return finish(keepAll(`unavailable (${msg})`));
     }
     for (let i = 0; i < pending.length; i++) {
       const found = reply.cards.find((r) => r?.id === `c${i}`);
@@ -245,60 +295,52 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
     }
   }
 
-  const resultCards = [];
-  const report = [];
-  let kept = 0, repaired = 0, dropped = 0;
-  for (let i = 0; i < list.length; i++) {
-    const card = list[i];
-    const shown = shownText(card);
-    const cached = cache[keys[i]];
-    if (cached) {
-      if (cached.verdict === "dropped") { dropped++; report.push({ id: card.id, type: card.type, shown, verdict: "dropped", why: cached.why }); continue; }
-      kept += cached.verdict === "kept" ? 1 : 0;
-      repaired += cached.verdict === "repaired" ? 1 : 0;
-      resultCards.push(cached.card || card);
-      report.push({ id: card.id, type: card.type, shown, verdict: cached.verdict, why: cached.why, ...(cached.after ? { after: cached.after } : {}) });
-      continue;
-    }
-    const answer = answers.get(i);
-    let verdict = "kept", why = "reads and fits its type", after;
-    let finalCard = card;
-    if (!answer) {
-      verdict = "kept"; why = "the reader did not flag this card";
-    } else if (answer.reads !== false && answer.fits !== false) {
-      verdict = "kept"; why = answer.why || "reads and fits its type";
-    } else {
-      const hasRepair = Number.isInteger(answer.from) || Number.isInteger(answer.to) || (typeof answer.type === "string" && answer.type !== card.type);
-      const repairedCard = hasRepair ? applyRepair(card, answer, words) : null;
-      if (repairedCard) {
-        const { cards: checked, report: checkReport } = senseCards([repairedCard], words, { mode: "plan" });
-        const row = checkReport[0];
-        const passedPlain = row && (row.status === "kept" || row.status === "tidied");
-        const candidate = passedPlain ? checked[0] : null;
-        const passedFinal = !candidate || !card.place || finalModeOk(card, candidate, list.filter((c) => c.id !== card.id));
-        if (candidate && passedFinal) {
-          finalCard = candidate;
-          after = shownText(finalCard);
-          verdict = after === shown ? "kept" : "repaired";
-          why = answer.why || "repaired from the speaker's own words";
-        } else {
-          verdict = "dropped";
-          why = passedPlain ? `${answer.why || "did not read as one complete thing"} (repair would move past the final-mode window)` : (answer.why || "did not read as one complete thing");
-        }
+  // S1: everything from here on — a cached verdict's re-grounding, a fresh answer's repair, `senseCards`,
+  // `finalModeOk` — runs inside one try. Any throw on any single card is no different from the ask itself
+  // failing: the whole call falls back to the cards that already passed the plain rules.
+  let outcomeByRef, kept = 0, repaired = 0, dropped = 0;
+  try {
+    outcomeByRef = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const card = list[i];
+      const shown = shownText(card);
+      const cached = cache[keys[i]];
+      let outcome;
+      if (cached) {
+        // S3b: a cached row stores only the decision (verdict, and for a repair the type/span) — the card
+        // itself is always re-grounded from the words given to THIS call, never returned as a stored object.
+        if (cached.verdict === "dropped") outcome = { verdict: "dropped", why: cached.why };
+        else if (cached.verdict === "kept") outcome = { verdict: "kept", why: cached.why };
+        else outcome = attemptRepair(card, { type: cached.type, from: cached.from, to: cached.to, why: cached.why }, words, allowedFor(card), shown, list);
       } else {
-        verdict = "dropped"; why = answer.why || "did not read as one complete thing";
+        const answer = answers.get(i);
+        if (!answer) outcome = { verdict: "kept", why: "the reader did not flag this card" };
+        else if (answer.reads !== false && answer.fits !== false) outcome = { verdict: "kept", why: answer.why || "reads and fits its type" };
+        else outcome = attemptRepair(card, answer, words, allowedFor(card), shown, list);
+      }
+      if (outcome.verdict === "dropped") dropped++;
+      else if (outcome.verdict === "kept") kept++;
+      else repaired++;
+      const finalCard = outcome.verdict === "dropped" ? null : outcome.verdict === "kept" ? card : outcome.finalCard;
+      outcomeByRef.set(card, { card: finalCard, row: { id: card.id, type: card.type, shown, verdict: outcome.verdict, why: outcome.why, ...(outcome.after ? { after: outcome.after } : {}) } });
+      if (cacheFile && !cached) {
+        const entry = { verdict: outcome.verdict, why: outcome.why };
+        if (outcome.verdict === "repaired") {
+          const range = spokenRange(outcome.finalCard);
+          Object.assign(entry, { type: outcome.finalCard.type, from: range?.from, to: range?.to });
+        }
+        cache[keys[i]] = entry;
       }
     }
-    if (verdict === "dropped") { dropped++; report.push({ id: card.id, type: card.type, shown, verdict, why }); }
-    else {
-      if (verdict === "kept") kept++; else repaired++;
-      resultCards.push(finalCard);
-      report.push({ id: card.id, type: card.type, shown, verdict, why, ...(after ? { after } : {}) });
-    }
-    if (cacheFile) cache[keys[i]] = { id: card.id, type: card.type, shown, verdict, why, ...(after ? { after } : {}), ...(verdict === "dropped" ? {} : { card: finalCard }) };
+  } catch (e) {
+    const msg = String(e?.message || e).split("\n")[0];
+    return finish(keepAll(`unavailable (${msg})`));
   }
-  if (cacheFile) writeJSON(cacheFile, cache);
+  if (cacheFile) {
+    try { writeJSON(cacheFile, cache); }
+    catch (e) { log(`card reader: cache write failed (${String(e?.message || e).split("\n")[0]}); kept the verdicts already made`); }
+  }
   const secs = ((Date.now() - start) / 1000).toFixed(1);
   log(`card reader: read ${list.length} card${list.length === 1 ? "" : "s"}, kept ${kept}, repaired ${repaired}, dropped ${dropped} in ${secs} s`);
-  return merge({ cards: resultCards, report });
+  return finish(outcomeByRef);
 }

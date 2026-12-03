@@ -96,7 +96,8 @@ test("unavailable model keeps every card unchanged and says so", async (t) => {
   const whole = card("rule", "rule", 5, 12, "pro-0");
   const fragment = card("key-insight", "insight", 1, 3, "pro-1");
   const { cards, report } = await coldReadCards([whole, fragment], WORDS, { workDir, available: () => false, ask: async () => { throw new Error("should not ask"); } });
-  assert.deepEqual(cards, [whole, fragment]);
+  // S4: ordered by start time, not input order — fragment (word 1) starts before whole (word 5).
+  assert.deepEqual(cards, [fragment, whole]);
   assert.ok(report.every((r) => r.verdict === "kept"));
 });
 
@@ -131,16 +132,93 @@ test("the cache is reused on a second call: no second ask", async (t) => {
   assert.ok(fs.existsSync(path.join(workDir, "card-reader.json")));
 });
 
-test("a repaired card is cached with its before and after words", async (t) => {
+test("a repaired card's report carries its before and after words; the cache stores only the decision", async (t) => {
   const workDir = temp(t);
   const fragment = card("key-insight", "insight", 1, 3, "pro-1");
-  await coldReadCards([fragment], WORDS, {
+  const { report } = await coldReadCards([fragment], WORDS, {
     workDir, available: () => true,
     ask: async () => JSON.stringify({ cards: [{ id: "c0", reads: false, fits: true, from: 0, to: 4, why: "cut mid-clause" }] }),
   });
+  assert.equal(report[0].verdict, "repaired");
+  assert.equal(report[0].shown, '"quit before the"');
+  assert.equal(report[0].after, '"People quit before the breakthrough."');
+  // S3b: the cache row is the decision only (verdict, the resulting type/span, why) — never the grounded card,
+  // its shown text or its after text, which are always re-derived from the words given to the next call.
   const saved = JSON.parse(fs.readFileSync(path.join(workDir, "card-reader.json"), "utf8"));
   const row = Object.values(saved)[0];
   assert.equal(row.verdict, "repaired");
-  assert.equal(row.shown, '"quit before the"');
-  assert.equal(row.after, '"People quit before the breakthrough."');
+  assert.equal(row.type, "key-insight");
+  assert.equal(row.from, 0);
+  assert.equal(row.to, 4);
+  assert.equal(row.shown, undefined);
+  assert.equal(row.after, undefined);
+  assert.equal(row.card, undefined);
+});
+
+// Independent check of Task 3, S1-S4: the reader must never be able to break an edit, a repair's type must be
+// one the prompt actually offered, a cached verdict is never served across the plan/final boundary, and nothing
+// here may depend on an `id` a plan-time candidate (or a cached row) may not carry.
+test("S1: a reader whose reply makes applyRepair throw keeps the input cards unchanged", async (t) => {
+  const workDir = temp(t);
+  const fragment = card("key-insight", "insight", 1, 3, "pro-1");
+  // Word 0's text is a Symbol: textAt's words.join(" ") throws converting it, deep inside groundCard, when the
+  // repair's span (0-4) is grounded. applyRepair itself never guards against this — the whole per-card pass
+  // must.
+  const corrupted = WORDS.map((w, i) => (i === 0 ? { ...w, text: Symbol("bad") } : w));
+  const { cards, report } = await coldReadCards([fragment], corrupted, {
+    workDir, available: () => true,
+    ask: async () => JSON.stringify({ cards: [{ id: "c0", reads: false, fits: true, from: 0, to: 4, why: "cut mid-clause" }] }),
+  });
+  assert.deepEqual(cards, [fragment]);
+  assert.match(report[0].why, /unavailable/);
+});
+
+test("S1: a cache directory that cannot be written logs it but keeps the verdicts already made", async (t) => {
+  const bogus = fs.mkdtempSync(path.join(os.tmpdir(), "card-reader-")) + "-file";
+  fs.writeFileSync(bogus, "not a directory"); // workDir itself is a plain file; writeJSON's mkdirSync must fail
+  t.after(() => fs.rmSync(bogus, { force: true }));
+  const whole = card("rule", "rule", 5, 12, "pro-0");
+  const { cards, report } = await coldReadCards([whole], WORDS, {
+    workDir: bogus, available: () => true,
+    ask: async () => JSON.stringify({ cards: [{ id: "c0", reads: true, fits: true }] }),
+  });
+  assert.deepEqual(cards, [whole]);
+  assert.equal(report[0].verdict, "kept");
+});
+
+test("S2: a repair's type must be the card's own or one of the allowed types; anything else falls back to a span-only repair", async (t) => {
+  const workDir = temp(t);
+  const fragment = card("key-insight", "insight", 1, 3, "pro-1");
+  const { cards, report } = await coldReadCards([fragment], WORDS, {
+    workDir, available: () => true,
+    // "big-word" is a real root type, but not on key-insight's allowed list (not a SINGLE_LINE_TYPES member) —
+    // the suggestion is ignored and the span-only repair keeps the card's own type.
+    ask: async () => JSON.stringify({ cards: [{ id: "c0", reads: false, fits: true, type: "big-word", from: 0, to: 4, why: "cut mid-clause" }] }),
+  });
+  assert.equal(cards[0]?.type, "key-insight");
+  assert.equal(report[0].verdict, "repaired");
+});
+
+test("S3a: a plan-time verdict is never reused once the same card is read again already placed", async (t) => {
+  const workDir = temp(t);
+  const whole = card("rule", "rule", 5, 12, "pro-0"); // no .place: plan-time pass
+  let askCount = 0;
+  const ask = async () => { askCount++; return JSON.stringify({ cards: [{ id: "c0", reads: true, fits: true }] }); };
+  await coldReadCards([whole], WORDS, { workDir, available: () => true, ask });
+  assert.equal(askCount, 1);
+  const placed = { ...whole, place: { slot: "upper", x: 0, y: 0, w: 10, h: 10 } }; // same card, now final-mode
+  await coldReadCards([placed], WORDS, { workDir, available: () => true, ask });
+  assert.equal(askCount, 2, "the final-mode pass asked fresh instead of reusing the plan-time cache entry");
+});
+
+test("S4: cards with no id are still ordered by start time, and the report still carries one row each", async (t) => {
+  const workDir = temp(t);
+  const whole = card("rule", "rule", 5, 12, "pro-0"); delete whole.id;
+  const fragment = card("key-insight", "insight", 1, 3, "pro-1"); delete fragment.id;
+  const { cards, report } = await coldReadCards([whole, fragment], WORDS, {
+    workDir, available: () => true,
+    ask: async () => JSON.stringify({ cards: [{ id: "c0", reads: true, fits: true }, { id: "c1", reads: true, fits: true }] }),
+  });
+  assert.deepEqual(cards.map((c) => c.start), [fragment.start, whole.start]);
+  assert.equal(report.length, 2);
 });

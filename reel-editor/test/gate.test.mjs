@@ -312,6 +312,23 @@ test("planFixes runs the card check on pro cards", () => {
   assert.deepEqual(again.applied.filter((line) => /^card sense: (dropped|repaired|tidied)/.test(line)), [], "a fixed plan's cards check clean");
 });
 
+// S5 (independent check of Task 3): a broken card check must not hold a reel. A null track entry alongside a
+// card the plain rules drop makes checkPlanCards itself throw (not a single card's own judging, which is
+// guarded inside senseCards already) while rebuilding plan.audio.tracks.
+test("planFixes survives a checkPlanCards that throws: the plan stands, one applied line says so", () => {
+  const words = "That part felt totally crazy, honestly. Volume always beats skill.".split(" ").map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.25 }));
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,": dropped by the plain rules
+  const plan = {
+    words, proGraphics: [{ ...emphasis, id: "pro-0" }],
+    audio: { tracks: [null] }, // malformed: checkPlanCards throws reading its eventId once pro-0 is dropped
+  };
+  const { plan: fixed, applied } = planFixes(plan);
+  assert.deepEqual(fixed.proGraphics, plan.proGraphics, "the plan is left exactly as it was");
+  assert.deepEqual(fixed.audio, plan.audio);
+  assert.equal(applied.length, 1);
+  assert.match(applied[0], /^card sense: skipped \(/);
+});
+
 test("autoCta shows the card for the offer the client names last, from when it is named to the end", () => {
   const words = "I invite you to join me for the Business Builder Bootcamp starting in January with me".split(" ").map((text, i) => ({ text, start: 14 + i * 0.5, end: 14 + i * 0.5 + 0.4 }));
   const keywords = [{ say: ["retreat"], text: "Comment RETREAT" }, { say: ["bootcamp", "business builder"], text: "Comment BOOTCAMP" }];

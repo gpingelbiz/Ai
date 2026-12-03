@@ -353,12 +353,28 @@ export function proCardRange(card) {
 
 /** Sense-check (the plain rules, card-sense.mjs/card-check.mjs) and review an already-GROUNDED batch of cards,
  * one report row per input card, in order. A dynamic import keeps pro.mjs from statically importing
- * card-check.mjs, which itself imports pro.mjs. */
+ * card-check.mjs, which itself imports pro.mjs.
+ * S1 (independent check of Task 3): this feeds the plan's FIRST round of cards directly — unlike the refill
+ * round inside makeProGraphics, nothing wrapped this in a try, so a throw from `senseCards` or from `review`
+ * (the cold reader) escaped and broke the whole edit. A throw from `senseCards` itself keeps the grounded
+ * candidates exactly as given (nothing has judged them yet); a throw from `review` keeps what the plain rules
+ * already judged, skipping only the reader. */
 async function senseReview(groundedCards, words, { workDir, duration, review }) {
   const { senseCards } = await import("./card-check.mjs");
-  const { cards, report } = senseCards(groundedCards, words, { mode: "plan" });
-  const { cards: reviewed } = await review(cards, { words, workDir, duration });
-  return { cards: reviewed, report };
+  let cards, report;
+  try {
+    ({ cards, report } = senseCards(groundedCards, words, { mode: "plan" }));
+  } catch (e) {
+    log(`pro cards: card check skipped (${String(e.message).split("\n")[0]})`);
+    return { cards: groundedCards, report: [] };
+  }
+  try {
+    const { cards: reviewed } = await review(cards, { words, workDir, duration });
+    return { cards: reviewed, report };
+  } catch (e) {
+    log(`pro cards: card check skipped (${String(e.message).split("\n")[0]})`);
+    return { cards, report };
+  }
 }
 
 export async function makeProGraphics({ workDir, words, groups = [], duration, hook, force = false, ask = claudeText, available = hasClaude, graphics = [], picks = null, review = async (cards) => ({ cards, report: [] }), refill = true }) {

@@ -34,6 +34,24 @@ test("makeProGraphics drops or repairs bad direction picks with an injected ask"
   assert.equal(overlays[0].type, "stat", JSON.stringify(overlays));
 });
 
+// S1 (independent check of Task 3): the FIRST round's own sense-and-review step (senseReview, about line 389)
+// had no try unlike the refill round below it — a throw from `review` (the cold reader) there escaped
+// makeProGraphics and would have broken the whole edit, with nothing to fall back to.
+test("S1: a review that throws on the first call keeps whatever the plain rules already passed", async (t) => {
+  const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
+  const workDir = temp(t);
+  const direction = [{ type: "weight-emphasis", word: { from: 4, to: 4 } }, { type: "stat", valueRange: { from: 8, to: 8 }, labelRange: { from: 9, to: 9 } }];
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, refill: false, available: () => true,
+    ask: async () => JSON.stringify({ overlays: direction }),
+    review: async () => { throw new Error("review blew up on the first round"); },
+  });
+  // "crazy," still failed the plain rules (senseCards ran fine); the stat, which the plain rules already kept,
+  // stands even though the reader never got a chance to run on it.
+  assert.equal(overlays.length, 1, JSON.stringify(overlays));
+  assert.equal(overlays[0].type, "stat", JSON.stringify(overlays));
+});
+
 test("a bare reel asks once more with the rejected list", async (t) => {
   const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
   const workDir = temp(t);
