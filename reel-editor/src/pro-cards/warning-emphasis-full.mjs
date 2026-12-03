@@ -111,7 +111,7 @@ export const CARDS = {
   },
   "big-word": {
     family: "payoff",
-    hint: "one short spoken word deserves a single Anton slam in clear headroom above Greg",
+    hint: "the one word a sentence turns on, written alone in clear headroom above Greg; never a word followed by a comma, after the/a/my, or one that needs the rest of its sentence",
     slots: {
       word: { kind: "spoken", maxChars: 9, width: 560, size: 128, maxLines: 1 },
     },
@@ -145,7 +145,7 @@ export const CARDS = {
   },
   arrow: {
     family: "emphasis",
-    hint: "Greg explicitly directs attention with a short spoken phrase such as this part right here",
+    hint: 'Greg points at a thing on screen and names it; the label must name that thing (never only "over here" or "look at this")',
     slots: {
       label: { kind: "spoken", maxChars: 32, width: 520, size: 44, maxLines: 2 },
     },

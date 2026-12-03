@@ -33,7 +33,9 @@ import { makeStructure } from "./chapters.mjs";
 import { composeProject } from "./compose.mjs";
 import { restyleGlow } from "./glow.mjs";
 import { boldEnabled, restyleBold } from "./bold.mjs";
-import { makeProGraphics, attachProWordMarks, placeProGraphics, proSoundCues, proCaptionBand, resolveProCollisions, applyCaptionSwaps } from "./pro.mjs";
+import { makeProGraphics, attachProWordMarks, placeProGraphics, proSoundCues, proCaptionBand, resolveProCollisions, applyCaptionSwaps, groundProOverlay, refillPrompt, proCardRange, budgetProOverlays, dropFragments, fitHolds, findProCollisions, PRO_MIN_CARDS } from "./pro.mjs";
+import { claudeText, firstJSON, hasClaude } from "./claude.mjs";
+import { checkPlanCards } from "./card-check.mjs";
 import { speakerTimeline } from "./group.mjs";
 
 import { holdForSplit, planBrollOpen } from "./broll.mjs";
@@ -323,8 +325,144 @@ export async function renderProject(workDir, opts = {}, deps = {}) {
 }
 
 
-/** Retry only the missing lanes of a saved plan, including hand-edited build projects. */
-async function replanMaster(workDir, plan, ids, deps) {
+/**
+ * Picks pro teaching cards for a saved plan, either from scratch (`deps.mode` left at its default "full") or by
+ * keeping whatever cards already pass the final check and asking for more only where the reel is still short
+ * (`deps.mode === "refill"`). Returns `{ proGraphics, captions, report }`; `report` rows say kept, tidied,
+ * repaired, dropped (refill mode only, from the final check) or added (a refill card that made it in).
+ * `deps.ask` / `deps.available` default to Claude; `deps.detectFaces` and `deps.review` pass straight through to
+ * card placement and `makeProGraphics`.
+ */
+export async function replanProCards(workDir, plan, deps = {}) {
+  const { style, video, hook, canvas } = plan;
+  const groups = plan.proCaptionSource || plan.lines || plan.captions || [];
+  const dimensions = { W: canvas.width, H: canvas.height };
+  const footage = path.resolve(workDir, video.src);
+  const sameShape = !video.width || !video.height || Math.abs(video.width / video.height - canvas.width / canvas.height) < 0.02;
+  const detect = async (file, times) => {
+    const detection = await (deps.detectFaces || detectFaces)(file, times);
+    return sameShape ? detection : plan.reframe?.length ? reframeDetection(detection, plan.reframe, video, canvas) : null;
+  };
+  const duration = video.duration;
+  const hookEnd = hook ? hook.start + hook.duration : 2.6;
+  const swap = style.captions?.pro;
+  const ask = deps.ask || claudeText, available = deps.available || hasClaude;
+  const review = deps.review || (async (cards) => ({ cards, report: [] }));
+
+  // Place a batch of grounded, budgeted cards exactly as the full-replan flow below always has: mark, place,
+  // resolve collisions, then re-mark against whatever the collision pass and any caption-swap left standing.
+  const placeBatch = async (cards, existingCaptions, placeOpts = {}) => {
+    const marked = attachProWordMarks(cards, existingCaptions);
+    const placed = await placeProGraphics(marked.filter((g) => !plan.stitchScenes || fitSceneWindow(g, plan.stitchScenes)), {
+      ...dimensions, video: footage, detect,
+      framingAt: (t) => sceneAt(plan.stitchFaces || [], t)?.framing || plan.framing,
+      zoomAt: (a, b) => zoomDuring(plan.zooms, a, b) * driftDuring(plan.motion?.drift || [], a, b),
+      ...proCaptionBand(existingCaptions, dimensions), ...placeOpts,
+    });
+    const kept = resolveProCollisions(placed, { ...dimensions, captions: swap ? applyCaptionSwaps(placed, existingCaptions).groups : existingCaptions, hook }).kept;
+    return swap ? applyCaptionSwaps(kept, existingCaptions) : { cards: kept, groups: existingCaptions };
+  };
+
+  if (deps.mode === "refill") {
+    const { plan: checked, report: checkReport } = checkPlanCards(plan);
+    const checkedKept = checked.proGraphics || [];
+    const report = checkReport.map((r) => ({ id: r.id, type: r.type, status: r.status }));
+    const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
+    const short = checkedKept.filter((c) => c.type !== "wordMark").length < target;
+    if (!short || !plan.words?.length) {
+      return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report, asked: false, answered: false };
+    }
+    const rejected = checkReport.filter((r) => r.status === "dropped").map((r) => {
+      const original = (plan.proGraphics || []).find((c) => c.id === r.id);
+      const range = original && proCardRange(original);
+      return range && { ...range, type: r.type, reason: r.reasons?.[0] || "did not make sense" };
+    }).filter(Boolean);
+    const takenRanges = checkedKept.filter((c) => c.type !== "wordMark").map(proCardRange).filter(Boolean);
+    let more = [];
+    // L: every refill logs one line and saves the same numbers beside the plan, in card-refill.json — a timeout
+    // or an unavailable model is logged (and saved) differently from "answered with nothing usable", so M can
+    // read exactly where candidates were lost without re-running anything.
+    let info;
+    if (!available()) {
+      info = { status: "unavailable", candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+      log(`pro refill: unavailable; kept the ${checkedKept.filter((c) => c.type !== "wordMark").length} card(s) that already passed`);
+    } else {
+      try {
+        const reply = firstJSON(await ask(refillPrompt(plan.words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
+        // Q: "answered" means a direction with an overlays array came back — a reply that parses but carries
+        // nothing of that shape is no better than one that failed to parse at all.
+        if (!Array.isArray(reply.overlays)) throw new Error("reply had no overlays array");
+        more = reply.overlays;
+      } catch (e) {
+        const reason = String(e.message).split("\n")[0];
+        warn(`pro refill: ${reason}`);
+        info = { status: "failed", reason, candidates: 0, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+        log(`pro refill: ask failed (${reason}); kept the ${checkedKept.filter((c) => c.type !== "wordMark").length} card(s) that already passed`);
+      }
+    }
+    const captionsNow = checked.captions || plan.captions || groups;
+    // P: nothing past this point — grounding, the sense check, `review`, the budget step or placement — may
+    // ever escape replanProCards; a throw just means the refill is skipped and the kept cards stand as they are.
+    let safeNew = [];
+    try {
+      const grounded = more.map((p) => groundProOverlay(p, plan.words, { groups })).filter(Boolean);
+      const { senseCards } = await import("./card-check.mjs");
+      const { cards: sensed, report: sensedReport } = senseCards(grounded, plan.words, { mode: "plan" });
+      const { cards: reviewed } = await review(sensed, { words: plan.words, workDir, duration });
+      const ready = fitHolds(dropFragments(reviewed, plan.words), plan.words);
+      const addedBudgeted = budgetProOverlays(ready, { duration, hookEnd, existing: checkedKept });
+      // New cards never use the floor rescue (minCards: 0): a caption swap would reindex the caption groups the
+      // kept cards' own word marks already point into, and the kept cards' placement must not change.
+      const placedNewRaw = addedBudgeted.length
+        ? (await placeBatch(addedBudgeted, captionsNow, { minCards: 0 })).cards
+        : [];
+      // A new card may never bump a kept one: checked one at a time, in time order, against kept plus whatever
+      // new cards already got in, so a collision always drops the new card, never a kept one.
+      for (const c of [...placedNewRaw].sort((a, b) => a.start - b.start)) {
+        const hits = findProCollisions({ cards: [...checkedKept, ...safeNew, c], captions: captionsNow, hook, ...dimensions }).filter((h) => h.a === c.id || h.b === c.id);
+        if (!hits.length) safeNew.push(c);
+      }
+      if (!info) {
+        const sensedDropped = sensedReport.filter((r) => r.status === "dropped").map((r) => ({ type: r.type, reason: r.reasons[0] || "did not make sense" }));
+        info = { status: "answered", candidates: more.length, grounded: grounded.length, sensedKept: sensed.length, sensedDropped, budgeted: addedBudgeted.length, placed: safeNew.length };
+        log(`pro refill: answered — ${more.length} candidate(s), ${grounded.length} grounded, ${sensed.length} passed sense (${sensedDropped.length} dropped), ${addedBudgeted.length} survived the budget step, ${safeNew.length} placed`);
+      }
+    } catch (e) {
+      safeNew = [];
+      log(`pro cards: refill skipped (${String(e.message).split("\n")[0]})`);
+      if (!info) info = { status: "answered", candidates: more.length, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
+    }
+    writeJSON(path.join(workDir, "card-refill.json"), info);
+    const finalCards = attachProWordMarks([...checkedKept, ...safeNew].sort((a, b) => a.start - b.start), captionsNow);
+    const addedReport = safeNew.map((c) => ({ id: c.id, type: c.type, status: "added" }));
+    return { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport], asked: info.status !== "unavailable", answered: info.status === "answered" };
+  }
+
+  // Full mode: ask fresh for the whole reel, as this always has (now via replanProCards instead of inline).
+  // L/J: wrap `ask` only to notice whether makeProGraphics's own first-round and internal-refill asks were
+  // attempted and succeeded; makeProGraphics logs and saves its own refill numbers in pro-graphics.json already.
+  // Q: "succeeded" means the reply parsed into a direction with an overlays array — the same test makeProGraphics
+  // itself applies — not just that the ask() call did not throw; a malformed or empty reply is not an answer.
+  let asked = false, answered = false;
+  const trackedAsk = async (...args) => {
+    asked = true;
+    const reply = await ask(...args);
+    try { if (Array.isArray(firstJSON(reply, { lenient: true }).overlays)) answered = true; } catch {}
+    return reply;
+  };
+  const captions = style.captions?.enabled === false ? [] : groups;
+  const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask: trackedAsk, review, ...deps.proDirection, force: true });
+  const final = await placeBatch(overlays, captions);
+  return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, report: [], asked, answered };
+}
+
+/**
+ * Retry only the missing lanes of a saved plan, including hand-edited build projects. Returns
+ * `{ plan: <changed plan, or null>, cardFloor: { asked, answered } | null }` — `cardFloor` is set only when
+ * `ids` asked for "card-floor"; `asked`/`answered` come straight from `replanProCards` (J), so the master check
+ * can tell "the model was asked and answered, whatever survived" from "no answer came back".
+ */
+export async function replanMaster(workDir, plan, ids, deps) {
   const { style, video, hook, cta, canvas } = plan;
   const next = { ...plan };
   const groups = plan.proCaptionSource || plan.lines || plan.captions || [];
@@ -336,27 +474,18 @@ async function replanMaster(workDir, plan, ids, deps) {
     return sameShape ? detection : plan.reframe?.length ? reframeDetection(detection, plan.reframe, video, canvas) : null;
   };
   let changed = false;
+  let cardFloor = null;
   if (ids.includes("card-floor") && plan.words?.length) {
-    const overlays = await makeProGraphics({
-      workDir, words: plan.words, groups, duration: video.duration, hook,
-      available: hasCodex, ask: (prompt, options) => codexExec(prompt, { cwd: workDir, ...options }),
-      ...deps.proDirection, force: true,
+    const result = await replanProCards(workDir, plan, {
+      available: deps.available || hasCodex, ask: deps.ask || ((prompt, options) => codexExec(prompt, { cwd: workDir, ...options })),
+      detectFaces: deps.detectFaces, proDirection: deps.proDirection,
+      mode: (plan.proGraphics || []).length ? "refill" : "full",
     });
-    const captions = style.captions?.enabled === false ? [] : groups;
-    const marked = attachProWordMarks(overlays, captions);
-    const placed = await placeProGraphics(marked.filter((g) => !plan.stitchScenes || fitSceneWindow(g, plan.stitchScenes)), {
-      ...dimensions, video: footage, detect,
-      framingAt: (t) => sceneAt(plan.stitchFaces || [], t)?.framing || plan.framing,
-      zoomAt: (a, b) => zoomDuring(plan.zooms, a, b) * driftDuring(plan.motion?.drift || [], a, b),
-      ...proCaptionBand(captions, dimensions),
-    });
-    const swap = style.captions?.pro;
-    const kept = resolveProCollisions(placed, { ...dimensions, captions: swap ? applyCaptionSwaps(placed, captions).groups : captions, hook }).kept;
+    cardFloor = { asked: result.asked, answered: result.answered };
     const count = (cards) => (cards || []).filter((c) => c.type !== "wordMark").length;
-    if (count(kept) > count(plan.proGraphics)) {
-      const final = swap ? applyCaptionSwaps(kept, captions) : { cards: kept, groups: captions };
-      next.proGraphics = attachProWordMarks(final.cards, final.groups);
-      next.captions = final.groups;
+    if (count(result.proGraphics) > count(plan.proGraphics)) {
+      next.proGraphics = result.proGraphics;
+      next.captions = result.captions;
       changed = true;
     }
   }
@@ -386,7 +515,7 @@ async function replanMaster(workDir, plan, ids, deps) {
       changed = true;
     }
   }
-  return changed ? next : null;
+  return { plan: changed ? next : null, cardFloor };
 }
 
 export async function checkProject(workDir, { fix = false, video, preflight, opts = {}, deps = {}, onPreflight } = {}) {
