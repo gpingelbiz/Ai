@@ -378,18 +378,44 @@ export async function replanProCards(workDir, plan, deps = {}) {
 
   if (deps.mode === "refill") {
     const { plan: checked, report: checkReport } = checkPlanCards(plan);
-    const checkedKept = checked.proGraphics || [];
-    const report = checkReport.map((r) => ({ id: r.id, type: r.type, status: r.status }));
+    let checkedKept = checked.proGraphics || [];
+    let report = checkReport.map((r) => ({ id: r.id, type: r.type, status: r.status }));
+    let readerRejected = [];
+    // Item A: given a reader, it reads every card the plain rules already kept, not only the fresh candidates
+    // below. A kept card it rejects is repaired only inside the plain rules plus the same final-mode window/size/
+    // collision limits Task 1 already enforces on a placed card — coldReadCards applies those itself whenever the
+    // card it is given carries a `.place`, which every one of these already does — or it is dropped; the refill
+    // then fills whatever gap that leaves exactly as it already does. Without a reader (deps.review unset)
+    // nothing here changes, so the master check's own floor replan (which never passes one) stays untouched.
+    // P: a throw here is no different from the refill's own grounding/sense/review/budget pass below — it must
+    // never escape replanProCards, so a reader that blows up just means the kept cards stand as the plain check
+    // already left them.
+    if (deps.review) {
+      try {
+        const beforeReader = checkedKept;
+        const { cards: readKept, report: readerReport } = await deps.review(checkedKept, { words: plan.words, workDir, duration });
+        const verdictById = new Map(readerReport.map((r) => [r.id, r]));
+        report = report.map((r) => { const v = verdictById.get(r.id); return v && v.verdict !== "kept" ? { ...r, status: v.verdict } : r; });
+        readerRejected = readerReport.filter((r) => r.verdict === "dropped").map((r) => {
+          const original = beforeReader.find((c) => c.id === r.id);
+          const range = original && proCardRange(original);
+          return range && { ...range, type: r.type, reason: r.why || "did not read as one complete thing" };
+        }).filter(Boolean);
+        checkedKept = readKept;
+      } catch (e) {
+        log(`pro cards: cold reader on the kept cards skipped (${String(e.message).split("\n")[0]})`);
+      }
+    }
     const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
     const short = checkedKept.filter((c) => c.type !== "wordMark").length < target;
     if (!short || !plan.words?.length) {
       return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report, asked: false, answered: false };
     }
-    const rejected = checkReport.filter((r) => r.status === "dropped").map((r) => {
+    const rejected = [...checkReport.filter((r) => r.status === "dropped").map((r) => {
       const original = (plan.proGraphics || []).find((c) => c.id === r.id);
       const range = original && proCardRange(original);
       return range && { ...range, type: r.type, reason: r.reasons?.[0] || "did not make sense" };
-    }).filter(Boolean);
+    }).filter(Boolean), ...readerRejected];
     const takenRanges = checkedKept.filter((c) => c.type !== "wordMark").map(proCardRange).filter(Boolean);
     let more = [];
     // L: every refill logs one line and saves the same numbers beside the plan, in card-refill.json — a timeout

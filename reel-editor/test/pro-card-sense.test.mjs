@@ -147,3 +147,41 @@ test("Q: a full-mode replan whose ask returns text that is not JSON leaves card-
   assert.equal(result.asked, true, "the model was asked");
   assert.equal(result.answered, false, "a reply with no JSON in it is not an answer, so card-floor would still block");
 });
+
+// Task 3, item A: refill mode hands every kept card to a reader too, not only the fresh candidates.
+test("replanProCards' refill mode reads the kept cards with a reader and refills what it drops", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const good2 = { ...groundCard({ rule: { from: 9, to: 16 } }, "rule", words), id: "pro-1", place: { slot: "torso", x: 10, y: 900, w: 100, h: 100 } };
+  const plan = proPlan(workDir, words, { proGraphics: [good1, good2] }); // duration 40 -> target 4, so this is short either way
+
+  // makeProGraphics/replanProCards reuse the same `review` for the refill's own fresh candidates too, so this
+  // records every call rather than the last one.
+  const reviewCalls = [];
+  const review = async (cards) => {
+    reviewCalls.push(cards);
+    return {
+      cards: cards.filter((c) => c.id !== "pro-1"),
+      report: cards.map((c) => c.id === "pro-1"
+        ? { id: c.id, type: c.type, shown: "x", verdict: "dropped", why: "says nothing alone" }
+        : { id: c.id, type: c.type, shown: "x", verdict: "kept", why: "fine" }),
+    };
+  };
+  const prompts = [];
+  const refillReply = JSON.stringify({ overlays: [{ type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  const result = await replanProCards(workDir, plan, {
+    mode: "refill", available: () => true, detectFaces: faceStub, review,
+    ask: async (prompt) => { prompts.push(prompt); return refillReply; },
+  });
+
+  const keptCardsCall = reviewCalls.find((cards) => cards.some((c) => c.id === "pro-1"));
+  assert.equal(keptCardsCall?.length, 2, "both kept cards are handed to the reader, not only new candidates");
+  assert.ok(!result.proGraphics.some((c) => c.id === "pro-1"), "the card the reader dropped is gone");
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"), "the card the reader kept stays");
+  assert.equal(result.report.find((r) => r.id === "pro-1")?.status, "dropped");
+  assert.match(prompts[0], /9-16 rule: says nothing alone/, "the refill ask is told what the reader lost, not only what the plain check lost");
+});

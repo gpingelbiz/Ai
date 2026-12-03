@@ -48,3 +48,30 @@ test("cards: no cards leaves the reel without any", async (t) => {
   assert.deepEqual(res.allCards, []);
   assert.deepEqual(res.allGraphics.filter((g) => g.type !== "progress"), []);
 });
+
+test("cards: the pro look passes a cold-reader review into makeProGraphics, REEL_CARD_READER=0 passes none", async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), "edit-cards-pro-"));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true }));
+  const calls = [];
+  const svc = {
+    detectFaces: async (video, times) => ({ frames: times.map((t) => ({ t, faces: [{ x: 0.35, y: 0.16, w: 0.3, h: 0.2 }] })) }),
+    makePremise: async () => null, makeTimeLabels: async () => [], makeCutout: async () => null, makeStructure: async () => null,
+    makeGraphics: async () => [], makeEvidence: async () => [],
+    makeProGraphics: async (opts) => { calls.push(opts); return []; },
+  };
+  const preset = loadPreset("pingel-pro");
+  preset.hook.enabled = true;
+  const base = { cleanMeta, cleanScenes: null, cleanWords, cuts: { segments: [{ start: 0, end: 9 }] }, dict: {}, duration: 9, opts: { hook: "Your win bar is set too high" }, preset, svc, videoSrc: "/tmp/clean.mp4", workDir };
+  const ch = await captionsHookStep({ ...base, name: "t", requestedCredits: [], review: null });
+  const run = () => cardsStep({ ...base, ...ch, scriptPath: null, words: cleanWords });
+
+  await run();
+  assert.equal(calls.length, 1);
+  assert.equal(typeof calls[0].review, "function", "the cold reader is wired in by default for the pro look");
+
+  const saved = process.env.REEL_CARD_READER;
+  process.env.REEL_CARD_READER = "0";
+  try { await run(); } finally { if (saved === undefined) delete process.env.REEL_CARD_READER; else process.env.REEL_CARD_READER = saved; }
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].review, undefined, "REEL_CARD_READER=0 passes no review");
+});
