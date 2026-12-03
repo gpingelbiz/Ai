@@ -132,7 +132,7 @@ test("the cache is reused on a second call: no second ask", async (t) => {
   assert.ok(fs.existsSync(path.join(workDir, "card-reader.json")));
 });
 
-test("a repaired card's report carries its before and after words; the cache stores only the decision", async (t) => {
+test("a repaired card's report carries its before and after words; the cache stores the decision, never the card", async (t) => {
   const workDir = temp(t);
   const fragment = card("key-insight", "insight", 1, 3, "pro-1");
   const { report } = await coldReadCards([fragment], WORDS, {
@@ -142,16 +142,17 @@ test("a repaired card's report carries its before and after words; the cache sto
   assert.equal(report[0].verdict, "repaired");
   assert.equal(report[0].shown, '"quit before the"');
   assert.equal(report[0].after, '"People quit before the breakthrough."');
-  // S3b: the cache row is the decision only (verdict, the resulting type/span, why) — never the grounded card,
-  // its shown text or its after text, which are always re-derived from the words given to the next call.
+  // S3b: the cache row is the decision (verdict, the resulting type/span, why) plus plain display text kept
+  // only for a reader of card-reader.json (REPLAN.md, item B) — never the grounded card object itself, which
+  // is always re-derived from the words given to the next call, not read back from here.
   const saved = JSON.parse(fs.readFileSync(path.join(workDir, "card-reader.json"), "utf8"));
   const row = Object.values(saved)[0];
   assert.equal(row.verdict, "repaired");
   assert.equal(row.type, "key-insight");
   assert.equal(row.from, 0);
   assert.equal(row.to, 4);
-  assert.equal(row.shown, undefined);
-  assert.equal(row.after, undefined);
+  assert.equal(row.shown, '"quit before the"');
+  assert.equal(row.after, '"People quit before the breakthrough."');
   assert.equal(row.card, undefined);
 });
 

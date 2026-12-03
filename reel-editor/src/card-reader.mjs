@@ -324,10 +324,14 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
       const finalCard = outcome.verdict === "dropped" ? null : outcome.verdict === "kept" ? card : outcome.finalCard;
       outcomeByRef.set(card, { card: finalCard, row: { id: card.id, type: card.type, shown, verdict: outcome.verdict, why: outcome.why, ...(outcome.after ? { after: outcome.after } : {}) } });
       if (cacheFile && !cached) {
-        const entry = { verdict: outcome.verdict, why: outcome.why };
+        // S3b: the decision (verdict, and for a repair the type/span to reground from) is what makes a later
+        // call behave the same way without asking again — `shown`/`after` are plain display text, kept here
+        // only so a reader of card-reader.json (REPLAN.md, item B) sees real words instead of recomputing them
+        // itself; neither is ever read back as, or in place of, the card.
+        const entry = { verdict: outcome.verdict, why: outcome.why, shown, type: card.type };
         if (outcome.verdict === "repaired") {
           const range = spokenRange(outcome.finalCard);
-          Object.assign(entry, { type: outcome.finalCard.type, from: range?.from, to: range?.to });
+          Object.assign(entry, { type: outcome.finalCard.type, from: range?.from, to: range?.to, after: outcome.after });
         }
         cache[keys[i]] = entry;
       }
