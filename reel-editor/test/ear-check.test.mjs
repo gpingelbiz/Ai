@@ -151,14 +151,18 @@ const IMG_3058_WORDS = [
 
 test("earFindings: stretched-word — the IMG_3058 'out' straddling its silence cut, both sides, real data", () => {
   const findings = earFindings([IMG_3058_WINDOW], IMG_3058_HEARD, IMG_3058_WORDS, { removed: [IMG_3058_CUT] });
-  assert.equal(findings.length, 1, `expected only the merged finding, got ${JSON.stringify(findings)}`);
-  const f = findings[0];
-  assert.equal(f.kind, "stretched-word");
+  // The merged stretched-word finding is added ALONGSIDE the clipped-onset/clipped-tail pair it came from, not
+  // instead of them — so a cut whose full span cannot be confirmed still has its own edges to fall back on.
+  assert.equal(findings.length, 3, `expected the onset/tail pair plus the merged finding, got ${JSON.stringify(findings)}`);
+  const f = findings.find((x) => x.kind === "stretched-word");
+  assert.ok(f, "a stretched-word finding is present");
   assert.equal(f.text, "out");
   assert.equal(f.cut, IMG_3058_CUT);
   assert.equal(f.heardStart, 20.22);
   assert.equal(f.heardEnd, 21.44);
   assert.equal(f.at, 20.67); // (20.3 + 21.04) / 2
+  assert.ok(findings.some((x) => x.kind === "clipped-onset" && x.at === 21.04), "the onset finding is still there");
+  assert.ok(findings.some((x) => x.kind === "clipped-tail" && x.at === 20.3), "the tail finding is still there");
 });
 
 test("earFindings: a different word on each side of the cut is not a stretched word", () => {
@@ -253,6 +257,33 @@ test("applyEarFixes: stretched-word removes the whole cut (real IMG_3058 'out' d
   assert.equal(fixed.segments[0].start, 0);
   assert.equal(fixed.segments[0].end, 30);
   assert.deepEqual(fixed.removed, [], "the cut itself is gone, not just moved");
+});
+
+test("applyEarFixes: the fallback — when only the clipped-tail side of a pair is confirmed, the tail still nudges outward on its own", () => {
+  // earCheckStep hands applyEarFixes only the findings reconcileFindings kept; here that is just the clipped-tail
+  // (the stretched-word pairing and the clipped-onset side did not confirm against an isolated hearing). The tail
+  // still gets its own fix, at most 0.4 s, exactly as if the pairing had never run.
+  const cuts = { segments: [{ start: 0, end: 20.3 }, { start: 21.04, end: 30 }], removed: [IMG_3058_CUT], words: [] };
+  const tailOnly = { kind: "clipped-tail", at: 20.3, text: "out", cut: IMG_3058_CUT, heardStart: 20.22, heardEnd: 21.44 };
+  const { cuts: fixed, fixed: fx, flagged } = applyEarFixes(cuts, [tailOnly], [], 30, []);
+  assert.equal(fx.length, 1);
+  assert.equal(fx[0].kind, "clipped-tail");
+  assert.equal(flagged.length, 0);
+  assert.equal(fixed.segments.length, 2, "the cut stays in place; only the edge moved");
+  assert.ok(Math.abs(fixed.segments[0].end - 20.7) < 0.02, `expected close to 20.7 (the 0.4 s cap), got ${fixed.segments[0].end}`);
+  assert.ok(Math.abs(fixed.segments[1].start - 21.04) < 0.02, `the far side is untouched (frame-snapped close to 21.04), got ${fixed.segments[1].start}`);
+});
+
+test("applyEarFixes: stretched-word is tried first — once it succeeds, a leftover onset/tail for the same cut is dropped, not flagged", () => {
+  const cuts = { segments: [{ start: 0, end: 20.3 }, { start: 21.04, end: 30 }], removed: [IMG_3058_CUT], words: [] };
+  const stretched = { kind: "stretched-word", at: 20.67, text: "out", cut: IMG_3058_CUT, heardStart: 20.22, heardEnd: 21.44 };
+  const tail = { kind: "clipped-tail", at: 20.3, text: "out", cut: IMG_3058_CUT, heardStart: 20.22, heardEnd: 21.44 };
+  const onset = { kind: "clipped-onset", at: 21.04, text: "out", cut: IMG_3058_CUT, heardStart: 20.22, heardEnd: 21.44 };
+  // Findings in their natural earFindings order: onset and tail first, the merged pairing appended after.
+  const { cuts: fixedCuts, fixed, flagged } = applyEarFixes(cuts, [onset, tail, stretched], [], 30, []);
+  assert.deepEqual(fixed.map((f) => f.kind), ["stretched-word"]);
+  assert.equal(flagged.length, 0, "the now-moot onset/tail attempts are dropped, not reported as flagged");
+  assert.equal(fixedCuts.segments.length, 1);
 });
 
 test("applyEarFixes: a stretched-word cut with another kept piece in the way is flagged, not fixed", () => {

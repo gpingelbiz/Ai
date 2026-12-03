@@ -175,10 +175,12 @@ test("ear check step: a drawn-out word spanning a short silence cut removes the 
   assert.equal(saved.pre.flagged.length, 0);
 });
 
-test("ear check step: a drawn-out word the isolated hearing only confirms part of stays flagged, cut left in place", async (t) => {
+test("ear check step: a drawn-out word the isolated hearing only confirms part of falls back to the plain tail nudge", async (t) => {
   const { workDir, input } = setup(t);
   const cuts = { segments: [{ start: 0, end: 3 }, { start: 3.5, end: 20 }], removed: [{ start: 3, end: 3.5, reason: "silence" }], words: [] };
-  const words = [{ text: "Hi", start: 2.5, end: 2.9 }, { text: "out", start: 3, end: 3.1, drop: "silence" }, { text: "there", start: 4.0, end: 4.3 }];
+  // The transcript's own "out" ends exactly where the cut starts (3), same shape as the real IMG_3058 data: the
+  // drop never reaches past the segment edge, so it cannot block the tail's own fix below.
+  const words = [{ text: "Hi", start: 2.5, end: 2.9 }, { text: "out", start: 2.9, end: 3.0, drop: "silence" }, { text: "there", start: 4.0, end: 4.3 }];
   const preset = loadPreset("pingel-brand");
   // This fixture has only one gap, so the packed call and the isolated re-check both get exactly one window;
   // tell them apart by call order (packed first), not by window count.
@@ -193,11 +195,17 @@ test("ear check step: a drawn-out word the isolated hearing only confirms part o
   };
   const { cuts: fixedCuts } = await earCheckStep({ cuts, cutsOn: true, dict: { terms: [] }, input, meta: { duration: 20, fps: 30, hasAudio: true }, opts: {}, preset, sourceScenes: null, svc, words, workDir });
   assert.equal(calls, 2, "the packed hearing, plus one isolated re-check");
-  assert.equal(fixedCuts.segments.length, 2, "the cut is left in place: the isolated hearing did not agree the word spans it");
+  // The merged pair never confirms across the whole gap (the isolated hearing only shows the tail), so the cut
+  // itself is left in place — but the tail side, confirmed on its own, still gets the plain per-edge nudge,
+  // exactly as it would have before the stretched-word pairing existed.
+  assert.equal(fixedCuts.segments.length, 2, "the cut stays; only the left edge moves");
+  assert.ok(Math.abs(fixedCuts.segments[0].end - 3.4) < 0.02, `expected the tail nudge close to 3.4, got ${fixedCuts.segments[0].end}`);
+  assert.ok(Math.abs(fixedCuts.segments[1].start - 3.5) < 0.02, "the far side is untouched");
   const saved = readJSON(path.join(workDir, "earcheck.json"));
-  assert.equal(saved.pre.fixed.length, 0);
-  assert.equal(saved.pre.flagged.length, 1);
-  assert.equal(saved.pre.flagged[0].kind, "stretched-word");
+  assert.equal(saved.pre.fixed.length, 1);
+  assert.equal(saved.pre.fixed[0].kind, "clipped-tail");
+  assert.equal(saved.pre.flagged.length, 2, "the unconfirmed onset and the unconfirmed stretched-word note both survive");
+  assert.deepEqual(saved.pre.flagged.map((f) => f.kind).sort(), ["clipped-onset", "stretched-word"]);
 });
 
 test("ear check step: the cache means the engine is asked only once across two runs on the same source", async (t) => {

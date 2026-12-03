@@ -84,9 +84,10 @@ export function earWindows(cuts, words, duration, settings = {}) {
  * - `clipped-onset` / `clipped-tail`: a heard word's sound crosses a cut edge, so the render will clip its start or
  *   end (`heardStart`/`heardEnd` carry the real span; `cut` is the exact `cuts.removed` entry it crosses).
  * - `stretched-word`: the same heard word sits on both sides of one short (≤1.2 s) silence or breath cut — a
- *   drawn-out word ("coming ouuut of the trees") the silence cutter split down the middle, not a real gap. Replaces
- *   the `clipped-onset`/`clipped-tail` pair that would otherwise fire for it; `heardStart`/`heardEnd` cover the
- *   whole heard span, `cut` the entry to remove outright.
+ *   drawn-out word ("coming ouuut of the trees") the silence cutter split down the middle, not a real gap. Added
+ *   alongside the `clipped-onset`/`clipped-tail` pair it is built from (not instead of them), so `applyEarFixes`
+ *   can remove the whole cut when the pair confirms as one, or fall back to nudging either edge on its own when it
+ *   does not; `heardStart`/`heardEnd` cover the whole heard span, `cut` the entry to remove outright.
  * - `cut-word`: a heard word that sits entirely inside a cut and has no match anywhere in the main transcript's
  *   words over that window — a real word the cut would remove that was never on the page.
  * - `caption-missing`: a heard word inside kept footage with no match in the main transcript over that window.
@@ -132,9 +133,10 @@ export function earFindings(windows, heard, words, cuts) {
 /**
  * A drawn-out word can straddle a short silence cut: the same word heard as a clipped tail on one side and a
  * clipped onset on the other. When the cut is a plain pause (≤1.2 s, reason "silence" or "breath" — never a
- * retake or false-start cut) and both sides name the same word, the pair becomes one `stretched-word` finding
- * instead, so `applyEarFixes` removes the whole cut rather than nudging one edge by itself. At most one pairing
- * per cut (a cut has one join).
+ * retake or false-start cut) and both sides name the same word, one `stretched-word` finding is added for the
+ * pair — the original `clipped-onset`/`clipped-tail` findings stay too, so a cut whose full span cannot be
+ * confirmed still falls back to fixing either edge on its own, exactly as it would without the pairing
+ * (`applyEarFixes` tries `stretched-word` first). At most one pairing per cut (a cut has one join).
  */
 function pairStretchedWords(findings) {
   const byCut = new Map();
@@ -143,26 +145,24 @@ function pairStretchedWords(findings) {
     if (!byCut.has(f.cut)) byCut.set(f.cut, []);
     byCut.get(f.cut).push(f);
   }
-  const paired = new Set();
   const stretched = [];
   for (const [cut, list] of byCut) {
     if (cut.end - cut.start > 1.2 || (cut.reason !== "silence" && cut.reason !== "breath")) continue;
     const tails = list.filter((f) => f.kind === "clipped-tail");
-    const onsets = list.filter((f) => f.kind === "clipped-onset" && !paired.has(f));
+    const onsets = list.filter((f) => f.kind === "clipped-onset");
+    const used = new Set();
     for (const tail of tails) {
-      if (paired.has(tail)) continue;
-      const onset = onsets.find((o) => !paired.has(o) && norm(o.text) === norm(tail.text));
+      const onset = onsets.find((o) => !used.has(o) && norm(o.text) === norm(tail.text));
       if (!onset) continue;
-      paired.add(tail);
-      paired.add(onset);
+      used.add(onset);
       stretched.push({
         kind: "stretched-word", at: r3((cut.start + cut.end) / 2), window: tail.window, text: tail.text, cut,
         heardStart: r3(Math.min(tail.heardStart, onset.heardStart)), heardEnd: r3(Math.max(tail.heardEnd, onset.heardEnd)),
       });
-      break;
+      break; // one pairing per cut is enough; a cut only has one join
     }
   }
-  return [...findings.filter((f) => !paired.has(f)), ...stretched];
+  return [...findings, ...stretched];
 }
 
 /**
@@ -190,9 +190,12 @@ export function reconcileFindings(findings, isolatedByWindow, { tolerance = 0.2 
  *   word, another heard word, or (via the caller's clipped `words`/`heard`) a scene boundary.
  * - `merged-retake` is cut out with `removeRanges(..., "ear-retake")` only (its heard span, by construction, is
  *   already away from its window's edges — the same `EDGE_IGNORE` filter `earFindings` applied).
- * - `stretched-word` removes the whole cut (merging the two segments it sits between) instead of nudging either
- *   edge, but only when the cut sits flush between two kept segments with nothing else between them and does not
- *   reach across a `sceneBoundaries` entry; otherwise it is flagged like an unfixable onset/tail.
+ * - `stretched-word` is tried first, before any other finding: it removes the whole cut (merging the two
+ *   segments it sits between) instead of nudging either edge, but only when the cut sits flush between two kept
+ *   segments with nothing else between them and does not reach across a `sceneBoundaries` entry. When it is not
+ *   fixed (not reconciled, or the cut does not sit flush), it is flagged — and the `clipped-onset`/`clipped-tail`
+ *   findings for the very same join, if they came through reconciled too, still get their own chance right after,
+ *   each nudging its own edge independently, exactly as if the pairing had never run.
  * - Everything else (`cut-word`, `caption-missing`, an unfixable onset/tail) is flagged, not fixed.
  * Segment edges are re-snapped to frames and the words a merged-retake fix removed are marked `drop: "ear-retake"`
  * in the returned `cuts.words` (a stretched-word fix drops no word — it keeps the one it was about to clip).
@@ -201,8 +204,10 @@ export function applyEarFixes(cuts, findings, words, duration, heard = [], { fps
   const segs = (cuts.segments || []).map((s) => ({ ...s }));
   const fixed = [], flagged = [], retakeSpans = [], stretchedCuts = [];
   const otherHeard = (exceptStart, exceptEnd) => (heard || []).filter((w) => !(Math.abs(w.start - exceptStart) < 1e-3 && Math.abs(w.end - exceptEnd) < 1e-3));
+  // stretched-word first: a cut it resolves outright should never also be nudged as a leftover onset/tail.
+  const ordered = [...(findings || []).filter((f) => f.kind === "stretched-word"), ...(findings || []).filter((f) => f.kind !== "stretched-word")];
 
-  for (const f of findings || []) {
+  for (const f of ordered) {
     if (f.kind === "stretched-word") {
       const i = segs.findIndex((s) => Math.abs(s.end - f.cut.start) < 1e-3);
       const next = i >= 0 ? segs[i + 1] : null;
@@ -239,6 +244,9 @@ export function applyEarFixes(cuts, findings, words, duration, heard = [], { fps
       flagged.push(f);
     }
   }
+  // A cut the stretched-word fix already removed leaves nothing for its own clipped-onset/tail to nudge; drop
+  // the leftover "could not find that edge" noise they would otherwise add to flagged for the same join.
+  const resolvedFlagged = stretchedCuts.length ? flagged.filter((f) => !(f.cut && stretchedCuts.includes(f.cut))) : flagged;
   let next = { ...cuts, segments: snapSegments(segs, fps, duration) };
   if (stretchedCuts.length) next.removed = (next.removed || []).filter((r) => !stretchedCuts.includes(r));
   if (retakeSpans.length) {
@@ -251,7 +259,7 @@ export function applyEarFixes(cuts, findings, words, duration, heard = [], { fps
     const hit = retakeSpans.find((r) => w.start >= r.start - 1e-3 && w.end <= r.end + 1e-3);
     return hit ? { ...w, drop: "ear-retake" } : w;
   });
-  return { cuts: next, fixed, flagged };
+  return { cuts: next, fixed, flagged: resolvedFlagged };
 }
 
 /**
