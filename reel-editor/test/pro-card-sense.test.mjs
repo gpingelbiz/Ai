@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { makeProGraphics, proPrompt, refillPrompt, groundCard } from "../src/pro.mjs";
 import { replanProCards } from "../src/pipeline.mjs";
+import { checkPlanCards } from "../src/card-check.mjs";
 
 const wordsAt = (text, start = 3, step = 0.3) => text.split(" ").map((text, i) => ({ text, start: +(start + i * step).toFixed(3), end: +(start + i * step + 0.25).toFixed(3) }));
 const temp = (t) => { const root = fs.mkdtempSync(path.join(os.tmpdir(), "pro-card-sense-")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; };
@@ -313,6 +314,22 @@ test("Task 4: a throwing fresh pick keeps the refill result", async (t) => {
   const nonMark = result.proGraphics.filter((c) => c.type !== "wordMark");
   assert.equal(nonMark.length, 1, JSON.stringify(result));
   assert.ok(result.proGraphics.some((c) => c.id === "pro-0"));
+});
+
+test("a card check that throws inside the refill keeps the plan's cards and the refill goes on", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const lone = { ...groundCard({ word: { from: 2, to: 2 } }, "weight-emphasis", words), id: "pro-1" }; // dropped by the plain rules
+  const plan = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 10, fps: 30 }, proGraphics: [good1, lone] });
+  plan.audio = { tracks: [null] }; // with a card dropped, the sound-cue rebuild in checkPlanCards throws on this
+  assert.throws(() => checkPlanCards(plan));
+  const ask = async () => JSON.stringify({ overlays: [] });
+  const result = await replanProCards(workDir, plan, { mode: "refill", available: () => true, ask, detectFaces: faceStub });
+  assert.ok(result.proGraphics.some((c) => c.id === "pro-0"), JSON.stringify(result));
 });
 
 test("Task 4: a plan with no existing cards (full mode) is unaffected by the fallback", async (t) => {

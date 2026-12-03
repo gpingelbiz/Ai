@@ -402,7 +402,11 @@ export async function replanProCards(workDir, plan, deps = {}) {
   const fullAddedReport = (cards) => cards.filter((c) => c.type !== "wordMark").map((c) => ({ id: c.id, type: c.type, status: "added" }));
 
   if (deps.mode === "refill") {
-    const { plan: checked, report: checkReport } = checkPlanCards(plan);
+    // A broken card check never stops the refill: the plan's cards stand as they are and the refill goes on.
+    let checkedRun;
+    try { checkedRun = checkPlanCards(plan); }
+    catch (e) { log(`pro cards: card check skipped (${String(e.message).split("\n")[0]})`); checkedRun = { plan, report: [] }; }
+    const { plan: checked, report: checkReport } = checkedRun;
     let checkedKept = checked.proGraphics || [];
     let report = checkReport.map((r) => ({ id: r.id, type: r.type, status: r.status }));
     let readerRejected = [];
