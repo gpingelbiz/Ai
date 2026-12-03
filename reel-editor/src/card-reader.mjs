@@ -194,9 +194,27 @@ function withTimeout(promise, ms, message) {
  * (the ones that already passed the plain rules) and logs it — never half-applies an answer it could not finish
  * reading.
  */
+// E.3 tuning (item-E proof on the four known-weak reels): a wordMark underlines one word inside a caption that
+// is already fully on screen — it is never its own "card" a viewer reads alone, so judging it by "does this say
+// one complete thing" is the wrong standard (the plain rules' own "weak underline" check already owns its
+// quality). A built-in `label` card is a short heading the planner writes, never spoken — "Decisions already
+// made" in the plan says these stay as they are, the same as any other label-kind slot. Neither type is sent to
+// the reader; both are kept untouched.
+const READER_EXEMPT = new Set(["wordMark", "label"]);
+
 export async function coldReadCards(cards, words, { workDir, ask = claudeText, available = hasClaude, timeoutMs = 120000 } = {}) {
-  const list = cards || [];
-  if (!list.length) return { cards: list, report: [] };
+  const all = cards || [];
+  if (!all.length) return { cards: all, report: [] };
+  const exempt = all.filter((c) => READER_EXEMPT.has(c.type));
+  const exemptReport = exempt.map((c) => ({ id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: "not read: not a card a viewer reads alone" }));
+  const merge = ({ cards: readCards, report: readReport }) => {
+    const byId = new Map(all.map((c, i) => [c.id, i]));
+    const cardsOut = [...readCards, ...exempt].sort((a, b) => (byId.get(a.id) ?? 0) - (byId.get(b.id) ?? 0));
+    const reportOut = [...readReport, ...exemptReport].sort((a, b) => (byId.get(a.id) ?? 0) - (byId.get(b.id) ?? 0));
+    return { cards: cardsOut, report: reportOut };
+  };
+  const list = all.filter((c) => !READER_EXEMPT.has(c.type));
+  if (!list.length) return { cards: all, report: exemptReport };
   const cacheFile = workDir ? path.join(workDir, "card-reader.json") : null;
   let cache = {};
   if (cacheFile) { try { cache = JSON.parse(fs.readFileSync(cacheFile, "utf8")) || {}; } catch {} }
@@ -205,7 +223,7 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
     log(`card reader: ${reason}; kept the ${list.length} card${list.length === 1 ? "" : "s"} that passed the plain rules`);
     return { cards: list, report: list.map((c, i) => ({ id: c.id, type: c.type, shown: shownText(c), verdict: "kept", why: reason })) };
   };
-  if (!available()) return keep("unavailable (no model available)");
+  if (!available()) return merge(keep("unavailable (no model available)"));
 
   const pending = list.map((c, i) => ({ card: c, index: i, key: keys[i] })).filter(({ key }) => !cache[key]);
   let answers = new Map(); // index -> raw model answer ({reads, fits, type, from, to, why}) or null (not mentioned)
@@ -219,7 +237,7 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
       if (!Array.isArray(reply?.cards)) throw new Error("bad JSON: no cards array in the reply");
     } catch (e) {
       const msg = String(e?.message || e).split("\n")[0];
-      return keep(`unavailable (${msg})`);
+      return merge(keep(`unavailable (${msg})`));
     }
     for (let i = 0; i < pending.length; i++) {
       const found = reply.cards.find((r) => r?.id === `c${i}`);
@@ -282,5 +300,5 @@ export async function coldReadCards(cards, words, { workDir, ask = claudeText, a
   if (cacheFile) writeJSON(cacheFile, cache);
   const secs = ((Date.now() - start) / 1000).toFixed(1);
   log(`card reader: read ${list.length} card${list.length === 1 ? "" : "s"}, kept ${kept}, repaired ${repaired}, dropped ${dropped} in ${secs} s`);
-  return { cards: resultCards, report };
+  return merge({ cards: resultCards, report });
 }
