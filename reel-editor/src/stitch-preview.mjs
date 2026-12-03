@@ -43,14 +43,34 @@ export function previewRows(index, timeline) {
   });
 }
 
-export function orderText(rows, notes = []) {
+const timeOf = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, "0")}`;
+
+/** "Lines said more than once": one row per line with a second take, so Greg can see what the picker did and
+ * override it. Nothing is written here when every line had only one take. */
+function takesText(lines = []) {
+  if (!lines.length) return "";
+  const rows = lines.map((l) => {
+    const said = l.takes.map((t) => `${t.clip} at ${timeOf(t.at)}`).join(", ");
+    if (l.dropped) return `${l.id}. left out. Said in ${said}.`;
+    if (l.keepAll) return `${l.id}. every take kept. Said in ${said}.`;
+    const why = l.reason.includes("later") ? "later take" : l.reason.includes("cleanest") ? "cleanest take" : l.reason.includes("chosen") ? "your choice" : l.reason;
+    const others = l.takes.filter((t) => t.clip !== l.pick.clip || t.at !== l.pick.at);
+    return `${l.id}. used ${l.pick.clip} at ${timeOf(l.pick.at)} (${why}).${others.length ? ` Also ${others.map((t) => `${t.clip} at ${timeOf(t.at)}`).join(", ")}` : ""}`;
+  });
+  return "\nLines said more than once\n" + rows.join("\n")
+    + "\n\nTo use another take, write L2=1 in Takes.txt in this folder (the number after L is the line, the number"
+    + " after = is the clip). Write L2=all to keep every take, L2=drop to leave it out, or just \"all\" to turn"
+    + " picking off. Saving it redoes the reel.\n";
+}
+
+export function orderText(rows, notes = [], lines = []) {
   return rows.map((r) => `${r.number}. ${r.name}\nPlace ${r.place}   ${r.duration.toFixed(2)} seconds kept\n${r.omitted ? "Repeated take left out" : r.words || "No speech"}\n`).join("\n")
-    + "\nWrong order? Rename the clips 1, 2, 3 and it redoes the reel.\n" + (notes.length ? "\n" + notes.join("\n") + "\n" : "");
+    + "\nWrong order? Rename the clips 1, 2, 3 and it redoes the reel.\n" + (notes.length ? "\n" + notes.join("\n") + "\n" : "") + takesText(lines);
 }
 
 export async function writeStitchPreview(index, timeline, folder, dir, { execute = run, swift = swiftTool } = {}) {
   const rows = previewRows(index, timeline), scratch = ensureDir(path.join(dir, "preview")), drawtext = await hasDrawtext(execute);
-  fs.writeFileSync(path.join(folder, "Order.txt"), orderText(rows, timeline.notes));
+  fs.writeFileSync(path.join(folder, "Order.txt"), orderText(rows, timeline.notes, timeline.lines));
   writeJSON(path.join(dir, "preview.json"), rows);
   fs.copyFileSync(path.join(PKG_ROOT, "assets/fonts/Inter.ttf"), path.join(scratch, "font.ttf"));
   for (const row of rows) {

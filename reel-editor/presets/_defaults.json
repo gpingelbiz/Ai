@@ -2,6 +2,11 @@
   "name": "default",
   "brandFile": null,
   "canvas": "auto",
+  "stitch": {
+    "takes": {
+      "enabled": true
+    }
+  },
   "transcribe": {
     "engine": "auto",
     "model": "large-v3-turbo",

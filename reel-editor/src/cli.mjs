@@ -31,8 +31,10 @@ Usage
   reel speaker approve <folder> --version v --by "Client name"   record explicit client approval
   reel speaker deliver <folder> --version v                  copy the approved files
   reel speaker status <folder>                              show progress and next step
-  reel stitch <folder|clips...> [--order file] [--preset ...] [edit options]
-                                    ordered clips into one reel, with an order sheet and scene joins
+  reel stitch <folder|clips...> [--order file] [--preset ...] [--use L3=2] [--drop L5] [edit options]
+                                    ordered clips into one reel, with an order sheet and scene joins; a line said
+                                    in more than one clip keeps its best take (stitch.takes.enabled; Takes.txt in
+                                    the folder, or --use/--drop for just this run, picks another)
   reel edit <video> [options]       transcribe -> cut silence/bad takes -> captions, hook, zooms -> render
   reel edit <video> --proof-first <file> [--opener-seconds 2] [options]
                                     render the edit and a matched proof-first variant, then print both paths
@@ -423,7 +425,7 @@ export async function main(argv, deps = {}) {
       return speakerMain(rest);
     }
     case "stitch": {
-      const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, order: { type: "string" }, "no-deliver": { type: "boolean" } });
+      const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, order: { type: "string" }, "no-deliver": { type: "boolean" }, use: { type: "string", multiple: true }, drop: { type: "string", multiple: true } });
       if (opts.help || !positionals.length) return console.log(USAGE);
       const { runStitch } = await import("./stitch.mjs");
       try {

@@ -6,7 +6,8 @@ import { loadPreset, mergeOverrides, loadDictionary } from "./presets.mjs";
 import { recordOrder, clipFiles, explicitOrder, stitchVideo } from "./stitch-order.mjs";
 import { sourceCacheKey } from "./speaker-index.mjs";
 import { indexStitch } from "./stitch-index.mjs";
-import { planStitch, stitchScenes } from "./stitch-plan.mjs";
+import { stitchScenes } from "./stitch-plan.mjs";
+import { planStitch, parseTakes } from "./stitch-takes.mjs";
 import { compileStitch } from "./stitch-master.mjs";
 import { writeStitchPreview } from "./stitch-preview.mjs";
 import { ensureDir, writeJSON, readJSON, slug, log } from "./util.mjs";
@@ -52,7 +53,7 @@ export function deliverStitch(result, folder, { root = process.env.REEL_WATCH_RO
   }
   fs.writeFileSync(count, String(n));
   fs.copyFileSync(result.output, path.join(dest, `${result.plan?.name || "Stitch"}.mp4`));
-  for (const name of ["Order.txt", "Order - check this.jpg"]) fs.copyFileSync(path.join(folder, name), path.join(dest, name));
+  for (const name of ["Order.txt", "Order - check this.jpg", "Takes.txt"]) if (fs.existsSync(path.join(folder, name))) fs.copyFileSync(path.join(folder, name), path.join(dest, name));
   if (fs.existsSync(path.join(result.workDir, "caption.txt"))) fs.copyFileSync(path.join(result.workDir, "caption.txt"), path.join(dest, "caption.txt"));
   return dest;
 }
@@ -74,8 +75,16 @@ export async function runStitch(inputs, opts = {}, deps = {}) {
   try { index = await (deps.index || indexStitch)(intake.files, dir, settings, deps); }
   catch (error) { writeJSON(path.join(dir, "index-error.json"), { clip: error.clip, message: error.message }); hold([`${error.clip ? path.basename(error.clip) : "A clip"} could not be read or checked. Check that it plays on this Mac. See the stitch work folder for details.`]); }
   verifyStitchSnapshot(intake.files, snapshot);
-  const timeline = planStitch(index);
+  const takesFile = path.join(intake.folder, "Takes.txt");
+  const fileTakes = fs.existsSync(takesFile) ? parseTakes(fs.readFileSync(takesFile, "utf8")) : { overrides: {}, all: false };
+  const toId = (s) => `L${String(s).replace(/^l/i, "")}`;
+  const cliOverrides = { ...Object.fromEntries((opts.use || []).map((s) => { const [id, value] = s.split("="); return [toId(id), value]; })), ...Object.fromEntries((opts.drop || []).map((id) => [toId(id), "drop"])) };
+  // CLI --use/--drop win for this run only; Takes.txt (read above) is never rewritten here.
+  const hasCli = (opts.use?.length || 0) + (opts.drop?.length || 0) > 0;
+  const takes = hasCli ? { overrides: { ...fileTakes.overrides, ...cliOverrides }, all: false } : fileTakes;
+  const timeline = planStitch(index, { enabled: !!preset.stitch?.takes?.enabled, overrides: takes });
   writeJSON(path.join(dir, "timeline.json"), timeline);
+  writeJSON(path.join(dir, "takes.json"), { lines: timeline.lines || [] });
   if (timeline.held.length) hold(timeline.held);
   fs.rmSync(path.join(intake.folder, "why it's held.txt"), { force: true });
   await (deps.preview || writeStitchPreview)(index, timeline, intake.folder, dir, deps);

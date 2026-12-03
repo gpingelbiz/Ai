@@ -1,10 +1,10 @@
 import { findBadTakes } from "./cuts.mjs";
 
-const token = (text) => String(text).toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}']/gu, "");
-const fillers = new Set(["um", "uh", "uhm", "umm", "uhh", "erm", "hmm", "mm", "ah", "er", "mhm"]);
+export const token = (text) => String(text).toLowerCase().replace(/’/g, "'").replace(/[^\p{L}\p{N}']/gu, "");
+export const fillers = new Set(["um", "uh", "uhm", "umm", "uhh", "erm", "hmm", "mm", "ah", "er", "mhm"]);
 const heads = new Set(["ok", "okay", "alright", "go", ...fillers]);
 
-const lcs = (x, y) => {
+export const lcs = (x, y) => {
   let row = new Array(y.length + 1).fill(0);
   for (const t of x) {
     const next = [0];
@@ -13,7 +13,7 @@ const lcs = (x, y) => {
   }
   return row[y.length];
 };
-const facts = (toks) => toks.filter((t) => /\d/.test(t) || ["not", "no", "never", "don't", "can't", "won't", "isn't"].includes(t)).join(" ");
+export const facts = (toks) => toks.filter((t) => /\d/.test(t) || ["not", "no", "never", "don't", "can't", "won't", "isn't"].includes(t)).join(" ");
 
 /** Retakes are rarely word for word. Short lines must match exactly; from six words on, most of the longer
  * attempt's words must appear in order in the other. `facts` says when a number or a "not" changed. */
@@ -53,8 +53,10 @@ export function placeGroups(clips) {
   });
 }
 
-/** Source ranges snap outwards so no retained word loses even part of a frame. */
-export function keptRanges(clip) {
+/** The clip's words, time-filtered and sorted, with the retake cutter's and this module's own drops (cut off
+ * mid-word, filler heads) applied. Shared by keptRanges and the cross-clip best-take picker in stitch-takes.mjs,
+ * which needs the same source words and drop reasons to build its own, finer-grained ranges. */
+export function sourceWords(clip) {
   const duration = clip.duration, words = clip.words.filter((w) => w.start >= 0 && w.start < duration && w.end > w.start).sort((a, b) => a.start - b.start);
   const drop = findBadTakes(words);
   // A recording that stops mid-word leaves "ex-" or "it's-" at the very end: drop it instead of holding the reel.
@@ -73,15 +75,19 @@ export function keptRanges(clip) {
     if (token(w.text) === "go" && next && !/[.!?,]$/.test(w.text) && next.start - w.end < 0.25) break;
     drop[first++] = "filler head";
   }
-  const kept = words.filter((_, i) => !drop[i]);
-  if (!kept.length) return { ranges: [{ in: 0, out: Math.min(120, Math.ceil(duration * 30)) / 30, words: [] }], restarts: drop.filter(Boolean).length, fillers: 0 };
+  return { words, drop, duration };
+}
+
+/** Kept runs from a drop array, padded outward (0.15 s before, 0.35 s after, bounded by the nearest dropped word
+ * on each side) and snapped to whole frames, so no retained word loses even part of a frame. */
+export function rangesFor(words, drop, duration) {
   const runs = [];
   for (let i = 0; i < words.length; i++) {
     if (drop[i]) continue;
     if (i === 0 || drop[i - 1] || !runs.length) runs.push([]);
     runs.at(-1).push(words[i]);
   }
-  const ranges = runs.map((run) => {
+  return runs.map((run) => {
     const start = run[0].start, end = Math.max(...run.map((w) => w.end));
     const before = words.filter((w, i) => drop[i] && w.end <= start).at(-1)?.end ?? 0;
     const after = words.find((w, i) => drop[i] && w.start >= end)?.start ?? duration;
@@ -90,6 +96,13 @@ export function keptRanges(clip) {
     const b = Math.min(Math.ceil(duration * 30), Math.ceil(Math.min(after, end + 0.35) * 30));
     return { in: a / 30, out: b / 30, words: run };
   });
+}
+
+export function keptRanges(clip) {
+  const { words, drop, duration } = sourceWords(clip);
+  const kept = words.filter((_, i) => !drop[i]);
+  if (!kept.length) return { ranges: [{ in: 0, out: Math.min(120, Math.ceil(duration * 30)) / 30, words: [] }], restarts: drop.filter(Boolean).length, fillers: 0 };
+  const ranges = rangesFor(words, drop, duration);
   return { ranges, restarts: drop.filter(Boolean).length, fillers: kept.filter((w) => fillers.has(token(w.text))).length };
 }
 

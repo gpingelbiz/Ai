@@ -7,6 +7,15 @@ import { run, writeJSON, ensureDir } from "./util.mjs";
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** The done-marker identity for a reel folder: the clip order signature, plus the folder's own Takes.txt when it
+ * has one (a saved take choice must redo the reel just like a new or renamed clip would). With no Takes.txt this
+ * is exactly orderSignature, so every marker written before best-take picking existed stays valid. */
+export function stitchSignature(clips, folder) {
+  const base = orderSignature(clips), takesFile = path.join(folder, "Takes.txt");
+  if (!fs.existsSync(takesFile)) return base;
+  return crypto.createHash("sha256").update(`${base}\n${fs.readFileSync(takesFile, "utf8")}`).digest("hex").slice(0, 16);
+}
+
 /** Same admission as wait_clip: two matching stat checks, minimum age and a readable positive duration. */
 export async function waitStitchClip(file, { env = process.env, execute = run, sleep = pause, now = Date.now } = {}) {
   if (env.REEL_WATCH_FAST === "1") return true;
@@ -41,7 +50,7 @@ export async function scanStitch(root, { seen, job, envFile = "", env = process.
     const folderKey = crypto.createHash("sha256").update(folder).digest("hex").slice(0, 16);
     const finished = (signature) => ["done", "failed", "held"].some((s) => fs.existsSync(path.join(seen, `stitch-${folderKey}@${signature}.${s}`)));
     // Unchanged clips already passed the settle checks. Finished folders cost only a stat scan each minute.
-    if (ledger.clips.every((c) => c.key) && finished(orderSignature(ledger.clips))) continue;
+    if (ledger.clips.every((c) => c.key) && finished(stitchSignature(ledger.clips, folder))) continue;
     const snapshot = [];
     let settled = true;
     for (const clip of ledger.clips) {
@@ -57,7 +66,7 @@ export async function scanStitch(root, { seen, job, envFile = "", env = process.
     // A new arrival while other clips were settling resets the quiet window before any job or marker.
     const current = await record(folder, { now: now() });
     if (JSON.stringify(current) !== JSON.stringify(ledger)) continue;
-    const signature = orderSignature(snapshot);
+    const signature = stitchSignature(snapshot, folder);
     if (snapshot.some((c, i) => c.key !== ledger.clips[i].key)) writeJSON(path.join(folder, ".stitch-order.json"), { ...ledger, clips: snapshot.map(({ file, ...clip }) => clip) });
     const marker = path.join(seen, `stitch-${folderKey}@${signature}`);
     if (finished(signature)) continue;
@@ -78,7 +87,7 @@ export async function scanStitch(root, { seen, job, envFile = "", env = process.
     if (status === "done" && folder === root) {
       const used = ensureDir(path.join(root, "Used", `Loose reel ${Math.floor(ledger.lastArrival)} ${signature.slice(0, 8)}`));
       for (const c of snapshot) fs.renameSync(c.file, path.join(used, c.name));
-      for (const name of ["Order.txt", "Order - check this.jpg", ".stitch-order.json"]) if (fs.existsSync(path.join(folder, name))) fs.renameSync(path.join(folder, name), path.join(used, name));
+      for (const name of ["Order.txt", "Order - check this.jpg", ".stitch-order.json", "Takes.txt"]) if (fs.existsSync(path.join(folder, name))) fs.renameSync(path.join(folder, name), path.join(used, name));
       fs.rmSync(manifest, { force: true });
     }
     fs.writeFileSync(`${marker}.${status}`, ""); completed++;
