@@ -7,7 +7,7 @@ import { recordOrder, clipFiles, explicitOrder, stitchVideo } from "./stitch-ord
 import { sourceCacheKey } from "./speaker-index.mjs";
 import { indexStitch } from "./stitch-index.mjs";
 import { stitchScenes } from "./stitch-plan.mjs";
-import { planStitch, parseTakes } from "./stitch-takes.mjs";
+import { planStitch, parseTakes, planLines, audioEnvelope } from "./stitch-takes.mjs";
 import { compileStitch } from "./stitch-master.mjs";
 import { writeStitchPreview } from "./stitch-preview.mjs";
 import { ensureDir, writeJSON, readJSON, slug, log } from "./util.mjs";
@@ -82,7 +82,20 @@ export async function runStitch(inputs, opts = {}, deps = {}) {
   // CLI --use/--drop win for this run only; Takes.txt (read above) is never rewritten here.
   const hasCli = (opts.use?.length || 0) + (opts.drop?.length || 0) > 0;
   const takes = hasCli ? { overrides: { ...fileTakes.overrides, ...cliOverrides }, all: false } : fileTakes;
-  const timeline = planStitch(index, { enabled: !!preset.stitch?.takes?.enabled, overrides: takes });
+  const takesEnabled = !!preset.stitch?.takes?.enabled;
+  // Energy only ever breaks a near-tie between takes of the same line, so a drop with no repeated line (most of
+  // them) never reads a clip's audio for it, and a drop that does only reads the clips a repeated line actually
+  // picks from, never every clip.
+  let envelopes;
+  if (takesEnabled && !takes.all) {
+    const { lines, repeated } = planLines(index, { overrides: takes.overrides || {} });
+    const needKeys = repeated ? new Set(lines.filter((l) => l.takes.length > 1).flatMap((l) => l.takes.map((t) => t.clipKey))) : new Set();
+    if (needKeys.size) {
+      envelopes = {};
+      for (const clip of index) if (needKeys.has(clip.key)) envelopes[clip.key] = await (deps.audioEnvelope || audioEnvelope)(clip.file, clip.key, dir, deps);
+    }
+  }
+  const timeline = planStitch(index, { enabled: takesEnabled, overrides: takes, envelopes });
   writeJSON(path.join(dir, "timeline.json"), timeline);
   writeJSON(path.join(dir, "takes.json"), { lines: timeline.lines || [] });
   if (timeline.held.length) hold(timeline.held);

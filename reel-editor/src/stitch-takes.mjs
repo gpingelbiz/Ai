@@ -14,6 +14,22 @@ const STOPWORDS = new Set(["a", "an", "the", "is", "are", "was", "were", "be", "
 
 const contentTokens = (words) => words.map((w) => token(w.text)).filter((t) => t && !fillers.has(t) && !STOPWORDS.has(t));
 
+// A deliberate callback, named out loud, is never a retake: Greg saying he is about to repeat a line and then
+// doing it three times in the same clip must keep every one of those lines.
+const REPEAT_CUE = /\brepeat (?:that|this|it)\b|\bsay (?:that|it) again\b|\bone more time\b|\blet me say (?:that|this|it) again\b/;
+
+/** True when a repeat cue sits in this clip's own words in roughly the 8 words or 4 s right before `beforeTime`. */
+function repeatCueBefore(sourceWordsArr, beforeTime) {
+  const window = [];
+  for (let i = sourceWordsArr.length - 1; i >= 0 && window.length < 8; i--) {
+    const w = sourceWordsArr[i];
+    if (w.end > beforeTime + 1e-6) continue;
+    if (beforeTime - w.end > 4) break;
+    window.unshift(w);
+  }
+  return REPEAT_CUE.test(window.map((w) => w.text.toLowerCase()).join(" "));
+}
+
 /** A simple multiset overlap: the share of each side's tokens that the other side also has, against the longer side. */
 function shareOf(a, b) {
   if (!a.length && !b.length) return 1;
@@ -46,11 +62,11 @@ export function lineUnits(words) {
   return merged;
 }
 
-/** Two units are the same line when they come from different clips, pass the stitch retake rule (repeatedTake:
- * same place; exact under 6 words; otherwise 70% of the words in order), share at least 60% of their content
- * words, and, for a line under 6 words, the match is either the clip's whole speech or ends a sentence on both
- * sides (so "okay so" at the top of two unrelated clips never counts). */
-export function sameLine(a, b) {
+/** The base match, ignoring any announced repeat: same place; exact under 6 words, otherwise 70% of the words
+ * in order (repeatedTake); at least 60% shared content words; and, for a line under 6 words, the match is either
+ * the clip's whole speech or ends a sentence on both sides (so "okay so" at the top of two unrelated clips never
+ * counts). Kept separate from `sameLine` so a cued line can still be checked for the sheet's note. */
+function coreMatch(a, b) {
   if (a.clipKey === b.clipKey) return false;
   const repeat = repeatedTake({ place: a.place, words: a.words }, { place: b.place, words: b.words });
   if (!repeat) return false;
@@ -60,6 +76,14 @@ export function sameLine(a, b) {
   }
   if (shareOf(contentTokens(a.words), contentTokens(b.words)) < 0.6) return false;
   return repeat;
+}
+
+/** Two units are the same line when they pass the base match (coreMatch) AND neither is part of an announced
+ * repeat (cuedRun): Greg saying he is about to repeat a line and then doing it is never a retake to collapse, so
+ * those lines never group with anything, however closely they match. */
+export function sameLine(a, b) {
+  if (a.cuedRun || b.cuedRun) return false;
+  return coreMatch(a, b);
 }
 
 /** Groups line units in first-appearance order. A group never holds two units from the same clip; a unit joins
@@ -224,13 +248,14 @@ function makeUnit(clip, words, idx, total) {
     recorded: clip.clipIndex,
     confidence: confs.length ? confs.reduce((s, p) => s + p, 0) / confs.length : null,
     restartsInside: restartsInside({ start: words[0].start, end: words.at(-1).end }, clip.sourceDrop, clip.sourceWordsArr),
+    cuedBefore: repeatCueBefore(clip.sourceWordsArr, words[0].start),
   };
 }
 
 /** A clip with no kept words (silent, or everything the retake cutter dropped) never groups with anything;
  * it just holds its place in the scan order with the same up-to-4-second placeholder keptRanges already gives it. */
 function makeSilentUnit(clip) {
-  return { clipKey: clip.key, clipIndex: clip.clipIndex, clipName: clip.name, clipFile: clip.file, place: clip.place, words: [], start: 0, end: 0, index: 0, isOnly: true, silent: true, tokens: [], recorded: clip.clipIndex, confidence: null, restartsInside: 0 };
+  return { clipKey: clip.key, clipIndex: clip.clipIndex, clipName: clip.name, clipFile: clip.file, place: clip.place, words: [], start: 0, end: 0, index: 0, isOnly: true, silent: true, tokens: [], recorded: clip.clipIndex, confidence: null, restartsInside: 0, cuedBefore: false, cuedRun: false };
 }
 
 function lineNote(line) {
@@ -252,17 +277,34 @@ export function planLines(index, opts = {}) {
   const notes = [];
   for (const clip of prepared) if (clip.lowResolution) notes.push(`${clip.name}: The short side is under 720 pixels. An original copy may look clearer.`);
 
+  // Cued notes are kept apart from the rest: they must survive even a "nothing repeated" drop, where planStitch
+  // below returns the plain clip-level timeline untouched rather than rebuilding it from these groups.
+  const cuedNotes = [];
   const allUnits = [];
   for (const clip of prepared) {
     const kept = clip.ranges.flatMap((r) => r.words);
     if (!kept.length) { allUnits.push(makeSilentUnit(clip)); continue; }
     const units = lineUnits(kept);
-    units.forEach((words, idx) => allUnits.push(makeUnit(clip, words, idx, units.length)));
+    // Once a cue is heard, every later line in this same clip is part of the same announced repeat, not just the
+    // one right after it (Greg says it once, then runs the whole loop back). Those lines never group with
+    // anything (sameLine), so nothing here collapses; a cue that would otherwise have matched an earlier clip's
+    // line still earns a one-line note, so the sheet says why both stayed in full.
+    let cuedFrom = false;
+    units.forEach((words, idx) => {
+      const unit = makeUnit(clip, words, idx, units.length);
+      if (unit.cuedBefore) {
+        const match = allUnits.find((seen) => !seen.silent && coreMatch(unit, seen));
+        if (match) cuedNotes.push(`${clip.name}: You said you'd repeat this, so it and ${match.clipName} both play in full.`);
+      }
+      cuedFrom = cuedFrom || unit.cuedBefore;
+      unit.cuedRun = cuedFrom;
+      allUnits.push(unit);
+    });
   }
   const groups = groupLines(allUnits);
   const repeated = groups.some((g) => g.takes.length > 1);
   const lines = pickTakes(groups, opts.overrides || {}, opts.envelopes);
-  return { prepared, notes, lines, repeated };
+  return { prepared, notes, cuedNotes, lines, repeated };
 }
 
 /** Builds the final segment list from picked lines, joining back-to-back picks from the same clip into one
@@ -314,9 +356,13 @@ export function assembleTimeline(prepared, lines, notes) {
  * by calling the plain clip-level planStitch rather than trying to reproduce it a second way. */
 export function planStitch(index, opts = {}) {
   if (!opts.enabled || opts.overrides?.all) return legacyPlanStitch(index);
-  const { prepared, notes, lines, repeated } = planLines(index, { overrides: opts.overrides?.overrides || {}, envelopes: opts.envelopes });
-  if (!repeated) return legacyPlanStitch(index);
+  const { prepared, notes, cuedNotes, lines, repeated } = planLines(index, { overrides: opts.overrides?.overrides || {}, envelopes: opts.envelopes });
+  if (!repeated) {
+    const legacy = legacyPlanStitch(index);
+    return cuedNotes.length ? { ...legacy, notes: [...legacy.notes, ...cuedNotes] } : legacy;
+  }
   const timeline = assembleTimeline(prepared, lines, notes);
+  timeline.notes.push(...cuedNotes);
   timeline.lines = takeTable(lines, prepared);
   return timeline;
 }
