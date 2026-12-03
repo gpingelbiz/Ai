@@ -5,8 +5,8 @@
 import { CARDS } from "./pro-cards/index.mjs";
 import { MARK_STRONG, WEAK_MARK, clean, displayText, endsSentenceAt, judgeCard, roleOf } from "./card-sense.mjs";
 import {
-  PRO_MIN_CARDS, attachProWordMarks, findProCollisions, fitHolds, fitLines, groundCard, groundProOverlay, proSize,
-  proSoundCues,
+  PRO_MIN_CARDS, applyCaptionSwaps, attachProWordMarks, findProCollisions, fitHolds, fitLines, groundCard, groundProOverlay,
+  proSize, proSoundCues, seamCaptions,
 } from "./pro.mjs";
 
 const BUILTIN_TYPES = new Set(["correction", "compare", "steps", "stat", "wordMark", "label"]);
@@ -334,8 +334,20 @@ export function checkPlanCards(plan) {
       .filter((t) => !droppedIds.has(t.eventId))
       .map((t) => (movedIds.has(t.eventId) && cueStart.has(t.eventId) ? { ...t, start: cueStart.get(t.eventId) } : t));
   }
-  const nonMark = cards.filter((c) => c.type !== "wordMark");
+  // A card that stood in for the captions (slot "caption-swap") hid the caption lines under it. When that card is
+  // dropped or moved, the captions are worked out again from the full set (proCaptionSource) for the cards that
+  // are left, so the reel never plays a stretch of speech with no captions and no card.
+  let finalCards = cards, captions = plan.captions;
+  const swapGone = [...droppedIds, ...movedIds].some((id) => before.get(id)?.place?.slot === "caption-swap");
+  if (swapGone && Array.isArray(plan.proCaptionSource) && plan.proCaptionSource.length) {
+    const H = plan.canvas?.height || 1920;
+    const swapped = applyCaptionSwaps(cards, seamCaptions(cards, plan.proCaptionSource, { H }));
+    captions = swapped.groups;
+    finalCards = attachProWordMarks(swapped.cards, captions);
+    applied.push(`card sense: captions put back where a removed card had stood in for them (${(plan.captions || []).length} -> ${captions.length} lines)`);
+  }
+  const nonMark = finalCards.filter((c) => c.type !== "wordMark");
   if (nonMark.length < PRO_MIN_CARDS) applied.push(`card sense: ${nonMark.length} cards left (floor ${PRO_MIN_CARDS}); the master check will replan`);
-  const next = { ...plan, proGraphics: cards, ...(tracks ? { audio: { ...plan.audio, tracks } } : {}) };
+  const next = { ...plan, proGraphics: finalCards, ...(captions !== plan.captions ? { captions } : {}), ...(tracks ? { audio: { ...plan.audio, tracks } } : {}) };
   return { plan: next, applied, problems, report };
 }
