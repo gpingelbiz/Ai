@@ -569,15 +569,41 @@ export function placeProOverlay(overlay, frame, { minScale = PRO_MIN_SCALE, igno
   return best;
 }
 
-/** Captions hidden while a caption-swap card is up, and word marks that would float without them. */
+/**
+ * Captions hidden while a caption-swap card is up, and word marks that would float without them. A caption line that
+ * only partly overlaps the card keeps the words said before the card shows and after it goes, so speech is never
+ * left without a caption or a card. A kept piece shorter than MIN_PIECE seconds is dropped (it would only flash).
+ * Lines without word timings are hidden whole, as before.
+ */
+const MIN_PIECE = 0.3;
+function trimmedLines(lines, keep, fromEnd) {
+  if (!Array.isArray(lines) || !lines.length) return [keep];
+  const rows = fromEnd ? [...lines].reverse() : [...lines];
+  const out = []; let left = keep;
+  for (const n of rows) { if (left <= 0) break; out.push(Math.min(n, left)); left -= n; }
+  return fromEnd ? out.reverse() : out;
+}
+function piece(g, words, start, end, fromEnd) {
+  if (!words.length || end - start < MIN_PIECE) return null;
+  return { ...g, words, text: words.map((w) => w.text).join(" "), start: r3(start), end: r3(end), lines: trimmedLines(g.lines, words.length, fromEnd) };
+}
 export function applyCaptionSwaps(cards, groups) {
   const swaps = cards.filter((c) => c.place?.slot === "caption-swap");
   if (!swaps.length) return { cards, groups };
-  const under = (a, b) => swaps.some((c) => a < c.end && b > c.start);
-  return {
-    groups: groups.filter((g) => !under(g.start, g.end)),
-    cards: cards.filter((c) => c.type !== "wordMark" || !under(c.start, c.end)),
-  };
+  const hits = (a, b) => swaps.filter((c) => a < c.end && b > c.start);
+  const under = (a, b) => hits(a, b).length > 0;
+  const out = [];
+  for (const g of groups) {
+    const over = hits(g.start, g.end);
+    if (!over.length) { out.push(g); continue; }
+    if (!Array.isArray(g.words) || !g.words.length) continue;
+    const from = Math.min(...over.map((c) => c.start)), to = Math.max(...over.map((c) => c.end));
+    const head = piece(g, g.words.filter((w) => w.end <= from), g.start, Math.min(g.end, from), false);
+    const tail = piece(g, g.words.filter((w) => w.start >= to), Math.max(g.start, to), g.end, true);
+    if (head) out.push(head);
+    if (tail) out.push(tail);
+  }
+  return { groups: out, cards: cards.filter((c) => c.type !== "wordMark" || !under(c.start, c.end)) };
 }
 
 /** Measure the entire overlay window in the same transformed coordinate system as the existing frame placer. */

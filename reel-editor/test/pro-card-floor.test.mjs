@@ -37,6 +37,26 @@ test("captions under a swap card are hidden, word marks there are dropped, other
   assert.deepEqual(out.cards.map((c) => c.id), ["q", "w2"]);
 });
 
+test("a caption line that starts before a swap card keeps the words said before the card shows", () => {
+  const w = (text, start, end) => ({ text, start, end });
+  const card = { id: "t", type: "thumbs", start: 19.43, end: 24.7, place: { slot: "caption-swap" } };
+  const line = { start: 18.1, end: 19.9, y: 1248, thought: 4, lines: [2, 2], text: "The point of it's",
+    words: [w("The", 18.1, 18.3), w("point", 18.35, 18.7), w("of", 18.75, 18.9), w("it's", 19.43, 19.9)] };
+  const after = { start: 24.2, end: 25.6, lines: [3], text: "it's the length", words: [w("it's", 24.2, 24.4), w("the", 24.75, 24.9), w("length.", 24.95, 25.6)] };
+  const out = applyCaptionSwaps([card], [line, after]);
+  assert.deepEqual(out.groups.map((g) => g.text), ["The point of", "the length."]);
+  assert.deepEqual(out.groups[0].lines, [2, 1]);
+  assert.equal(out.groups[0].end, 19.43);
+  assert.deepEqual(out.groups[1].lines, [2]);
+  assert.equal(out.groups[1].start, 24.7);
+});
+
+test("a kept piece too short to read is dropped", () => {
+  const card = { id: "t", type: "quote", start: 5, end: 8, place: { slot: "caption-swap" } };
+  const line = { start: 4.9, end: 6, lines: [2], text: "So now", words: [{ text: "So", start: 4.9, end: 4.98 }, { text: "now", start: 5.1, end: 5.4 }] };
+  assert.deepEqual(applyCaptionSwaps([card], [line]).groups, []);
+});
+
 test("no swap cards leaves everything alone", () => {
   const groups = [{ start: 0, end: 1 }];
   assert.equal(applyCaptionSwaps([{ id: "a", type: "quote", start: 0, end: 1, place: { slot: "torso" } }], groups).groups, groups);
