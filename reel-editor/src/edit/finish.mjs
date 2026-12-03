@@ -128,6 +128,12 @@ export async function finishEdit({ allGraphics, audio, behindPlan, broll, cleanM
     log(`master gate: ${gateNow.retry.cutGaps.length} stretch${gateNow.retry.cutGaps.length === 1 ? "" : "es"} with no words over 2 s; editing again with ${gateNow.retry.cutGaps.length === 1 ? "it" : "them"} cut`);
     return runEdit(input, { ...opts, cutGaps: [...(opts.cutGaps || []), ...gateNow.retry.cutGaps], gateRetryGaps: true }, deps);
   }
+  // The ear check's after-render scan confirmed a leftover repeat at a join: edit once more with it cut, the same
+  // way the dead-air retry works. A repeat that survives this one re-edit holds (gate.mjs reads earcheck.json again).
+  if (gateNow?.retry?.earCuts?.length && !opts.noCuts && !opts.gateRetryEar) {
+    log(`master gate: ear check confirmed a leftover repeat; editing again with it cut`);
+    return runEdit(input, { ...opts, earCuts: [...(opts.earCuts || []), ...gateNow.retry.earCuts], gateRetryEar: true }, deps);
+  }
   let cover = null;
   if (preset.cover?.enabled !== false && hook) {
     // Pick an open-eyed, sharp frame that survives the grid crop. Archetypes build a separate cover composition;

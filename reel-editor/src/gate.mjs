@@ -31,6 +31,7 @@ import { checkPlanCards } from "./card-check.mjs";
 import { shownText } from "./textcheck.mjs";
 import { detectFaces } from "./placement.mjs";
 import { SAFE_ZONE } from "./safe-zone.mjs";
+import { earProblems } from "./ear-check.mjs";
 
 // The shared safe zone (src/safe-zone.mjs: Instagram, TikTok and Facebook at 1080x1920): 150 px side strips, the right
 // button column from 35% of the height down, the top bar and the bottom strip. Placement uses the same numbers; the
@@ -955,6 +956,8 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
   problems.push(...captionProblems(plan));
   const air = deadAirProblems(plan, read("cuts.json"));
   problems.push(...air);
+  const ear = earProblems(read("earcheck.json"));
+  problems.push(...ear);
   const cta = ctaProblems(read("cuts.json"));
   problems.push(...cta);
   problems.push(...ctaNotes(plan));
@@ -998,8 +1001,11 @@ export async function runGate(workDir, { round = 0, fixes = [], rules = GATE_RUL
   }
   if (!result) {
     const gaps = air.filter((p) => p.cutSource).map((p) => p.cutSource);
+    const earGaps = ear.filter((p) => p.cutSource).map((p) => p.cutSource);
     const ask = cta.find((p) => p.endAfter);
-    const retry = ask || gaps.length ? { ...(ask ? { endAfter: ask.endAfter } : {}), ...(gaps.length ? { cutGaps: gaps } : {}) } : null;
+    const retry = ask || gaps.length || earGaps.length
+      ? { ...(ask ? { endAfter: ask.endAfter } : {}), ...(gaps.length ? { cutGaps: gaps } : {}), ...(earGaps.length ? { earCuts: earGaps } : {}) }
+      : null;
     result = { verdict: holds.length ? "hold" : "ok", round, problems, fixes, ...(retry ? { retry } : {}) };
   }
   const saved = { verdict: result.verdict, round, fixes: result.fixes, retry: result.retry || null, problems: problems.map(brief), notes: problems.map((p) => `gate-${p.code}: ${p.message}`), times: measured.times, ...(opened ? { opening: opened } : {}) };
