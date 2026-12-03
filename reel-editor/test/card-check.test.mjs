@@ -78,6 +78,30 @@ test("a checked plan checks clean", () => {
   assert.deepEqual(second.plan.proGraphics, first.plan.proGraphics);
 });
 
+test("I: tidied text matches everywhere a kept card keeps its words — slots, phrases and lines", () => {
+  // A registry card (topic-drum, real-world example): its own `.phrases` is a second copy of the same spoken
+  // items, kept separate from `.slots` for timing. Before I, retidy() only wrote the tidied text into `.slots`.
+  const words = say("He tracked booked appointments, and completed conversations, every single week.", 0);
+  const topicDrum = { ...groundCard({ items: [{ from: 2, to: 3 }, { from: 5, to: 6 }] }, "topic-drum", words), id: "pro-0" };
+  assert.ok(topicDrum, "topic-drum grounds");
+  assert.match(topicDrum.slots.items[0].text, /,$/, "fixture starts with its comma still on");
+  const plan = basePlan({ words, proGraphics: [topicDrum] });
+  const result = checkPlanCards(plan);
+  assert.equal(result.plan.proGraphics.length, 1, JSON.stringify(result.report));
+  const kept = result.plan.proGraphics[0];
+  const bad = /[,;:]\s*$/;
+  for (const it of kept.slots.items) {
+    assert.ok(!bad.test(it.text), `slot text "${it.text}" still ends in punctuation`);
+    assert.ok(!bad.test(it.lines.at(-1)), `slot last line "${it.lines.at(-1)}" still ends in punctuation`);
+  }
+  for (const p of kept.phrases) {
+    assert.ok(!bad.test(p.text), `phrase text "${p.text}" still ends in punctuation`);
+    assert.ok(!bad.test(p.lines.at(-1)), `phrase last line "${p.lines.at(-1)}" still ends in punctuation`);
+    const match = kept.slots.items.find((s) => s.from === p.from && s.to === p.to);
+    assert.equal(p.text, match.text, "phrase text must match its slot's tidied text");
+  }
+});
+
 test("a plan without proGraphics comes back unchanged", () => {
   const plan = basePlan({ words: [], graphics: [{ type: "note", text: "classic card" }] });
   const result = checkPlanCards(plan);

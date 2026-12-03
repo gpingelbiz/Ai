@@ -33,7 +33,9 @@ import { makeStructure } from "./chapters.mjs";
 import { composeProject } from "./compose.mjs";
 import { restyleGlow } from "./glow.mjs";
 import { boldEnabled, restyleBold } from "./bold.mjs";
-import { makeProGraphics, attachProWordMarks, placeProGraphics, proSoundCues, proCaptionBand, resolveProCollisions, applyCaptionSwaps } from "./pro.mjs";
+import { makeProGraphics, attachProWordMarks, placeProGraphics, proSoundCues, proCaptionBand, resolveProCollisions, applyCaptionSwaps, groundProOverlay, refillPrompt, proCardRange, budgetProOverlays, dropFragments, fitHolds, findProCollisions, PRO_MIN_CARDS } from "./pro.mjs";
+import { claudeText, firstJSON, hasClaude } from "./claude.mjs";
+import { checkPlanCards } from "./card-check.mjs";
 import { speakerTimeline } from "./group.mjs";
 
 import { holdForSplit, planBrollOpen } from "./broll.mjs";
@@ -323,6 +325,97 @@ export async function renderProject(workDir, opts = {}, deps = {}) {
 }
 
 
+/**
+ * Picks pro teaching cards for a saved plan, either from scratch (`deps.mode` left at its default "full") or by
+ * keeping whatever cards already pass the final check and asking for more only where the reel is still short
+ * (`deps.mode === "refill"`). Returns `{ proGraphics, captions, report }`; `report` rows say kept, tidied,
+ * repaired, dropped (refill mode only, from the final check) or added (a refill card that made it in).
+ * `deps.ask` / `deps.available` default to Claude; `deps.detectFaces` and `deps.review` pass straight through to
+ * card placement and `makeProGraphics`.
+ */
+export async function replanProCards(workDir, plan, deps = {}) {
+  const { style, video, hook, canvas } = plan;
+  const groups = plan.proCaptionSource || plan.lines || plan.captions || [];
+  const dimensions = { W: canvas.width, H: canvas.height };
+  const footage = path.resolve(workDir, video.src);
+  const sameShape = !video.width || !video.height || Math.abs(video.width / video.height - canvas.width / canvas.height) < 0.02;
+  const detect = async (file, times) => {
+    const detection = await (deps.detectFaces || detectFaces)(file, times);
+    return sameShape ? detection : plan.reframe?.length ? reframeDetection(detection, plan.reframe, video, canvas) : null;
+  };
+  const duration = video.duration;
+  const hookEnd = hook ? hook.start + hook.duration : 2.6;
+  const swap = style.captions?.pro;
+  const ask = deps.ask || claudeText, available = deps.available || hasClaude;
+  const review = deps.review || (async (cards) => ({ cards, report: [] }));
+
+  // Place a batch of grounded, budgeted cards exactly as the full-replan flow below always has: mark, place,
+  // resolve collisions, then re-mark against whatever the collision pass and any caption-swap left standing.
+  const placeBatch = async (cards, existingCaptions, placeOpts = {}) => {
+    const marked = attachProWordMarks(cards, existingCaptions);
+    const placed = await placeProGraphics(marked.filter((g) => !plan.stitchScenes || fitSceneWindow(g, plan.stitchScenes)), {
+      ...dimensions, video: footage, detect,
+      framingAt: (t) => sceneAt(plan.stitchFaces || [], t)?.framing || plan.framing,
+      zoomAt: (a, b) => zoomDuring(plan.zooms, a, b) * driftDuring(plan.motion?.drift || [], a, b),
+      ...proCaptionBand(existingCaptions, dimensions), ...placeOpts,
+    });
+    const kept = resolveProCollisions(placed, { ...dimensions, captions: swap ? applyCaptionSwaps(placed, existingCaptions).groups : existingCaptions, hook }).kept;
+    return swap ? applyCaptionSwaps(kept, existingCaptions) : { cards: kept, groups: existingCaptions };
+  };
+
+  if (deps.mode === "refill") {
+    const { plan: checked, report: checkReport } = checkPlanCards(plan);
+    const checkedKept = checked.proGraphics || [];
+    const report = checkReport.map((r) => ({ id: r.id, type: r.type, status: r.status }));
+    const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
+    const short = checkedKept.filter((c) => c.type !== "wordMark").length < target;
+    if (!short || !plan.words?.length) {
+      return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report };
+    }
+    const rejected = checkReport.filter((r) => r.status === "dropped").map((r) => {
+      const original = (plan.proGraphics || []).find((c) => c.id === r.id);
+      const range = original && proCardRange(original);
+      return range && { ...range, type: r.type, reason: r.reasons?.[0] || "did not make sense" };
+    }).filter(Boolean);
+    const takenRanges = checkedKept.filter((c) => c.type !== "wordMark").map(proCardRange).filter(Boolean);
+    let more = [];
+    if (available()) {
+      try {
+        const reply = firstJSON(await ask(refillPrompt(plan.words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
+        more = Array.isArray(reply.overlays) ? reply.overlays : [];
+      } catch (e) { warn(`pro refill: ${String(e.message).split("\n")[0]}`); }
+    }
+    const grounded = more.map((p) => groundProOverlay(p, plan.words, { groups })).filter(Boolean);
+    const { senseCards } = await import("./card-check.mjs");
+    const { cards: sensed } = senseCards(grounded, plan.words, { mode: "plan" });
+    const { cards: reviewed } = await review(sensed, { words: plan.words, workDir, duration });
+    const ready = fitHolds(dropFragments(reviewed, plan.words), plan.words);
+    const addedBudgeted = budgetProOverlays(ready, { duration, hookEnd, existing: checkedKept });
+    const captionsNow = checked.captions || plan.captions || groups;
+    // New cards never use the floor rescue (minCards: 0): a caption swap would reindex the caption groups the
+    // kept cards' own word marks already point into, and the kept cards' placement must not change.
+    const placedNewRaw = addedBudgeted.length
+      ? (await placeBatch(addedBudgeted, captionsNow, { minCards: 0 })).cards
+      : [];
+    // A new card may never bump a kept one: checked one at a time, in time order, against kept plus whatever
+    // new cards already got in, so a collision always drops the new card, never a kept one.
+    const safeNew = [];
+    for (const c of [...placedNewRaw].sort((a, b) => a.start - b.start)) {
+      const hits = findProCollisions({ cards: [...checkedKept, ...safeNew, c], captions: captionsNow, hook, ...dimensions }).filter((h) => h.a === c.id || h.b === c.id);
+      if (!hits.length) safeNew.push(c);
+    }
+    const finalCards = attachProWordMarks([...checkedKept, ...safeNew].sort((a, b) => a.start - b.start), captionsNow);
+    const addedReport = safeNew.map((c) => ({ id: c.id, type: c.type, status: "added" }));
+    return { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport] };
+  }
+
+  // Full mode: ask fresh for the whole reel, as this always has (now via replanProCards instead of inline).
+  const captions = style.captions?.enabled === false ? [] : groups;
+  const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask, review, ...deps.proDirection, force: true });
+  const final = await placeBatch(overlays, captions);
+  return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, report: [] };
+}
+
 /** Retry only the missing lanes of a saved plan, including hand-edited build projects. */
 async function replanMaster(workDir, plan, ids, deps) {
   const { style, video, hook, cta, canvas } = plan;
@@ -337,26 +430,15 @@ async function replanMaster(workDir, plan, ids, deps) {
   };
   let changed = false;
   if (ids.includes("card-floor") && plan.words?.length) {
-    const overlays = await makeProGraphics({
-      workDir, words: plan.words, groups, duration: video.duration, hook,
+    const result = await replanProCards(workDir, plan, {
       available: hasCodex, ask: (prompt, options) => codexExec(prompt, { cwd: workDir, ...options }),
-      ...deps.proDirection, force: true,
+      detectFaces: deps.detectFaces, proDirection: deps.proDirection,
+      mode: (plan.proGraphics || []).length ? "refill" : "full",
     });
-    const captions = style.captions?.enabled === false ? [] : groups;
-    const marked = attachProWordMarks(overlays, captions);
-    const placed = await placeProGraphics(marked.filter((g) => !plan.stitchScenes || fitSceneWindow(g, plan.stitchScenes)), {
-      ...dimensions, video: footage, detect,
-      framingAt: (t) => sceneAt(plan.stitchFaces || [], t)?.framing || plan.framing,
-      zoomAt: (a, b) => zoomDuring(plan.zooms, a, b) * driftDuring(plan.motion?.drift || [], a, b),
-      ...proCaptionBand(captions, dimensions),
-    });
-    const swap = style.captions?.pro;
-    const kept = resolveProCollisions(placed, { ...dimensions, captions: swap ? applyCaptionSwaps(placed, captions).groups : captions, hook }).kept;
     const count = (cards) => (cards || []).filter((c) => c.type !== "wordMark").length;
-    if (count(kept) > count(plan.proGraphics)) {
-      const final = swap ? applyCaptionSwaps(kept, captions) : { cards: kept, groups: captions };
-      next.proGraphics = attachProWordMarks(final.cards, final.groups);
-      next.captions = final.groups;
+    if (count(result.proGraphics) > count(plan.proGraphics)) {
+      next.proGraphics = result.proGraphics;
+      next.captions = result.captions;
       changed = true;
     }
   }

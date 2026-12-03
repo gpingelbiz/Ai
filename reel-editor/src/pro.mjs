@@ -271,9 +271,16 @@ export function dropFragments(overlays, words) {
   });
 }
 
-export function budgetProOverlays(candidates, { duration = 0, hookEnd = PRO_RULES.hookEnd } = {}) {
+/**
+ * `existing` seeds the rhythm checks (minGap, one type per reel, no family twice in a row, window density) with
+ * cards that are already final and must not change: they count as context for every rule below, but are never
+ * themselves re-kept, re-numbered or returned. Only used by the refill flow (makeProGraphics, replanProCards): a
+ * plain call (the default, `existing: []`) is unchanged from before and returns every kept candidate as always.
+ */
+export function budgetProOverlays(candidates, { duration = 0, hookEnd = PRO_RULES.hookEnd, existing = [] } = {}) {
   const R = PRO_RULES;
-  const kept = [];
+  const kept = [...existing];
+  const added = [];
   for (const c of [...candidates].sort((a, b) => a.start - b.start)) {
     if (!Number.isFinite(c.start) || !Number.isFinite(c.end) || c.end <= c.start || c.start < Math.max(R.hookEnd, hookEnd) || c.end > duration || c.start > duration - R.tailClear) continue;
     if (c.fullscreen && (kept.some((p) => p.fullscreen) || c.end - c.start > R.fullMax)) continue;
@@ -293,9 +300,11 @@ export function budgetProOverlays(candidates, { duration = 0, hookEnd = PRO_RULE
       const occupied = trial.reduce((n, p) => n + Math.max(0, Math.min(end, p.end) - Math.max(start, p.start)), 0);
       return count > R.perWindow || occupied > R.coverShare * Math.min(R.window, duration) + 1e-6;
     })) continue;
-    kept.push({ ...c, id: `pro-${kept.length}` });
+    const next = { ...c, id: existing.length ? `refill-${added.length}` : `pro-${kept.length}` };
+    kept.push(next);
+    added.push(next);
   }
-  return kept;
+  return existing.length ? added : kept;
 }
 
 export function proPrompt(words, { duration = 0 } = {}) {
@@ -305,16 +314,54 @@ export function proPrompt(words, { duration = 0 } = {}) {
     "Every {from,to} is a pair of WORD INDEXES (the integer at the start of each transcript line below), never seconds. Types: correction {wrong:{from,to},right:{from,to}} ONLY for an explicit wrong/right correction; compare {left:{from,to},right:{from,to}}; steps {items:[{from,to},{from,to},{from,to}]} exactly three; stat {valueRange:{from,to},labelRange:{from,to}}; wordMark {word} (an underline drawn under one caption word); label {from,to} at most three words.",
     // One line per type; a type with several designs is still one line (the code picks the design).
     ...Object.entries(CARDS).filter(([, d]) => !d.variantOf).map(([t, d]) => `${t}${tagsOf(t).length ? ` <${tagsOf(t).join(", ")}>` : ""} {${Object.entries(d.slots).map(([n, s]) => `${n}:${s.kind === "label" ? `"label, max ${s.maxChars || 26} chars, no digits"` : `{from,to} max ${s.maxChars || 48} chars`}${s.repeat ? `[${s.repeat[0]}-${s.repeat[1]}]` : ""}`).join(",")}}${d.fullscreen ? " (FULL SCREEN, at most one per reel)" : ""} [${d.family}]: ${d.hint}`),
-    "You MUST suggest 10 to 14 candidate cards spread across the whole reel (more than will be used; the rules pick the final 3-5). Use at least five different types and families. Every number on a card must be a number Greg says. Keep each spoken slot short: the words that would be written on the card, usually 1-6 words.",
+    "You MUST suggest 10 to 14 candidate cards spread across the whole reel (more than will be used; the rules pick the final 3-5). Use at least five different types and families. Every number on a card must be a number Greg says.",
+    "Every card must make sense to someone watching with the sound off who reads only the card. Each spoken slot is a complete thought: a whole sentence, or a whole clause from its first word to its last. Start where the thought starts, never on of, to, into, that, which, who, because or based, and never in the middle of a phrase. End where it ends: never at a comma the sentence runs past, and never on about, of, to, the, a, are, is, so, like or and. A short span is good only when the short span is itself complete; a span that needs the words around it to mean anything is not a card.",
+    "The type must say what the words say: red-flag, stop-sign, trap and crossed-out only for a mistake or bad habit he names; rule only for an instruction he gives; ask-this, lesson-question and search-bar only for a real question he asks, whole and ending in a question mark; true-false and verdict-stamp only when his judgment words (not, wrong, true, false, keep, cut) are inside the span; cost only when the loss is money, time or a count he says; unlock only for a yes or a permission; big-word only for the one word a sentence turns on; arrow only when the label names the thing he points at.",
+    `Never make a card from a phrase that only points or teases: "think about this", "over here", "you know what happens?", "here's the thing", "your best guess". If a moment has no complete thought that fits a type, leave it and use another moment: a card that says nothing is worse than no card.`,
     "Correction phrases at most 22 characters each; compare phrases at most 18; steps at most 12 each; stat value at most 8 and label at most 26. Keep qualifiers with numbers. Labels last at most 2.5s.",
     words.map((w, i) => `${i} ${w.start.toFixed(3)} ${w.text}`).join("\n"),
-    "Beat jobs from the existing planner (word range: job). Use correction/compare for distinctions, steps for procedures, stat for numerical proof, wordMark for emphasis. Greg wants a lot of cards: almost every teaching sentence can carry one (a takeaway -> rule, tip-badge, quote, gold-frame, sticky-note, big-word; a question -> ask-this; a mistake -> red-flag, cost; a conversation -> objection, text-thread, incoming-call).",
+    "Beat jobs from the existing planner (word range: job). Use correction/compare for distinctions, steps for procedures, stat for numerical proof, wordMark for emphasis. Greg wants 3 to 4 cards per 30 seconds: most teaching sentences that state a whole thought can carry one (a takeaway -> rule, tip-badge, quote, gold-frame, sticky-note, big-word; a question -> ask-this; a mistake -> red-flag, cost; a conversation -> objection, text-thread, incoming-call).",
     ...classifyBeats(linesFromWords(words), { duration }).map((b) => `${b.from}-${b.to}: ${b.job}`),
     'Reply with JSON only: {"overlays":[]}',
   ].join("\n");
 }
 
-export async function makeProGraphics({ workDir, words, groups = [], duration, hook, force = false, ask = claudeText, available = hasClaude, graphics = [], picks = null }) {
+/** Same ask, but told which of its own candidates did not survive the plain-rules check and which moments are
+ * already spoken for, so it fills the gaps instead of repeating itself. */
+export function refillPrompt(words, { duration = 0, rejected = [], kept = [] } = {}) {
+  const lines = proPrompt(words, { duration }).split("\n");
+  lines.pop(); // the trailing 'Reply with JSON only' line; replaced below with the refill-specific ask
+  return [
+    ...lines,
+    "Your first answer lost these cards because they would not make sense with the sound off (word range, type: why):",
+    ...(rejected.length ? rejected.map((r) => `${r.from}-${r.to} ${r.type}: ${r.reason}`) : ["(none dropped)"]),
+    `These moments already have a card (do not use them again): ${kept.length ? kept.map((k) => `${k.from}-${k.to}`).join(", ") : "(none yet)"}`,
+    'Suggest 4 to 8 more candidate cards at OTHER moments, each a complete thought whose type fits its words. Reply with JSON only: {"overlays":[]}',
+  ].join("\n");
+}
+
+/** The word range a grounded card's own spoken words cover (its earliest `from` to its latest `to`), read off
+ * whichever of `.phrases` / `.slots` the type carries. Used to tell the refill ask what moments are taken and,
+ * for a dropped card, what it used to cover. Returns null for a card with no spoken word range (a bare label). */
+export function proCardRange(card) {
+  const phrases = Array.isArray(card?.phrases) && card.phrases.length ? card.phrases : Object.values(card?.slots || {}).flat();
+  const froms = phrases.map((p) => p?.from).filter(Number.isInteger);
+  const tos = phrases.map((p) => p?.to).filter(Number.isInteger);
+  if (!froms.length || !tos.length) return null;
+  return { from: Math.min(...froms), to: Math.max(...tos) };
+}
+
+/** Sense-check (the plain rules, card-sense.mjs/card-check.mjs) and review an already-GROUNDED batch of cards,
+ * one report row per input card, in order. A dynamic import keeps pro.mjs from statically importing
+ * card-check.mjs, which itself imports pro.mjs. */
+async function senseReview(groundedCards, words, { workDir, duration, review }) {
+  const { senseCards } = await import("./card-check.mjs");
+  const { cards, report } = senseCards(groundedCards, words, { mode: "plan" });
+  const { cards: reviewed } = await review(cards, { words, workDir, duration });
+  return { cards: reviewed, report };
+}
+
+export async function makeProGraphics({ workDir, words, groups = [], duration, hook, force = false, ask = claudeText, available = hasClaude, graphics = [], picks = null, review = async (cards) => ({ cards, report: [] }), refill = true }) {
   const file = path.join(workDir, "pro-graphics.json");
   const key = JSON.stringify({ words, duration, hookEnd: hook ? hook.start + hook.duration : 2.6 });
   let saved = null;
@@ -325,9 +372,11 @@ export async function makeProGraphics({ workDir, words, groups = [], duration, h
   if (!graphics.length) {
     try { graphics = JSON.parse(fs.readFileSync(path.join(workDir, "graphics.json"), "utf8")).scenes || []; } catch {}
   }
-  let candidates = proCandidates(words, { groups, graphics, picks });
-  let direction = !force && saved?.schema === 2 && saved.key === key && Array.isArray(saved.direction) ? saved.direction : null;
-  if (!direction && available()) {
+  const ruleCandidates = proCandidates(words, { groups, graphics, picks });
+  const hookEnd = hook ? hook.start + hook.duration : 2.6;
+  const cacheHit = !force && saved?.schema === 2 && saved.key === key;
+  let direction = cacheHit && Array.isArray(saved.direction) ? saved.direction : null;
+  if (!direction && !cacheHit && available()) {
     try {
       const reply = firstJSON(await ask(proPrompt(words, { duration }), { timeoutMs: 420000 }), { lenient: true });
       direction = Array.isArray(reply.overlays) ? reply.overlays : [];
@@ -335,9 +384,36 @@ export async function makeProGraphics({ workDir, words, groups = [], duration, h
     catch (e) { warn(`pro graphics: ${String(e.message).split("\n")[0]}; keeping grounded beats`); }
   }
   direction ||= [];
-  candidates = fitHolds(dropFragments([...candidates, ...direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean)], words), words);
-  const overlays = budgetProOverlays(candidates, { duration, hookEnd: hook ? hook.start + hook.duration : 2.6 });
-  writeJSON(file, { schema: 2, key, direction, overlays });
+  const groundedDirection = direction.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean);
+  const firstRaw = [...ruleCandidates, ...groundedDirection];
+  const { cards: firstCards, report: senseReport } = await senseReview(firstRaw, words, { workDir, duration, review });
+  let candidates = fitHolds(dropFragments(firstCards, words), words);
+  let overlays = budgetProOverlays(candidates, { duration, hookEnd });
+  const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
+  let refillReply = cacheHit && "refill" in saved ? saved.refill : null;
+  const short = () => overlays.filter((o) => o.type !== "wordMark").length < target;
+  if (!cacheHit && refill && available() && short()) {
+    const rejected = firstRaw
+      .map((c, i) => ({ c, row: senseReport[i] }))
+      .filter(({ row }) => row?.status === "dropped")
+      .map(({ c, row }) => { const r = proCardRange(c); return r && { ...r, type: c.type, reason: row.reasons[0] || "did not make sense" }; })
+      .filter(Boolean);
+    const takenRanges = overlays.filter((o) => o.type !== "wordMark").map(proCardRange).filter(Boolean);
+    try {
+      refillReply = firstJSON(await ask(refillPrompt(words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
+    } catch (e) { warn(`pro graphics refill: ${String(e.message).split("\n")[0]}`); refillReply = null; }
+  }
+  if (refillReply) {
+    const more = Array.isArray(refillReply.overlays) ? refillReply.overlays : [];
+    if (more.length) {
+      const groundedMore = more.map((p) => groundProOverlay(p, words, { groups })).filter(Boolean);
+      const { cards: moreCards } = await senseReview(groundedMore, words, { workDir, duration, review });
+      const ready = fitHolds(dropFragments(moreCards, words), words);
+      const added = budgetProOverlays(ready, { duration, hookEnd, existing: overlays });
+      if (added.length) overlays = [...overlays, ...added].sort((a, b) => a.start - b.start);
+    }
+  }
+  writeJSON(file, { schema: 2, key, direction, refill: refillReply, sense: senseReport, overlays });
   return overlays;
 }
 

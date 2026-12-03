@@ -1,0 +1,124 @@
+// Task 2: the pro picker asks for whole thoughts and refills what the plain-rules check (card-sense.mjs,
+// card-check.mjs) drops. See ~/Reels/research/2026-12-02-card-sense/PLAN.md.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { makeProGraphics, proPrompt, refillPrompt, groundCard } from "../src/pro.mjs";
+import { replanProCards } from "../src/pipeline.mjs";
+
+const wordsAt = (text, start = 3, step = 0.3) => text.split(" ").map((text, i) => ({ text, start: +(start + i * step).toFixed(3), end: +(start + i * step + 0.25).toFixed(3) }));
+const temp = (t) => { const root = fs.mkdtempSync(path.join(os.tmpdir(), "pro-card-sense-")); t.after(() => fs.rmSync(root, { recursive: true, force: true })); return root; };
+const faceStub = async (_video, times) => ({ frames: times.map((t) => ({ t, faces: [{ x: 0.3, y: 0.62, w: 0.2, h: 0.1 }] })) });
+
+test("proPrompt asks for complete thoughts and no longer asks for 1-6 word slots", () => {
+  const prompt = proPrompt(wordsAt("Hi there."), { duration: 20 });
+  assert.equal(/usually 1-6 words/.test(prompt), false);
+  assert.match(prompt, /Every card must make sense to someone watching with the sound off/);
+  assert.match(prompt, /Greg wants 3 to 4 cards per 30 seconds/);
+  assert.match(prompt, /only points or teases/);
+});
+
+test("makeProGraphics drops or repairs bad direction picks with an injected ask", async (t) => {
+  // "crazy," (word role, followed by a comma) fails the plain rules and is dropped before budgeting; the stat
+  // next to it has nothing wrong with it and survives.
+  const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
+  const workDir = temp(t);
+  const direction = [{ type: "weight-emphasis", word: { from: 4, to: 4 } }, { type: "stat", valueRange: { from: 8, to: 8 }, labelRange: { from: 9, to: 9 } }];
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, refill: false, available: () => true,
+    ask: async () => JSON.stringify({ overlays: direction }),
+  });
+  assert.equal(overlays.length, 1, JSON.stringify(overlays));
+  assert.equal(overlays[0].type, "stat", JSON.stringify(overlays));
+});
+
+test("a bare reel asks once more with the rejected list", async (t) => {
+  const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
+  const workDir = temp(t);
+  const direction = [{ type: "weight-emphasis", word: { from: 4, to: 4 } }, { type: "stat", valueRange: { from: 8, to: 8 }, labelRange: { from: 9, to: 9 } }];
+  const prompts = [];
+  let asked = 0;
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, available: () => true,
+    ask: async (prompt) => { asked++; prompts.push(prompt); return JSON.stringify({ overlays: direction }); },
+  });
+  // One real card survives (the stat); that is below the 3-per-30s target, so a second ask was made.
+  assert.equal(asked, 2, JSON.stringify(prompts));
+  assert.match(prompts[1], /Your first answer lost these cards/);
+  assert.ok(overlays.length >= 1, JSON.stringify(overlays));
+});
+
+test("review is called and its cards are used", async (t) => {
+  const words = wordsAt("I booked 150 appointments for them this month.");
+  const workDir = temp(t);
+  const direction = [{ type: "stat", valueRange: { from: 2, to: 2 }, labelRange: { from: 3, to: 3 } }];
+  let reviewed = 0;
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, refill: false, available: () => true,
+    ask: async () => JSON.stringify({ overlays: direction }),
+    review: async (cards) => { reviewed++; return { cards: cards.filter((c) => c.type !== "stat"), report: [{ id: "x", status: "dropped" }] }; },
+  });
+  assert.equal(reviewed, 1);
+  assert.deepEqual(overlays, []);
+});
+
+test("refillPrompt tells the model what it lost and what moments are taken", () => {
+  const words = wordsAt("He booked a call and closed the deal fast.");
+  const prompt = refillPrompt(words, { duration: 20, rejected: [{ from: 1, to: 2, type: "weight-emphasis", reason: "too short" }], kept: [{ from: 4, to: 5 }] });
+  assert.match(prompt, /Your first answer lost these cards/);
+  assert.match(prompt, /1-2 weight-emphasis: too short/);
+  assert.match(prompt, /These moments already have a card \(do not use them again\): 4-5/);
+  assert.match(prompt, /Suggest 4 to 8 more candidate cards/);
+});
+
+function proPlan(workDir, words, overrides = {}) {
+  return {
+    name: "reel", canvas: { width: 1080, height: 1920 }, preset: "pingel-pro",
+    video: { src: "footage.mp4", width: 1080, height: 1920, duration: 40, fps: 30, hasAudio: false },
+    style: { captions: {}, render: { fps: 30 } },
+    words, captions: [], audio: { tracks: [] },
+    ...overrides,
+  };
+}
+
+test("replanProCards returns cards without changing replanMaster's rule", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt(
+    "He booked a call and closed the deal fast. Then he followed up the very next morning. That part felt totally crazy here. I booked 150 appointments for them this month.",
+    5,
+  );
+
+  // Full mode (no existing cards): asks fresh and places whatever the direction grounds to.
+  const bareReply = JSON.stringify({ overlays: [{ type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  const full = await replanProCards(workDir, proPlan(workDir, words), {
+    mode: "full", available: () => true, ask: async () => bareReply, detectFaces: faceStub,
+  });
+  assert.ok(full.proGraphics.length >= 1, JSON.stringify(full));
+  assert.deepEqual(full.report, []);
+
+  // Refill mode: a plan that already clears the target (duration 40s -> target 4) is returned unchanged, with no
+  // ask at all — report rows come straight from the final check, no "added" rows.
+  const good1 = { ...groundCard({ rule: { from: 0, to: 8 } }, "rule", words), id: "pro-0", place: { slot: "upper", x: 10, y: 10, w: 100, h: 100 } };
+  const good2 = { ...groundCard({ rule: { from: 9, to: 15 } }, "rule", words), id: "pro-1", place: { slot: "torso", x: 10, y: 900, w: 100, h: 100 } };
+  let asked = 0;
+  const plenty = proPlan(workDir, words, { video: { src: "footage.mp4", width: 1080, height: 1920, duration: 8, fps: 30 }, proGraphics: [good1, good2] });
+  const refillSkip = await replanProCards(workDir, plenty, {
+    mode: "refill", available: () => { asked++; return true; }, ask: async () => { throw new Error("should not ask"); }, detectFaces: faceStub,
+  });
+  assert.equal(asked, 0, "a plan already at target never calls available()/ask");
+  assert.equal(refillSkip.proGraphics.length, 2);
+  assert.ok(refillSkip.report.every((r) => r.status !== "added"));
+
+  // Refill mode: short of target, keeps the existing card's place exactly, and only adds new cards elsewhere.
+  const short = proPlan(workDir, words, { proGraphics: [good1] });
+  const refillReply = JSON.stringify({ overlays: [{ type: "stat", valueRange: { from: 25, to: 25 }, labelRange: { from: 26, to: 26 } }] });
+  const refilled = await replanProCards(workDir, short, {
+    mode: "refill", available: () => true, ask: async () => refillReply, detectFaces: faceStub,
+  });
+  const keptBack = refilled.proGraphics.find((c) => c.id === "pro-0");
+  assert.deepEqual(keptBack?.place, good1.place, "the kept card's placement must not change");
+  assert.ok(refilled.proGraphics.length > 1, JSON.stringify(refilled));
+  assert.ok(refilled.report.some((r) => r.status === "added"), JSON.stringify(refilled.report));
+});

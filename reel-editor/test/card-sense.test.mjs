@@ -176,6 +176,31 @@ test("T9: underline quantifiers (nobody, everything, never, always, all, none, e
   assert.match(again.reasons[0], /weak underline/);
 });
 
+test("G: a short capitalized term is a real word — a label 'AI' stays, an underline on 'AI' stays", () => {
+  const words = say("He built it with AI in a weekend.", 0); // 0 He, 1 built, 2 it, 3 with, 4 AI, 5 in, 6 a, 7 weekend.
+  const nameRole = roleOf("label", "text");
+  const label = judgeCard(card("label", [item("text", nameRole, 4, 4, words)]), words, { mode: "final" });
+  assert.equal(label.status, "ok", JSON.stringify(label));
+  const mark = judgeCard(card("wordMark", [item("word", "mark", 4, 4, words)]), words, { mode: "final" });
+  assert.equal(mark.status, "ok", JSON.stringify(mark));
+  // An ordinary short word in the same spot still fails: the exception is for capitalized terms only.
+  const ordinary = say("He built it on it in a weekend.", 0);
+  const ordinaryMark = judgeCard(card("wordMark", [item("word", "mark", 3, 3, ordinary)]), ordinary, { mode: "final" });
+  assert.equal(ordinaryMark.status, "drop", JSON.stringify(ordinaryMark));
+});
+
+test("H: a one-word title said as its own sentence is a fine name/label; W6 stays for the word role", () => {
+  const words = say("Leverage. That is the whole idea.", 0);
+  const nameRole = roleOf("label", "text");
+  const title = judgeCard(card("label", [item("text", nameRole, 0, 0, words)]), words, { mode: "final" });
+  assert.equal(title.status, "ok", JSON.stringify(title));
+  // The big-word (word) role keeps W6: a one-word sentence standing alone still says nothing.
+  const wordRole = roleOf("weight-emphasis", "word");
+  const soloWord = judgeCard(card("weight-emphasis", [item("word", wordRole, 0, 0, words)]), words, { mode: "final" });
+  assert.equal(soloWord.status, "drop", JSON.stringify(soloWord));
+  assert.match(soloWord.reasons[0], /one-word sentence/);
+});
+
 test("pointer and tease phrases are dropped", () => {
   const words = say("Over here is where it all changed for them.", 0);
   const arrowRole = roleOf("arrow", "label");
@@ -252,6 +277,13 @@ test("display: trailing commas go, full stops go on 1-3 word items, ? and ! stay
   assert.equal(displayText("Finally!", "line").text, "Finally!");
   const { reasons } = displayText("energy,", "list");
   assert.deepEqual(reasons, ["display: trailing comma removed"]);
+});
+
+test("C: a pair side drops its trailing full stop whatever its length, so both sides of one card match", () => {
+  // "not to argue." (3 words) already lost its period under the old <=3-word rule; "build the other side's
+  // file." (6 words) did not, leaving the two sides of one do/don't card looking inconsistent.
+  assert.equal(displayText("not to argue.", "pair").text, "not to argue");
+  assert.equal(displayText("build the other side's file.", "pair").text, "build the other side's file");
 });
 
 test("card words must be the spoken words in order", () => {

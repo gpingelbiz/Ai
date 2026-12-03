@@ -212,9 +212,18 @@ function checkR3c(item, words, role) {
 // T8: "followed by a comma" (W2) and "comes right after the/a" (W3) are about a word that was visibly cut off a
 // longer phrase — that reading only holds for the one big word a sentence turns on. A label/name item, a pair
 // side, a correction side or a list item is already a short, planner- or planner-adjacent unit by design ("cake",
-// "summit", "finished," / "started."), so only W1 (too short or filler) and, for name, W6 (its own sentence) ever
-// apply to them; a pair/correction/list side that is nothing but filler ("okay?") still fails on W1.
-/** R4: a lone word that says nothing alone. Numbers always pass; name uses W1/W6, everything but word uses W1. */
+// "summit", "finished," / "started."), so only W1 (too short or filler) ever applies to them; a pair/correction/
+// list side that is nothing but filler ("okay?") still fails on W1.
+// G (2026-12-02, second tuning round): a short capitalized term is a real word, not a fragment — "AI" is Greg's
+// main keyword, and "GHL", "CRM", "ROI", "DM", "IG" read the same way. Checked on the RAW text (clean() would
+// lowercase it first and lose the distinction).
+export function isCapTerm(raw) {
+  const s = String(raw || "").replace(/[^A-Za-z0-9]/g, "");
+  return /^[A-Z0-9]+$/.test(s) && (s.match(/[A-Z]/g) || []).length >= 2;
+}
+/** R4: a lone word that says nothing alone. Numbers always pass; name uses W1, everything but word uses W1.
+ * H (2026-12-02): W6 (one-word sentence) used to apply to name too, but a one-word title said as its own sentence
+ * ("Leverage.") is a fine label — W6 is the word role's own check now. */
 function checkR4(item, words, role) {
   const oneWord = item.from === item.to;
   if (!oneWord && role !== "word") return null;
@@ -223,12 +232,13 @@ function checkR4(item, words, role) {
   const word = words[item.from];
   const c = clean(word.text);
   const raw = String(word.text || "").trim();
-  const subset = role === "word" ? ["W1", "W2", "W3", "W4", "W5", "W6"] : role === "name" ? ["W1", "W6"] : ["W1"];
+  const subset = role === "word" ? ["W1", "W2", "W3", "W4", "W5", "W6"] : ["W1"];
   const fails = [];
   if (subset.includes("W1")) {
     const prevForHyphen = words[item.from - 1], nextForHyphen = words[item.from + 1];
     const fragment = /^-/.test(String(nextForHyphen?.text || "")) || /-$/.test(String(prevForHyphen?.text || "").trim()) || /^-/.test(raw) || /-$/.test(raw);
-    if (c.length < 3 || WEAK_MARK.has(c) || fragment) fails.push("too short or a filler word");
+    if (fragment) fails.push("too short or a filler word");
+    else if (!isCapTerm(raw) && (c.length < 3 || WEAK_MARK.has(c))) fails.push("too short or a filler word");
   }
   if (subset.includes("W2") && /[,;]\s*$/.test(raw)) fails.push("followed by a comma");
   if (subset.includes("W3")) {
@@ -382,7 +392,9 @@ export function displayText(text, role) {
   if (t !== beforeTail) reasons.push("display: trailing comma removed");
   const words = t.trim().split(/\s+/).filter(Boolean);
   if (/\.\s*$/.test(t)) {
-    const dropPeriod = words.length <= 3 || ["number", "name", "list"].includes(role);
+    // C (2026-12-02): a pair side drops its full stop whatever its length, so the two sides of one card never
+    // disagree ("not to argue" / "build the other side's file" — not "...argue" against "...file.").
+    const dropPeriod = words.length <= 3 || ["number", "name", "list", "pair"].includes(role);
     if (dropPeriod) { t = t.replace(/\.\s*$/, ""); reasons.push("display: full stop removed"); }
   }
   return { text: t.trim(), reasons };
@@ -463,12 +475,13 @@ export function judgeCard(card, words, { mode = "plan" } = {}) {
     if (Math.abs(a.from - b.from) > 60) reasons.push("pair sides are too far apart");
   }
   // Marks: a wordMark word shorter than 3 letters or in WEAK_MARK is weak, except a digit (a "24" or "150" is
-  // never weak to begin with — flagging it only sent it looking for, and finding, itself) and the quantifiers in
-  // MARK_STRONG (T9), which read as plenty strong standing alone.
+  // never weak to begin with — flagging it only sent it looking for, and finding, itself), the quantifiers in
+  // MARK_STRONG (T9), which read as plenty strong standing alone, and a short capitalized term (G), which is a
+  // real word ("AI") rather than a fragment.
   if (type === "wordMark") {
     const it = items[0];
     const c = clean(words[it.from]?.text);
-    if (!MARK_STRONG.has(c) && !/\d/.test(c) && (c.length < 3 || WEAK_MARK.has(c))) reasons.push("weak underline");
+    if (!MARK_STRONG.has(c) && !isCapTerm(words[it.from]?.text) && !/\d/.test(c) && (c.length < 3 || WEAK_MARK.has(c))) reasons.push("weak underline");
   }
   if (reasons.length) return { status: "drop", reasons };
   if (anyFixed) return { status: "fixed", reasons: [], spans };

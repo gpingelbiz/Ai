@@ -178,7 +178,9 @@ test("Claude fallback uses existing beat jobs, caches direction and retimes when
   const prompt = proPrompt(words, { duration: 30 });
   assert.match(prompt, /ON Greg's footage/); assert.match(prompt, /At most one full-screen/); assert.match(prompt, /Beat jobs/); assert.match(prompt, /0 4.000 Ask/);
   let asked = 0;
-  const args = { workDir, words, duration: 30, available: () => true, ask: async () => { asked++; return JSON.stringify({ overlays: [{ type: "steps", items: [range(0), range(1), range(2)] }] }); } };
+  // refill: false — this test is about direction caching, a different concern from the refill ask Task 2 adds
+  // (this one-card fixture is always below the refill target, which would otherwise ask a second time here).
+  const args = { workDir, words, duration: 30, available: () => true, refill: false, ask: async () => { asked++; return JSON.stringify({ overlays: [{ type: "steps", items: [range(0), range(1), range(2)] }] }); } };
   assert.equal((await makeProGraphics(args))[0].type, "steps");
   await makeProGraphics(args); assert.equal(asked, 1);
   await makeProGraphics({ ...args, force: true }); assert.equal(asked, 2);

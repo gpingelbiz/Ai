@@ -126,6 +126,10 @@ function retidy(card, reasons) {
       const [slotName, idxStr] = it.name.split("#");
       const idx = idxStr ? Number(idxStr) : 0;
       next = { ...next, slots: { ...next.slots, [slotName]: next.slots[slotName].map((p, i) => (i === idx ? setText(p) : p)) } };
+      // I (2026-12-02): a registry card's own `.phrases` (kept alongside `.slots` from groundCard, for timing) is
+      // a second copy of the same words. Matched by its word range, not by slot name/index, since the two arrays
+      // are not ordered the same way — so no copy of a kept card is left showing the untidied text.
+      if (Array.isArray(next.phrases)) next = { ...next, phrases: next.phrases.map((p) => (p.from === it.from && p.to === it.to ? setText(p) : p)) };
     }
   }
   return next;
