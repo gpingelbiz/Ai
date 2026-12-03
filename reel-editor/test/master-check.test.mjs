@@ -8,6 +8,7 @@ import { readRecent, rememberScenes } from "../src/broll.mjs";
 import { makeClips, sliceWords } from "../src/clips.mjs";
 import { masterPlanningRules, refreshMasterCaption, runMasterCheck } from "../src/master-check.mjs";
 import { buildProject, runEdit } from "../src/pipeline.mjs";
+import { groundCard } from "../src/pro.mjs";
 import { loadPreset } from "../src/presets.mjs";
 import { probe } from "../src/probe.mjs";
 import { cleanEdges, snapClipWindows } from "../src/reel-edges.mjs";
@@ -216,6 +217,33 @@ test("card and caption artifacts block checks and repair nested card copy, line 
   assert.deepEqual(repaired.words, plan.words);
 });
 
+test("card-sense blocks a card that says nothing and the fix drops it and rebuilds", async () => {
+  const words = speech("That part felt totally crazy, honestly. Volume always beats skill.", 0, 0.3);
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,"
+  const rule = groundCard({ rule: { from: 6, to: 9 } }, "rule", words); // "Volume always beats skill."
+  assert.ok(emphasis && rule);
+  const { dir } = fixture({
+    preset: "pingel-pro", words,
+    proGraphics: [{ ...emphasis, id: "pro-0" }, { ...rule, id: "pro-1" }],
+    audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] },
+  });
+  const bad = await runMasterCheck(dir, { deps });
+  assert.equal(bad.status, "fail");
+  assert.match(get(bad, "card-sense").detail, /crazy,.*a lone word that says nothing alone/s);
+  let builds = 0;
+  const fixed = await runMasterCheck(dir, { fix: true, deps, rebuild: async (next) => {
+    builds++;
+    writeJSON(path.join(dir, "plan.json"), next);
+  } });
+  assert.equal(fixed.status, "fixed", JSON.stringify(fixed));
+  assert.equal(get(fixed, "card-sense").fixed, true);
+  assert.equal(builds, 1);
+  const repaired = readJSON(path.join(dir, "plan.json"));
+  assert.equal(repaired.proGraphics.length, 1);
+  assert.equal(repaired.proGraphics[0].type, "rule");
+  assert.equal(repaired.audio.tracks.some((t) => t.eventId === "pro-0"), false);
+});
+
 test("banned words report each surface and privacy warnings report named details at their spoken timestamps", async () => {
   const words = speech("My wife and kids fly to New York tonight near Thanksgiving.", 0, 0.23);
   const { dir } = fixture({
@@ -320,7 +348,10 @@ test("build repairs a pro plan by forcing fresh card direction and B-roll picks 
     render: async (_project, output) => { renders++; fs.copyFileSync(normal, output); },
     proDirection: { available: () => true, ask: async () => {
       cardCalls++;
-      return JSON.stringify({ overlays: [{ type: "quote", quote: { from: 0, to: 3 } }, { type: "steps", items: [{ from: 4, to: 4 }, { from: 5, to: 5 }, { from: 6, to: 7 }] }] });
+      // Grouped "your calls" rather than splitting on the lone pronoun "your": card-sense (src/card-sense.mjs) reads
+      // a single pronoun on its own list slot as saying nothing, which it is, so a believable direction never asks
+      // for that split.
+      return JSON.stringify({ overlays: [{ type: "quote", quote: { from: 0, to: 3 } }, { type: "steps", items: [{ from: 4, to: 4 }, { from: 5, to: 6 }, { from: 7, to: 7 }] }] });
     } },
     makeBroll: async (args) => {
       brollCalls++;

@@ -10,6 +10,7 @@ import {
 } from "../src/gate.mjs";
 import { findSignOff } from "../src/cuts.mjs";
 import { autoCta } from "../src/hook.mjs";
+import { groundCard } from "../src/pro.mjs";
 
 const W = 1080, H = 1920;
 /** A black 1080x1920 frame with white rectangles painted on it (pngjs-shaped). */
@@ -290,6 +291,25 @@ test("planFixes merges a flash caption, fixes a near-miss hook word and leaves a
   assert.match(cards.applied[0], /card 1 \(quote\) dropped: it had no words/);
   const pro = planFixes({ ...plan, style: { captions: { pro: true } }, hook: null });
   assert.equal(pro.plan.captions.length, 4, "pro captions keep their own layout");
+});
+
+test("planFixes runs the card check on pro cards", () => {
+  const words = "That part felt totally crazy, honestly. Volume always beats skill.".split(" ").map((text, i) => ({ text, start: i * 0.3, end: i * 0.3 + 0.25 }));
+  const emphasis = groundCard({ word: { from: 4, to: 4 } }, "weight-emphasis", words); // "crazy,": a lone word
+  const rule = groundCard({ rule: { from: 6, to: 9 } }, "rule", words); // "Volume always beats skill.": fine
+  assert.ok(emphasis && rule);
+  const plan = {
+    words, proGraphics: [{ ...emphasis, id: "pro-0" }, { ...rule, id: "pro-1" }],
+    audio: { tracks: [{ id: "a0", eventId: "pro-0", start: 1 }] },
+  };
+  const { plan: fixed, applied } = planFixes(plan);
+  assert.equal(fixed.proGraphics.length, 1);
+  assert.equal(fixed.proGraphics[0].type, "rule");
+  assert.ok(applied.some((line) => /^card sense: dropped pro-0 \(weight-emphasis\)/.test(line)), applied.join("\n"));
+  assert.equal(fixed.audio.tracks.some((t) => t.eventId === "pro-0"), false);
+  assert.equal(plan.proGraphics.length, 2, "the input plan is not changed");
+  const again = planFixes(fixed);
+  assert.deepEqual(again.applied.filter((line) => /^card sense: (dropped|repaired|tidied)/.test(line)), [], "a fixed plan's cards check clean");
 });
 
 test("autoCta shows the card for the offer the client names last, from when it is named to the end", () => {

@@ -3,6 +3,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { readRecent, repeatedMotif, uniqueScenes } from "./broll.mjs";
 import { fillerCard } from "./gate.mjs";
+import { checkPlanCards } from "./card-check.mjs";
 import { detectFaces } from "./placement.mjs";
 import { runPreflight } from "./preflight.mjs";
 import { attachProWordMarks, findProCollisions, proCaptionBox, proHookBox, proSize, PRO_MIN_CARDS } from "./pro.mjs";
@@ -347,7 +348,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   if (fix && (savedGate()?.fixes || []).some((description) => /card .* text tidied|only said|caption word .* repeated/i.test(description))) {
     fixes.set("card-text-clean", "The existing render gate corrected transcript artifacts before the final render.");
   }
-  let flash, flashError, trimAttempted = false, textAttempted = false;
+  let flash, flashError, trimAttempted = false, textAttempted = false, senseAttempted = false;
   const attempt = async (ids, repair) => {
     try { await repair(); return true; }
     catch (error) { for (const id of ids) attempted.set(id, `Repair could not be completed. ${firstLine(error)}`); return false; }
@@ -369,6 +370,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
   await measure();
   while (fix) {
     const text = textPlan(plan);
+    const sense = rule("card-sense", "block", masterIsPro(plan) ? checkPlanCards(plan).problems : [], "Every card reads as a complete thought and fits its type.");
     const planning = masterPlanningRules(plan, preflight.measures?.duration ?? plan.video?.duration);
     const missing = planning.filter((r) => !r.ok && ["card-floor", "broll-present"].includes(r.id) && !attempted.has(r.id));
     if (rebuild && replan && missing.length) {
@@ -385,6 +387,9 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
     } else if (rebuild && !textAttempted && !text.rule.ok) {
       textAttempted = true;
       if (await attempt([text.rule.id], () => rebuildPlan(textPlan(plan, true).plan))) fixes.set(text.rule.id, "Cleaned display text and dropped filler cards, then rebuilt.");
+    } else if (rebuild && !senseAttempted && !sense.ok) {
+      senseAttempted = true;
+      if (await attempt([sense.id], () => rebuildPlan(checkPlanCards(plan).plan))) fixes.set(sense.id, "Repaired or dropped cards that did not make sense, then rebuilt.");
     } else if (!trimAttempted && flash?.spikes.length && flash.trim > 0) {
       trimAttempted = true;
       if (await attempt(["no-flash"], async () => {
@@ -420,6 +425,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
     { id: "clean-edges", severity: isLongClip(workDir, plan) ? "block" : "warn", ...edges },
     rule("no-flash", "block", flashProblems, "Opening luma stays within 35 levels of the reference median."),
     textPlan(plan).rule,
+    rule("card-sense", "block", masterIsPro(plan) ? checkPlanCards(plan).problems : [], "Every card reads as a complete thought and fits its type."),
     bannedRule(plan, workDir, shiftedSpeech),
     rule("private-details", "warn", timedMatches(shiftedSpeech, PRIVATE).map((hit) => `Greg to review ${hit}.`), "No family details, travel plans or time-sensitive dates detected in the spoken words."),
     fullScreen, ...preflightRules(plan, preflight, savedGate()),

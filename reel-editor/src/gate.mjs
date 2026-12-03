@@ -27,6 +27,7 @@ import { editDistance, textTokens } from "./slide-preflight.mjs";
 import { fontFile, readJSON, run, writeJSON } from "./util.mjs";
 import { loadProMeasure, proLineBreaks, splitProPhrases, PRO_CAPTION_PLATE, PRO_HOOK_LINE } from "./pro-captions.mjs";
 import { attachProWordMarks } from "./pro.mjs";
+import { checkPlanCards } from "./card-check.mjs";
 import { shownText } from "./textcheck.mjs";
 import { detectFaces } from "./placement.mjs";
 import { SAFE_ZONE } from "./safe-zone.mjs";
@@ -487,6 +488,13 @@ export function planFixes(plan = {}, { minShow = 0.3 } = {}) {
       next.graphics.forEach((card, i) => { if (!keep.includes(card)) applied.push(`card ${i + 1} (${card.type || "card"}) dropped: it had no words on it`); });
       next.graphics = keep;
     }
+  }
+  // The pro look's cards: a card whose words say nothing complete is repaired from the speaker's own words or
+  // dropped (src/card-sense.mjs, src/card-check.mjs). Runs before every render when the gate is on.
+  if (Array.isArray(next.proGraphics) && next.proGraphics.length && Array.isArray(next.words) && next.words.length) {
+    const sense = checkPlanCards(next);
+    next = sense.plan;
+    applied.push(...sense.applied);
   }
   // Lines on screen under 0.3 s join the next line when it follows at once (or the one before); pro captions carry
   // their own layout per line, so they are left to the text check.
