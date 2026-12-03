@@ -263,7 +263,10 @@ export function senseCards(cards, words, { mode = "plan", captions = [], fps = 3
   const finalReport = report.map((row) => {
     const labelReasons = labelReasonsById.get(row.id);
     if (!labelReasons) return row;
-    const status = row.status === "dropped" || row.status === "repaired" ? row.status : "tidied";
+    // R: a label fix that leaves the card's own shown (spoken) words exactly as they were is not a tidy worth
+    // reporting — "tidied pro-2 (stat) \"4:00\" -> \"4:00\"" says nothing changed when something plainly did
+    // not. Only bump the status when the before/after a reader actually sees differs.
+    const status = row.status === "dropped" || row.status === "repaired" || row.before === row.after ? row.status : "tidied";
     return { ...row, status, reasons: [...row.reasons, ...labelReasons] };
   });
   return { cards: fitHolds(finalKept, words), report: finalReport };

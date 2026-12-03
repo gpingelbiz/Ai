@@ -50,6 +50,21 @@ test("a bare reel asks once more with the rejected list", async (t) => {
   assert.ok(overlays.length >= 1, JSON.stringify(overlays));
 });
 
+test("P: a throw from review during the refill never escapes makeProGraphics — the already-accepted cards stand", async (t) => {
+  const words = wordsAt("That part felt totally crazy, honestly. I booked 150 appointments for them.");
+  const workDir = temp(t);
+  const direction = [{ type: "weight-emphasis", word: { from: 4, to: 4 } }, { type: "stat", valueRange: { from: 8, to: 8 }, labelRange: { from: 9, to: 9 } }];
+  let calls = 0;
+  const overlays = await makeProGraphics({
+    workDir, words, duration: 30, available: () => true,
+    ask: async () => JSON.stringify({ overlays: direction }),
+    // The first round's own sense check/review must still run fine; only the refill round's call throws.
+    review: async (cards) => { calls++; if (calls > 1) throw new Error("review blew up"); return { cards, report: [] }; },
+  });
+  assert.ok(calls >= 2, "the refill path reached review before throwing");
+  assert.deepEqual(overlays.map((o) => o.type), ["stat"], "the first round's accepted card stands, nothing crashed");
+});
+
 test("review is called and its cards are used", async (t) => {
   const words = wordsAt("I booked 150 appointments for them this month.");
   const workDir = temp(t);
@@ -121,4 +136,14 @@ test("replanProCards returns cards without changing replanMaster's rule", async 
   assert.deepEqual(keptBack?.place, good1.place, "the kept card's placement must not change");
   assert.ok(refilled.proGraphics.length > 1, JSON.stringify(refilled));
   assert.ok(refilled.report.some((r) => r.status === "added"), JSON.stringify(refilled.report));
+});
+
+test("Q: a full-mode replan whose ask returns text that is not JSON leaves card-floor blocking", async (t) => {
+  const workDir = temp(t);
+  const words = wordsAt("He booked a call and closed the deal fast. Then he followed up the very next morning.", 5);
+  const result = await replanProCards(workDir, proPlan(workDir, words), {
+    mode: "full", available: () => true, ask: async () => "Sorry, I can't help with that.", detectFaces: faceStub,
+  });
+  assert.equal(result.asked, true, "the model was asked");
+  assert.equal(result.answered, false, "a reply with no JSON in it is not an answer, so card-floor would still block");
 });

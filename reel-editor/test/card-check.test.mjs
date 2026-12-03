@@ -111,6 +111,29 @@ test("I/K: tidied text matches everywhere a kept card keeps its words — slots,
   assert.ok(result.applied.some((l) => /^card sense: tidied pro-1 \(stat\)/.test(l)));
 });
 
+test("R: a card whose shown words are unchanged is kept, with no applied line, even when only its label was tidied", () => {
+  // The stat's own value ("150") needs no cleanup; only its label ("appointments this quarter,") does. Before R,
+  // tidying the label alone still bumped the whole card to "tidied" and printed a before/after that looked
+  // identical ("150" -> "150"), because the applied line is built from the spoken (shown) words only.
+  const words = say("He told them you were right. 150 appointments this quarter,", 0);
+  const stat = { ...groundProOverlay({ type: "stat", valueRange: { from: 6, to: 6 }, labelRange: { from: 7, to: 9 } }, words), id: "pro-0" };
+  assert.match(stat.label, /,$/, "fixture starts with its label comma still on");
+  const plan = basePlan({ words, proGraphics: [stat] });
+  const result = checkPlanCards(plan);
+  assert.equal(result.plan.proGraphics.length, 1);
+  const kept = result.plan.proGraphics[0];
+  assert.equal(kept.label, "appointments this quarter", "the label is still tidied");
+  assert.ok(result.applied.every((l) => !l.startsWith("card sense: tidied")), `a change invisible to the shown words gets no applied line: ${result.applied.join("\n")}`);
+
+  // "Same you." -> "Same you" is a real tidy of the shown words themselves, and still gets reported.
+  const words2 = say("He said something simple. Same you.", 0);
+  const line = { ...groundCard({ rule: { from: 4, to: 5 } }, "rule", words2), id: "pro-1" };
+  const plan2 = basePlan({ words: words2, proGraphics: [line] });
+  const result2 = checkPlanCards(plan2);
+  assert.equal(result2.plan.proGraphics[0].slots.rule[0].text, "Same you");
+  assert.ok(result2.applied.some((l) => /^card sense: tidied pro-1 \(rule\) "Same you\." -> "Same you"/.test(l)), result2.applied.join("\n"));
+});
+
 test("a plan without proGraphics comes back unchanged", () => {
   const plan = basePlan({ words: [], graphics: [{ type: "note", text: "classic card" }] });
   const result = checkPlanCards(plan);

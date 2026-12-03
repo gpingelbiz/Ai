@@ -389,7 +389,10 @@ export async function replanProCards(workDir, plan, deps = {}) {
     } else {
       try {
         const reply = firstJSON(await ask(refillPrompt(plan.words, { duration, rejected, kept: takenRanges }), { timeoutMs: 420000 }), { lenient: true });
-        more = Array.isArray(reply.overlays) ? reply.overlays : [];
+        // Q: "answered" means a direction with an overlays array came back — a reply that parses but carries
+        // nothing of that shape is no better than one that failed to parse at all.
+        if (!Array.isArray(reply.overlays)) throw new Error("reply had no overlays array");
+        more = reply.overlays;
       } catch (e) {
         const reason = String(e.message).split("\n")[0];
         warn(`pro refill: ${reason}`);
@@ -397,29 +400,37 @@ export async function replanProCards(workDir, plan, deps = {}) {
         log(`pro refill: ask failed (${reason}); kept the ${checkedKept.filter((c) => c.type !== "wordMark").length} card(s) that already passed`);
       }
     }
-    const grounded = more.map((p) => groundProOverlay(p, plan.words, { groups })).filter(Boolean);
-    const { senseCards } = await import("./card-check.mjs");
-    const { cards: sensed, report: sensedReport } = senseCards(grounded, plan.words, { mode: "plan" });
-    const { cards: reviewed } = await review(sensed, { words: plan.words, workDir, duration });
-    const ready = fitHolds(dropFragments(reviewed, plan.words), plan.words);
-    const addedBudgeted = budgetProOverlays(ready, { duration, hookEnd, existing: checkedKept });
     const captionsNow = checked.captions || plan.captions || groups;
-    // New cards never use the floor rescue (minCards: 0): a caption swap would reindex the caption groups the
-    // kept cards' own word marks already point into, and the kept cards' placement must not change.
-    const placedNewRaw = addedBudgeted.length
-      ? (await placeBatch(addedBudgeted, captionsNow, { minCards: 0 })).cards
-      : [];
-    // A new card may never bump a kept one: checked one at a time, in time order, against kept plus whatever
-    // new cards already got in, so a collision always drops the new card, never a kept one.
-    const safeNew = [];
-    for (const c of [...placedNewRaw].sort((a, b) => a.start - b.start)) {
-      const hits = findProCollisions({ cards: [...checkedKept, ...safeNew, c], captions: captionsNow, hook, ...dimensions }).filter((h) => h.a === c.id || h.b === c.id);
-      if (!hits.length) safeNew.push(c);
-    }
-    if (!info) {
-      const sensedDropped = sensedReport.filter((r) => r.status === "dropped").map((r) => ({ type: r.type, reason: r.reasons[0] || "did not make sense" }));
-      info = { status: "answered", candidates: more.length, grounded: grounded.length, sensedKept: sensed.length, sensedDropped, budgeted: addedBudgeted.length, placed: safeNew.length };
-      log(`pro refill: answered — ${more.length} candidate(s), ${grounded.length} grounded, ${sensed.length} passed sense (${sensedDropped.length} dropped), ${addedBudgeted.length} survived the budget step, ${safeNew.length} placed`);
+    // P: nothing past this point — grounding, the sense check, `review`, the budget step or placement — may
+    // ever escape replanProCards; a throw just means the refill is skipped and the kept cards stand as they are.
+    let safeNew = [];
+    try {
+      const grounded = more.map((p) => groundProOverlay(p, plan.words, { groups })).filter(Boolean);
+      const { senseCards } = await import("./card-check.mjs");
+      const { cards: sensed, report: sensedReport } = senseCards(grounded, plan.words, { mode: "plan" });
+      const { cards: reviewed } = await review(sensed, { words: plan.words, workDir, duration });
+      const ready = fitHolds(dropFragments(reviewed, plan.words), plan.words);
+      const addedBudgeted = budgetProOverlays(ready, { duration, hookEnd, existing: checkedKept });
+      // New cards never use the floor rescue (minCards: 0): a caption swap would reindex the caption groups the
+      // kept cards' own word marks already point into, and the kept cards' placement must not change.
+      const placedNewRaw = addedBudgeted.length
+        ? (await placeBatch(addedBudgeted, captionsNow, { minCards: 0 })).cards
+        : [];
+      // A new card may never bump a kept one: checked one at a time, in time order, against kept plus whatever
+      // new cards already got in, so a collision always drops the new card, never a kept one.
+      for (const c of [...placedNewRaw].sort((a, b) => a.start - b.start)) {
+        const hits = findProCollisions({ cards: [...checkedKept, ...safeNew, c], captions: captionsNow, hook, ...dimensions }).filter((h) => h.a === c.id || h.b === c.id);
+        if (!hits.length) safeNew.push(c);
+      }
+      if (!info) {
+        const sensedDropped = sensedReport.filter((r) => r.status === "dropped").map((r) => ({ type: r.type, reason: r.reasons[0] || "did not make sense" }));
+        info = { status: "answered", candidates: more.length, grounded: grounded.length, sensedKept: sensed.length, sensedDropped, budgeted: addedBudgeted.length, placed: safeNew.length };
+        log(`pro refill: answered — ${more.length} candidate(s), ${grounded.length} grounded, ${sensed.length} passed sense (${sensedDropped.length} dropped), ${addedBudgeted.length} survived the budget step, ${safeNew.length} placed`);
+      }
+    } catch (e) {
+      safeNew = [];
+      log(`pro cards: refill skipped (${String(e.message).split("\n")[0]})`);
+      if (!info) info = { status: "answered", candidates: more.length, grounded: 0, sensedKept: 0, sensedDropped: [], budgeted: 0, placed: 0 };
     }
     writeJSON(path.join(workDir, "card-refill.json"), info);
     const finalCards = attachProWordMarks([...checkedKept, ...safeNew].sort((a, b) => a.start - b.start), captionsNow);
@@ -430,8 +441,15 @@ export async function replanProCards(workDir, plan, deps = {}) {
   // Full mode: ask fresh for the whole reel, as this always has (now via replanProCards instead of inline).
   // L/J: wrap `ask` only to notice whether makeProGraphics's own first-round and internal-refill asks were
   // attempted and succeeded; makeProGraphics logs and saves its own refill numbers in pro-graphics.json already.
+  // Q: "succeeded" means the reply parsed into a direction with an overlays array — the same test makeProGraphics
+  // itself applies — not just that the ask() call did not throw; a malformed or empty reply is not an answer.
   let asked = false, answered = false;
-  const trackedAsk = async (...args) => { asked = true; const reply = await ask(...args); answered = true; return reply; };
+  const trackedAsk = async (...args) => {
+    asked = true;
+    const reply = await ask(...args);
+    try { if (Array.isArray(firstJSON(reply, { lenient: true }).overlays)) answered = true; } catch {}
+    return reply;
+  };
   const captions = style.captions?.enabled === false ? [] : groups;
   const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask: trackedAsk, review, ...deps.proDirection, force: true });
   const final = await placeBatch(overlays, captions);
