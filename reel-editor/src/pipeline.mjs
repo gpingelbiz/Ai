@@ -376,6 +376,31 @@ export async function replanProCards(workDir, plan, deps = {}) {
     return swap ? applyCaptionSwaps(kept, existingCaptions) : { cards: kept, groups: existingCaptions };
   };
 
+  // Task 4: ask fresh for the whole reel. This is the top-level "full" mode below, and also the refill path's
+  // own fallback (items 1 and 2) when the refill cannot fill the reel: a budget step and a placement pass that,
+  // in refill mode, may never move or bump a kept card, can eat every refill candidate on a tight shot — three
+  // real scheduled reels did exactly this (6/4/3 candidates down to 1/0/0 placed). A full pick starts clean, with
+  // no kept cards to protect, so it can place anywhere. Tracks its own asked/answered the same way the top-level
+  // call always has, so a caller combining it with a refill attempt knows whether either one got a real answer.
+  const runFull = async () => {
+    let asked = false, answered = false;
+    const trackedAsk = async (...args) => {
+      asked = true;
+      const reply = await ask(...args);
+      try { if (Array.isArray(firstJSON(reply, { lenient: true }).overlays)) answered = true; } catch {}
+      return reply;
+    };
+    const captions = style.captions?.enabled === false ? [] : groups;
+    const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask: trackedAsk, review, ...deps.proDirection, force: true });
+    const final = await placeBatch(overlays, captions);
+    return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, asked, answered };
+  };
+  // Every card plan.proGraphics (any plan the refill path started from) carried, marked as swapped out for a
+  // fresh pick — never half the story (some rows "kept", others "replaced"): once a full pick is adopted, none
+  // of the old cards survived it, whatever the plain check or the reader made of them on their own.
+  const replacedReport = () => (plan.proGraphics || []).map((c) => ({ id: c.id, type: c.type, status: "replaced" }));
+  const fullAddedReport = (cards) => cards.filter((c) => c.type !== "wordMark").map((c) => ({ id: c.id, type: c.type, status: "added" }));
+
   if (deps.mode === "refill") {
     const { plan: checked, report: checkReport } = checkPlanCards(plan);
     let checkedKept = checked.proGraphics || [];
@@ -404,6 +429,21 @@ export async function replanProCards(workDir, plan, deps = {}) {
         checkedKept = readKept;
       } catch (e) {
         log(`pro cards: cold reader on the kept cards skipped (${String(e.message).split("\n")[0]})`);
+      }
+    }
+    // Task 4, item 1: nothing survived the plain rules (and, if given one, the reader) at all. A refill ask has
+    // nothing left to anchor its "do not use these moments again" list to, and its own budget/placement step
+    // must not move or bump a kept card — with no kept card, that protection buys nothing, so the whole refill
+    // flow below is skipped in favor of one full, fresh pick.
+    if (checkedKept.filter((c) => c.type !== "wordMark").length === 0) {
+      try {
+        const full = await runFull();
+        const fullCount = full.proGraphics.filter((c) => c.type !== "wordMark").length;
+        log(`pro cards: refill left 0 cards; a fresh pick gave ${fullCount}, using it`);
+        return { proGraphics: full.proGraphics, captions: full.captions, report: [...replacedReport(), ...fullAddedReport(full.proGraphics)], asked: full.asked, answered: full.answered };
+      } catch (e) {
+        log(`pro cards: fresh pick on an empty reel failed (${String(e.message).split("\n")[0]}); kept nothing`);
+        return { proGraphics: checkedKept, captions: checked.captions || plan.captions, report, asked: false, answered: false };
       }
     }
     const target = Math.max(PRO_MIN_CARDS, Math.round(duration / 30 * 3));
@@ -474,25 +514,35 @@ export async function replanProCards(workDir, plan, deps = {}) {
     writeJSON(path.join(workDir, "card-refill.json"), info);
     const finalCards = attachProWordMarks([...checkedKept, ...safeNew].sort((a, b) => a.start - b.start), captionsNow);
     const addedReport = safeNew.map((c) => ({ id: c.id, type: c.type, status: "added" }));
-    return { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport], asked: info.status !== "unavailable", answered: info.status === "answered" };
+    const refillAsked = info.status !== "unavailable", refillAnswered = info.status === "answered";
+    const refillCount = finalCards.filter((c) => c.type !== "wordMark").length;
+    let result = { proGraphics: finalCards, captions: captionsNow, report: [...report, ...addedReport], asked: refillAsked, answered: refillAnswered };
+    // Task 4, item 2: the refill ran but still left the reel under the hard floor — the same failure the three
+    // real scheduled reels showed (candidates passed the sense check, then the budget step and placement, which
+    // in refill mode may never move or bump a kept card, ate them). One fresh pick, used only if it does better;
+    // never a second one (this is the only fallback point reachable once item 1's check above has passed).
+    if (refillCount < PRO_MIN_CARDS) {
+      try {
+        const full = await runFull();
+        const fullCount = full.proGraphics.filter((c) => c.type !== "wordMark").length;
+        const asked = refillAsked || full.asked, answered = refillAnswered || full.answered;
+        if (fullCount > refillCount) {
+          log(`pro cards: refill left ${refillCount} card(s); a fresh pick gave ${fullCount}, using it`);
+          result = { proGraphics: full.proGraphics, captions: full.captions, report: [...replacedReport(), ...fullAddedReport(full.proGraphics)], asked, answered };
+        } else {
+          log(`pro cards: refill left ${refillCount} card(s); a fresh pick gave ${fullCount}, keeping the refill`);
+          result = { ...result, asked, answered };
+        }
+      } catch (e) {
+        log(`pro cards: fresh-pick fallback skipped (${String(e.message).split("\n")[0]}); keeping the refill result`);
+      }
+    }
+    return result;
   }
 
-  // Full mode: ask fresh for the whole reel, as this always has (now via replanProCards instead of inline).
-  // L/J: wrap `ask` only to notice whether makeProGraphics's own first-round and internal-refill asks were
-  // attempted and succeeded; makeProGraphics logs and saves its own refill numbers in pro-graphics.json already.
-  // Q: "succeeded" means the reply parsed into a direction with an overlays array — the same test makeProGraphics
-  // itself applies — not just that the ask() call did not throw; a malformed or empty reply is not an answer.
-  let asked = false, answered = false;
-  const trackedAsk = async (...args) => {
-    asked = true;
-    const reply = await ask(...args);
-    try { if (Array.isArray(firstJSON(reply, { lenient: true }).overlays)) answered = true; } catch {}
-    return reply;
-  };
-  const captions = style.captions?.enabled === false ? [] : groups;
-  const overlays = await makeProGraphics({ workDir, words: plan.words, groups, duration, hook, available, ask: trackedAsk, review, ...deps.proDirection, force: true });
-  const final = await placeBatch(overlays, captions);
-  return { proGraphics: attachProWordMarks(final.cards, final.groups), captions: final.groups, report: [], asked, answered };
+  // Full mode (top-level call, deps.mode !== "refill"): just the shared full pick, as this always has.
+  const full = await runFull();
+  return { proGraphics: full.proGraphics, captions: full.captions, report: [], asked: full.asked, answered: full.answered };
 }
 
 /**
