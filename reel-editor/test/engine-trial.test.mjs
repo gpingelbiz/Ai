@@ -331,7 +331,11 @@ test("the week's report counts a reel once and says how many recordings the scor
 test("backfill: the reels of a clips folder are heard from their saved footage with the same code as an edit", async (t) => {
   const { svc, calls, dir, workDir, input, rows } = givenSetup(t, { engine: null });
   fs.writeFileSync(path.join(dir, "clips.json"), JSON.stringify({ source: "/raw-long/talk.mp4", clips: [{ start: 100, end: 103 }, { start: 200, end: 230 }] }));
-  fs.writeFileSync(path.join(workDir, "plan.json"), JSON.stringify({ preset: "pingel-pro" }));
+  // Greg's presets left the week on 2026-12-06 (whisper.cpp is their local engine now), so the reel was edited with a
+  // preset that still asks for the trial, the way a later client trial would.
+  const trialPreset = path.join(dir, "trial-preset.json");
+  fs.writeFileSync(trialPreset, JSON.stringify({ name: "trial-test", extends: "pingel-pro", transcribe: { localEngine: "faster-whisper", shadowEngine: "whisper-cpp" } }));
+  fs.writeFileSync(path.join(workDir, "plan.json"), JSON.stringify({ preset: trialPreset }));
   const found = reelsIn(dir, { referenceEngine: "elevenlabs" });
   assert.equal(found.length, 1, "clip 2 has no saved words, so it is left out");
   assert.equal(found[0].reference.engine, "elevenlabs", "a folder that names no engine takes the one read from its log");
