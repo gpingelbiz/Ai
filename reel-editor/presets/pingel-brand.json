@@ -10,8 +10,8 @@
   },
   "transcribe": {
     "verify": true,
-    "_shadowEngine": "Greg 2026-11-28 \"Ok do it\": whisper.cpp hears every reel alongside faster-whisper for a week and is only recorded (engine-trial.json, ~/Reels/.engine-trial/trial.jsonl); client kits never run it",
-    "shadowEngine": "whisper-cpp"
+    "_localEngine": "Greg 2026-11-28 \"Ok do it\"; switched 2026-12-06 after the week's trial passed: 48 scored reels, words off 6.2% vs faster-whisper 6.4% of 6,673 words, cut points 50 ms vs 191 ms, clipped words 68 vs 93, 0 of 58 failed. Greg's presets only; client brands stay on faster-whisper (CLIENT_BASE).",
+    "localEngine": "whisper-cpp"
   },
   "_earCheck": "Greg 2026-12-02: on for his own presets (pingel-pro, bold, runway, v2 all extend this one). Off for client brands (CLIENT_BASE, src/presets.mjs) and everywhere else, pending a week's trial.",
   "earCheck": { "enabled": true },

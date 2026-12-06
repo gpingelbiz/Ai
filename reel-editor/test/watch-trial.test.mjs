@@ -6,7 +6,6 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { PKG_ROOT } from "../src/util.mjs";
 import { WHISPER_CPP } from "../src/whisper-cpp.mjs";
-import { summarize } from "../scripts/engine-trial-report.mjs";
 
 // The whisper.cpp week through the drop folders, not only the unit. On 2026-11-30 a 44 minute call went through
 // "Raw - Clips from Long Video" and made 15 reels, and the week's log stayed empty: each clip's edit is handed its
@@ -70,7 +69,7 @@ console.error('whisper_init: use gpu    = 1\\nwhisper_init: flash attn = 0\\nwhi
   return { home, reels, env, rows, watchLog };
 }
 
-test("a long video dropped in the clips folder records one scored trial row for every clip, through the real watcher", (t) => {
+test("a long video dropped in the clips folder is cut and edited through the real watcher, with no trial rows since the switch", (t) => {
   const f = setup(t);
   const raw = path.join(f.reels, "raw-long"), recording = path.join(raw, "Team talk.mp4"), work = path.join(f.reels, "videos", "team-talk-clips");
   fs.mkdirSync(raw, { recursive: true }); fs.mkdirSync(work, { recursive: true });
@@ -87,57 +86,34 @@ test("a long video dropped in the clips folder records one scored trial row for 
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}\n${said}`);
   assert.match(said, /start Team talk\.mp4 \(long\) -> .*team-talk-clips .*--preset pingel-pro/, "the watcher's own command for Greg's long videos");
   assert.match(said, / done {2}.*Clips 1 \(0 clips\)/, `the watcher finished its run (nothing rendered here)\n${said}`);
-  const rows = f.rows();
-  assert.equal(rows.length, 2, `one row a clip\n${said}`);
-  rows.forEach((row, i) => {
-    const edit = path.join(work, `clip-${i + 1}`, "edit");
-    assert.equal(row.workDir, edit);
-    assert.equal(row.source, path.join(work, `clip-${i + 1}`, "source.mp4"), "the engines heard the clip's own footage");
-    assert.equal(row.reference, "elevenlabs", "scored against the words the clip was cut with");
-    assert.equal(row.from.recording, recording, "the row says which recording it was cut from");
-    assert.equal(row.transcript, "given");
-    for (const engine of ["whisper-cpp", "faster-whisper"]) {
-      assert.equal(row.engines[engine].error, undefined, `${engine}: ${row.engines[engine].error}`);
-      assert.equal(typeof row.engines[engine].wer, "number", `${engine} is scored`);
-      assert.equal(row.engines[engine].refWords, 56, "against all eight sentences of the clip");
-      assert.equal(typeof row.engines[engine].clippedWords.count, "number");
-    }
-    assert.equal(row.engines["whisper-cpp"].meta.dtw, 1, "the real adapter ran, in word-timing mode");
-    assert.equal(JSON.parse(fs.readFileSync(path.join(work, `clip-${i + 1}`, "transcript.json"), "utf8")).engine, "elevenlabs", "each clip's words name the engine that made them");
-    for (const file of ["engine-trial.json", "words-whisper-cpp.json", "words-faster-whisper.json", "plan.json"]) assert.ok(fs.existsSync(path.join(edit, file)), file);
-  });
-  assert.equal((said.match(/engine trial: whisper\.cpp [\d.?]+ s vs faster-whisper [\d.?]+ s; words off elevenlabs/g) || []).length, 2, "and watch.log says so for each clip");
-  const week = summarize(rows);
-  assert.equal(week.scored, 2); assert.equal(week.recordings, 1, "two reels of one recording");
-  assert.equal(week.failed.length, 0);
+  // The week ended on 2026-12-06: whisper.cpp is the local engine of Greg's presets, so his clips record nothing.
+  assert.equal(f.rows().length, 0, `no trial rows on Greg's preset after the switch\n${said}`);
+  assert.doesNotMatch(said, /engine trial:/);
+  for (const i of [1, 2]) {
+    assert.ok(fs.existsSync(path.join(work, `clip-${i}`, "edit", "plan.json")), `clip ${i} was edited`);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(work, `clip-${i}`, "transcript.json"), "utf8")).engine, "elevenlabs", "each clip's words name the engine that made them");
+  }
   // The same drop is never edited twice, so nothing is recorded twice.
   assert.equal(scan().status, 0);
-  assert.equal(f.rows().length, 2);
+  assert.equal(f.rows().length, 0);
 });
 
-test("an ordinary reel through the real CLI, the way the watcher first runs it, records a row", (t) => {
+test("an ordinary reel through the real CLI, the way the watcher first runs it, is heard by whisper.cpp and records no row", (t) => {
   const f = setup(t);
   const clip = path.join(f.home, "IMG_0001.mov"), work = path.join(f.reels, "videos", "img-0001");
   fs.writeFileSync(clip, "a talking head");
-  // No Scribe key in a test, so faster-whisper is the main engine here and whisper.cpp hears it alongside: the row
-  // has no yardstick, but it is written. With the key (Greg's MacBook) the same step scores both against Scribe.
   const r = spawnSync("/bin/bash", ["-c", 'reel edit "$1" --out "$2" --title img-0001 --preset pingel-pro --graphics --no-render --no-hook --no-cuts --no-zooms', "reel", clip, work], { env: f.env, encoding: "utf8", timeout: 120000 });
   assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
-  const [row] = f.rows();
-  assert.equal(f.rows().length, 1, `${r.stdout}\n${r.stderr}`);
-  assert.equal(row.workDir, work);
-  assert.equal(row.reference, null);
-  assert.equal(row.transcript, undefined, "this edit made its own transcript");
-  assert.equal(row.engines["whisper-cpp"].error, undefined);
-  assert.equal(row.engines["whisper-cpp"].hypWords, 14);
-  assert.equal(row.engines["faster-whisper"].hypWords, 14);
-  assert.equal(row.agreement, 0, "the two engines' words agree");
-  assert.match(r.stdout, /engine trial: whisper\.cpp hears it too, recorded only/);
+  // No Scribe key in a test, so the preset's local engine is the main one: whisper.cpp on Greg's presets since
+  // 2026-12-06, the way the Mini edits. The week is over for his presets, so nothing is recorded.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(work, "words.json"), "utf8")).engine, "whisper-cpp", `${r.stdout}\n${r.stderr}`);
+  assert.equal(f.rows().length, 0, `${r.stdout}\n${r.stderr}`);
+  assert.doesNotMatch(r.stdout, /engine trial:/);
   // The watcher's second pass edits the same file again with the words it kept: nothing more is recorded.
   const again = spawnSync("/bin/bash", ["-c", 'reel edit "$1" --out "$2" --title img-0001 --preset pingel-pro --graphics --no-render --no-hook --no-cuts --no-zooms', "reel", clip, work], { env: f.env, encoding: "utf8", timeout: 120000 });
   assert.equal(again.status, 0, `${again.stdout}\n${again.stderr}`);
   assert.match(again.stdout, /reusing .*words\.json/);
-  assert.equal(f.rows().length, 1);
+  assert.equal(f.rows().length, 0);
 });
 
 test("the watcher runs the editor beside it when `reel` is not on its PATH (the Mac Mini's watcher)", (t) => {
@@ -158,5 +134,5 @@ test("the watcher runs the editor beside it when `reel` is not on its PATH (the 
   assert.doesNotMatch(said, /command not found/, "before this, the job stopped here and the clip got a failure note");
   assert.match(said, / done {2}.*Clips 1 \(0 clips\)/, said);
   assert.ok(!fs.existsSync(`${recording} - why it failed.txt`));
-  assert.equal(f.rows().length, 1, "and the clip is recorded for the whisper.cpp week");
+  assert.ok(fs.existsSync(path.join(work, "clip-1", "edit", "plan.json")), "and the clip was edited");
 });
