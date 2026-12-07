@@ -60,7 +60,7 @@ async function desktopLink(home, installed) {
 }
 
 export async function installApp(argv, deps = {}) {
-  const { values } = parseArgs({ args: argv, options: { dest: { type: "string" }, "no-desktop": { type: "boolean" } } });
+  const { values } = parseArgs({ args: argv, options: { dest: { type: "string" }, "no-desktop": { type: "boolean" }, "reel-bin": { type: "string" } } });
   const home = deps.home ?? (deps.homedir ?? os.homedir)();
   const requested = values.dest ?? path.join(home, "Applications");
   const dest = path.resolve(requested.startsWith("~/") ? path.join(home, requested.slice(2)) : requested);
@@ -87,7 +87,7 @@ export async function installApp(argv, deps = {}) {
   const backup = path.join(temp, "Previous.app");
   let keepBackup = false;
   try {
-    const script = appletSource({ envFile: path.join(home, ".reel", "env.sh"), reelBin: path.join(home, ".local", "bin", "reel") });
+    const script = appletSource({ envFile: path.join(home, ".reel", "env.sh"), reelBin: values["reel-bin"] ? path.resolve(values["reel-bin"]) : path.join(home, ".local", "bin", "reel") });
     await fs.writeFile(source, script);
     await run("osacompile", ["-o", app, source], "Could not build the Content Test app.", async (result) => {
       // The compiler can lack the Standard Additions dictionary in a sandbox. Use the same event by code.
