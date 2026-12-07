@@ -31,6 +31,7 @@ Usage
   reel speaker approve <folder> --version v --by "Client name"   record explicit client approval
   reel speaker deliver <folder> --version v                  copy the approved files
   reel speaker status <folder>                              show progress and next step
+  reel content-test --help                                 prepare and verify a branded reel delivery
   reel stitch <folder|clips...> [--order file] [--preset ...] [--use L3=2] [--drop L5] [edit options]
                                     ordered clips into one reel, with an order sheet and scene joins; a line said
                                     in more than one clip keeps its best take (stitch.takes.enabled; Takes.txt in
@@ -423,6 +424,10 @@ export async function main(argv, deps = {}) {
     case "speaker": {
       const { speakerMain } = await import("./speaker.mjs");
       return speakerMain(rest);
+    }
+    case "content-test": {
+      const { contentTestMain } = await import("./content-test/run.mjs");
+      return contentTestMain(rest, deps);
     }
     case "stitch": {
       const { opts, positionals } = parse(rest, { ...EDIT_OPTIONS, order: { type: "string" }, "no-deliver": { type: "boolean" }, use: { type: "string", multiple: true }, drop: { type: "string", multiple: true } });

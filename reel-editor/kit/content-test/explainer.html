@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>How the content system works</title></head>
+<body>
+<h1>How the Content System Works</h1>
+<p><strong>For {{name}}{{#business}}, {{business}}{{/business}}</strong>{{#byline}}<br>Built and run by {{byline}}{{/byline}}</p>
+
+<h2>The short version</h2>
+<p>You film. The system turns your clips into finished reels, writes the captions in your voice, and puts everything in one folder for you to review. You can film on your phone the way you already do.</p>
+<p>You can see the full set of {{count}} here, all using {{look}}. Each reel comes with a cover and a caption to copy into your post.</p>
+
+<h2>What the system does</h2>
+
+<h3>You drop in footage</h3>
+<p>A clip of you talking to the camera, a podcast excerpt, or a moment from the stage is enough. You do not need to trim the clip or add captions first.</p>
+
+<h3>It listens to what you said</h3>
+<p>The system transcribes your words so the edit and the post caption start with what you actually said. When a word is unclear, it can be flagged for review.{{#terms}} Your word list includes {{terms}} so names and phrases use your spelling.{{/terms}}</p>
+
+<h3>It edits in your brand</h3>
+<p>Where the source needs it, the edit can trim long pauses and false starts, clean up the sound, and add a hook headline. The cover carries the same look as the reel.</p>
+{{#keptCaptions}}<p>Where captions were already burned into the footage, we kept those captions rather than putting a second set on top.</p>{{/keptCaptions}}
+{{#addedCaptions}}<p>For footage without burned captions, we added captions in your brand so viewers can follow along with the sound off.</p>{{/addedCaptions}}
+
+<h3>It writes the post caption in your voice</h3>
+<p>Each post caption is written for {{audience}}, using the point you made in the reel and the words you would use to tell it.</p>
+
+<h3>It checks the reels before handoff</h3>
+<p>The review shows the hook, the caption, and anything that needs attention. A reel can render and still be held. If a reel is held, it needs another look before upload.</p>
+
+<h2>What you do</h2>
+<p>Film, drop the files in the shared folder, and tell us what you would change after seeing the finished reels.</p>
+
+<h2>What you get</h2>
+<p>You get the branded reels, their covers, and all the post captions together. Once you approve them, you can upload them or add them to your posting calendar. This test does not publish anything.</p>
+
+<h2>About this test</h2>
+{{#topics}}<p>This batch covers {{topics}}.</p>{{/topics}}
+<p>{{#firstName}}{{firstName}}, we'd love to hear what you think. {{/firstName}}Tell us what feels like you and what you would like changed.</p>
+</body>
+</html>
