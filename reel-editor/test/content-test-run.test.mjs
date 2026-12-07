@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { DEFAULT_CONFIG, loadConfig } from "../src/content-test/config.mjs";
-import { contentTestMain } from "../src/content-test/run.mjs";
+import { contentTestMain, readJob, runSteps } from "../src/content-test/run.mjs";
 import { startServer } from "../src/content-test/serve.mjs";
 import { verifyUpload } from "../src/content-test/verify-upload.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
@@ -16,6 +16,7 @@ const order = ["fetch", "transcribe", "detect", "pick", "write", "review", "rend
 const savedTime = "2026-01-01T10:00:00.000Z";
 const putJSON = (file, json) => fs.writeFileSync(file, JSON.stringify(json));
 const readJSON = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+const missingPid = () => { throw Object.assign(new Error("No such process"), { code: "ESRCH" }); };
 
 function fixture(t) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "content-test-"));
@@ -56,6 +57,126 @@ test("--from render reruns just render and package and keeps earlier timestamps"
   assert.equal(f.progress().steps.review.finishedAt, savedTime);
   assert.equal(f.progress().steps.render.finishedAt, f.deps.now().toISOString());
   assert.equal(f.progress().steps.package.finishedAt, f.deps.now().toISOString());
+});
+
+test("--only 2 forces just the second reel to render, then packages both reels", async (t) => {
+  const f = fixture(t);
+  await f.cli("new");
+  delete f.deps.steps.render;
+  delete f.deps.steps.package;
+  putJSON(path.join(f.dir, "picks.json"), { picks: [
+    { n: 1, file: "first.mp4", title: "First", hook: "Look again" },
+    { n: 2, file: "second.mp4", title: "Second", hook: "Keep looking" },
+  ] });
+  for (const name of ["Captions.html", "How the content system works.html"]) {
+    fs.writeFileSync(path.join(f.dir, "captions", name), "<p>Ready</p>");
+  }
+  const calls = [];
+  f.deps.exec = async (cmd, args) => {
+    assert.equal(cmd, process.execPath);
+    assert.equal(args[1], "edit");
+    calls.push(path.basename(args[2]));
+    const renders = path.join(args[args.indexOf("--out") + 1], "renders");
+    fs.mkdirSync(renders);
+    fs.writeFileSync(path.join(renders, "result.mp4"), `Edit ${calls.length}`);
+  };
+  await f.cli("run", "--from", "render");
+  assert.deepEqual(calls, ["first.mp4", "second.mp4"]);
+  const updated = await f.cli("run", "--from", "render", "--only", "2");
+  assert.deepEqual(calls, ["first.mp4", "second.mp4", "second.mp4"]);
+  assert.deepEqual(Object.keys(updated.steps), ["render", "package"]);
+  assert.equal(fs.readFileSync(path.join(f.dir, "deliver", "01 First.mp4"), "utf8"), "Edit 1");
+  assert.equal(fs.readFileSync(path.join(f.dir, "deliver", "02 Second.mp4"), "utf8"), "Edit 3");
+  assert.equal(updated.job, undefined);
+});
+
+test("--only requires --from render and a positive whole reel number", async (t) => {
+  const f = fixture(t);
+  await f.cli("new");
+  await assert.rejects(f.cli("run", "--only", "2"), /Use --only with --from render/);
+  await assert.rejects(runSteps(f.dir, { from: "pick", only: 2 }, f.deps), /Use --only with --from render/);
+  for (const value of ["0", "2.5", "1e2", "9007199254740992"]) {
+    await assert.rejects(f.cli("run", "--from", "render", "--only", value), /positive whole reel number/);
+  }
+  assert.deepEqual(f.calls, []);
+  assert.equal(readJob(f.dir), null);
+});
+
+test("a live lock refuses another run, reports its job and is cleared after success", async (t) => {
+  const f = fixture(t);
+  await f.cli("new");
+  const pid = 7123;
+  f.deps.pid = pid;
+  f.deps.kill = (candidate, signal) => {
+    assert.equal(candidate, pid);
+    assert.equal(signal, 0);
+  };
+  let enter, resume;
+  const entered = new Promise((resolve) => { enter = resolve; });
+  const paused = new Promise((resolve) => { resume = resolve; });
+  f.deps.steps.render = async () => { enter(); await paused; };
+  const lock = path.join(f.dir, "run.lock");
+  const ongoing = runSteps(f.dir, { from: "render", only: 2 }, f.deps);
+  try {
+    await Promise.race([entered, ongoing]);
+    const args = { from: "render", straight: false, only: 2 };
+    const job = { pid, args, startedAt: savedTime };
+    assert.deepEqual(readJSON(lock), job);
+    assert.deepEqual(f.progress().job, job);
+    assert.deepEqual(readJob(f.dir, f.deps), { running: true, pid, args });
+    await assert.rejects(f.cli("run"), /A run is already working on this folder/);
+    assert.deepEqual(readJSON(lock), job);
+    assert.deepEqual(f.progress().job, job);
+  } finally {
+    resume();
+    await ongoing;
+  }
+  assert.equal(f.progress().job, undefined);
+  assert.equal(readJob(f.dir), null);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("a dead lock is taken over and the replacement job is cleared after failure", async (t) => {
+  const f = fixture(t);
+  await f.cli("new");
+  const stale = { pid: 7123, args: { straight: true }, startedAt: "2025-01-01T10:00:00.000Z" };
+  const lock = path.join(f.dir, "run.lock");
+  putJSON(lock, stale);
+  putJSON(path.join(f.dir, "progress.json"), { ...f.progress(), job: stale });
+  f.deps.pid = 8234;
+  f.deps.kill = (pid, signal) => {
+    assert.equal(pid, stale.pid);
+    assert.equal(signal, 0);
+    missingPid();
+  };
+  assert.deepEqual(readJob(f.dir, f.deps), { running: false, pid: stale.pid, args: stale.args });
+  f.deps.steps.fetch = async () => {
+    const fresh = { pid: f.deps.pid, args: { straight: false }, startedAt: savedTime };
+    assert.deepEqual(readJSON(lock), fresh);
+    assert.deepEqual(f.progress().job, fresh);
+    throw new Error("No input clips");
+  };
+  await assert.rejects(f.cli("run"), /fetch failed: No input clips/);
+  assert.equal(f.progress().job, undefined);
+  assert.equal(f.progress().error.step, "fetch");
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test("job and lock are cleared even when run setup fails before any step", async (t) => {
+  const f = fixture(t);
+  await f.cli("new");
+  f.deps.env.REEL_CONTENT_TEST_CONFIG = path.join(f.home, "missing.json");
+  await assert.rejects(f.cli("run"), /Cannot read content test settings/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.progress().job, undefined);
+  assert.equal(fs.existsSync(path.join(f.dir, "run.lock")), false);
+});
+
+test("content test help lists the desktop app commands", () => {
+  const logs = [];
+  contentTestMain(["--help"], { log: (message) => logs.push(message) });
+  assert.match(logs[0], /^  reel content-test app$/m);
+  assert.match(logs[0], /^  reel content-test install-app$/m);
 });
 
 test("review parks the run until explicit continuation, and --straight bypasses it", async (t) => {

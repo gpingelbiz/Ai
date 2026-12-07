@@ -26,6 +26,10 @@ function gate(run, key) {
   return JSON.parse(fs.readFileSync(path.join(run.dir, "work", key, "gate.json"), "utf8"));
 }
 
+function status(run, key) {
+  return JSON.parse(fs.readFileSync(path.join(run.dir, "work", key, "status.json"), "utf8"));
+}
+
 test("burned edit disables layered edits and places its supplied hook", () => {
   const pick = { src: "source.mp4", dir: "work/01-sample", hook: "Keep going — it matters", burned: true };
   assert.deepEqual(editArgs(pick, { hookPosition: 0.08, broll: true }), [
@@ -40,6 +44,107 @@ test("clean edit keeps captions on and requires an opt in for B roll", () => {
   const base = ["edit", pick.src, "--out", pick.dir, "--hook", pick.hook];
   assert.deepEqual(editArgs(pick), [...base, "--no-broll"]);
   assert.deepEqual(editArgs(pick, { broll: true }), base);
+  assert.deepEqual(editArgs({ ...pick, burned: null, mode: "burned" }), [...base, "--no-broll"]);
+  assert.ok(editArgs({ ...pick, burned: undefined, mode: "burned" }).includes("--no-captions"));
+});
+
+test("unchanged reels are cached and changing one hook clears only that reel's work folder", async (t) => {
+  const picks = [
+    { file: "first.mp4", start: 0, end: 10, title: "First", hook: "Look again", burned: null },
+    { file: "second.mp4", start: 1, end: 20, title: "Second", hook: "Ask again", burned: true },
+  ];
+  const run = fixture(t, picks, { hookPosition: 0.08, broll: true });
+  const calls = [];
+  const first = path.join(run.dir, "work", "01-first");
+  const second = path.join(run.dir, "work", "02-second");
+  const deps = { exec: async (_cmd, args) => {
+    calls.push(path.basename(args[2]));
+    if (calls.length > 2) {
+      assert.equal(fs.existsSync(path.join(second, "stale.txt")), false);
+      assert.equal(fs.existsSync(path.join(second, "final.mp4")), false);
+      assert.equal(fs.existsSync(path.join(second, "renders")), false);
+    }
+    fakeEditOutput(args);
+  } };
+  await render(run, deps);
+  const hash = createHash("sha1").update(JSON.stringify({
+    file: "first.mp4", start: 0, end: 10, hook: "Look again", title: "First", burned: null, hookPosition: 0.08, broll: true,
+  })).digest("hex");
+  const savedFirst = status(run, "01-first");
+  const savedSecond = status(run, "02-second");
+  assert.equal(savedFirst.hash, hash);
+  fs.writeFileSync(path.join(first, "keep.txt"), "untouched");
+  fs.writeFileSync(path.join(second, "stale.txt"), "from earlier edit");
+  await render(run, deps);
+  assert.deepEqual(calls, ["first.mp4", "second.mp4"]);
+  assert.deepEqual(status(run, "02-second"), savedSecond);
+  picks[1].hook = "Ask a different question";
+  fs.writeFileSync(path.join(run.dir, "picks.json"), JSON.stringify({ picks }));
+  await render(run, deps);
+  assert.deepEqual(calls, ["first.mp4", "second.mp4", "second.mp4"]);
+  assert.deepEqual(status(run, "01-first"), savedFirst);
+  assert.notEqual(status(run, "02-second").hash, savedSecond.hash);
+  assert.equal(fs.readFileSync(path.join(first, "keep.txt"), "utf8"), "untouched");
+  fs.unlinkSync(path.join(second, "final.mp4"));
+  await render(run, deps);
+  assert.deepEqual(calls, ["first.mp4", "second.mp4", "second.mp4", "second.mp4"]);
+});
+
+test("render writes queued, rendering and terminal job states with the same hash", async (t) => {
+  const run = fixture(t, [
+    { file: "first.mp4", title: "First", hook: "Look again", burned: false },
+    { file: "second.mp4", title: "Second", hook: "Ask again", burned: true },
+  ]);
+  const keys = ["01-first", "02-second"];
+  const seen = [];
+  const times = Array.from({ length: 4 }, (_, i) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)));
+  let reads = 0;
+  await render(run, {
+    now: () => {
+      const snapshot = status(run, keys[Math.floor(reads / 2)]);
+      assert.equal(snapshot.state, reads % 2 === 0 ? "queued" : "rendering");
+      assert.equal(snapshot.finishedAt, null);
+      assert.equal(snapshot.error, null);
+      if (reads % 2 === 0) assert.equal(snapshot.startedAt, null);
+      seen.push(snapshot.hash);
+      return times[reads++];
+    },
+    exec: async (_cmd, args) => {
+      if (path.basename(args[2]) === "first.mp4") {
+        assert.equal(status(run, keys[0]).state, "rendering");
+        assert.equal(status(run, keys[1]).state, "queued");
+        fakeEditOutput(args);
+      } else {
+        assert.equal(status(run, keys[0]).state, "done");
+        assert.equal(status(run, keys[1]).state, "rendering");
+        return { code: 2 };
+      }
+    },
+  });
+  assert.equal(reads, 4);
+  for (const [i, key] of keys.entries()) {
+    assert.match(seen[i * 2], /^[0-9a-f]{40}$/);
+    assert.equal(seen[i * 2], seen[i * 2 + 1]);
+    assert.deepEqual(status(run, key), {
+      state: i === 0 ? "done" : "failed", hash: seen[i * 2],
+      startedAt: times[i * 2].toISOString(), finishedAt: times[i * 2 + 1].toISOString(),
+      error: i === 0 ? null : "Edit exited with 2",
+    });
+  }
+});
+
+test("forced render clears its work files without following their links", async (t) => {
+  const run = fixture(t, [{ file: "first.mp4", title: "First", hook: "Look again" }]);
+  const deps = { exec: async (_cmd, args) => { fakeEditOutput(args); } };
+  await render(run, deps);
+  const out = path.join(run.dir, "work", "01-first");
+  const keeper = path.join(run.dir, "keeper.txt");
+  fs.writeFileSync(keeper, "keep this");
+  fs.symlinkSync(keeper, path.join(out, "old.txt"));
+  await render(run, { ...deps, only: 1 });
+  assert.equal(fs.existsSync(path.join(out, "old.txt")), false);
+  assert.equal(fs.readFileSync(keeper, "utf8"), "keep this");
+  await assert.rejects(render(run, { ...deps, only: 2 }), /no reel with that number/);
 });
 
 test("render logs a held master gate even when preflight passes and copies the untrimmed result", async (t) => {
@@ -103,7 +208,7 @@ test("a failed edit is recorded and skipped without hiding preflight failures on
   assert.equal(fs.existsSync(stale), false);
   assert.deepEqual(gate(run, "01-input"), { verdict: "HELD", reasons: ["Edit exited with 1"] });
   assert.deepEqual(gate(run, "02-another-thought"), { verdict: "HELD", reasons: ["audio clipped", "static open"] });
-  await assert.rejects(render(run, { exec: async () => ({ code: 2 }) }), /No reels rendered/);
+  await assert.rejects(render(run, { only: 2, exec: async () => ({ code: 2 }) }), /No reels rendered/);
   assert.deepEqual(gate(run, "02-another-thought"), { verdict: "HELD", reasons: ["Edit exited with 2"] });
 });
 

@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Content Test</title>
+<style nonce="__NONCE__">
+:root {
+  color-scheme: light;
+  --ink: #212624;
+  --muted: #555e59;
+  --line: #d9e0dc;
+  --paper: #fff;
+  --ground: #f3f6f4;
+  --accent: #175c49;
+  --tint: #e6f3ed;
+  --red: #a12831;
+  font: 16px/1.55 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--ground);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+.shell { width: min(100% - 3rem, 67rem); margin: 0 auto; }
+header { background: var(--paper); border-bottom: 1px solid var(--line); }
+header .shell { display: flex; gap: .8rem; align-items: center; min-height: 4.25rem; }
+.brand, .eyebrow { color: var(--accent); font-weight: 720; }
+.brand { letter-spacing: -.025em; }
+.eyebrow { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; }
+main { padding: 2.7rem 0 4rem; }
+h1, h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+h1 { font-size: clamp(2rem, 4vw, 3.2rem); line-height: 1.08; letter-spacing: -.06em; }
+h2 { font-size: 1.25rem; line-height: 1.25; letter-spacing: -.02em; }
+h3 { font-size: 1rem; }
+.lead { margin-top: .7rem; max-width: 43rem; }
+.muted, .help { color: var(--muted); }
+.help { font-size: .875rem; }
+.panel, .card, .steps {
+  background: var(--paper); border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem;
+}
+.panel, .grid, .steps { margin-top: 1.25rem; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.start-grid { grid-template-columns: 1.2fr 1fr; }
+.row { display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+.stack { display: grid; gap: .85rem; }
+.notice, .message { padding: .8rem 1rem; border-radius: .65rem; background: var(--tint); }
+.notice { margin-top: 1rem; }
+.message { margin-bottom: 1rem; }
+.message.problem { background: #fff2f2; }
+.problem { color: var(--red); }
+button {
+  border: 1px solid var(--line); border-radius: .65rem; padding: .55rem .8rem; min-height: 2.5rem;
+  color: var(--ink); background: var(--paper); font: inherit; font-weight: 630; cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { cursor: not-allowed; opacity: .55; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.primary { color: white; background: var(--accent); border-color: var(--accent); }
+.drop {
+  display: grid; justify-items: center; gap: .55rem; margin-top: 1rem;
+  padding: 1.4rem .85rem; border: 1px dashed var(--accent); border-radius: .75rem; text-align: center;
+}
+.drop.over { background: var(--tint); }
+.list { list-style: none; padding: 0; margin: 0; }
+.list li + li { border-top: 1px solid var(--line); }
+.list button { width: 100%; text-align: left; border: 0; overflow-wrap: anywhere; }
+.steps { list-style-position: inside; width: min(100%, 36rem); }
+.steps li { padding: .5rem .8rem; color: var(--muted); }
+.steps li[aria-current] { color: var(--accent); font-weight: 700; background: var(--tint); border-radius: .5rem; }
+.steps li.done { color: var(--accent); }
+.field { display: grid; gap: .3rem; min-width: 0; }
+.field label { font-weight: 650; }
+.field input, textarea {
+  width: 100%; border: 1px solid var(--line); border-radius: .55rem; padding: .5rem .65rem; font: inherit; color: inherit;
+}
+textarea { resize: vertical; min-height: 7rem; }
+.field [aria-invalid="true"] { border-color: var(--red); }
+.toggle { display: flex; gap: .55rem; align-items: center; width: fit-content; }
+input[type="checkbox"], progress { accent-color: var(--accent); }
+.toolbar { margin-top: 1.2rem; }
+progress { width: 100%; }
+.preview { display: flex; flex-wrap: wrap; justify-content: flex-start; align-items: start; gap: .6rem; }
+.preview img, .preview video { background: var(--ground); border-radius: .55rem; object-fit: contain; max-width: 100%; }
+.preview video { width: 10.5rem; max-height: 20rem; }
+.preview img { width: 5.5rem; max-height: 10rem; }
+@media (max-width: 760px) {
+  .shell { width: min(100% - 2rem, 67rem); }
+  main { padding-top: 1.7rem; }
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}
+</style>
+</head>
+<body>
+<header><div class="shell"><span class="brand">Content Test</span><button id="home" type="button" hidden>All runs</button></div></header>
+<main class="shell">
+  <p id="error" class="message problem" role="alert" hidden></p>
+  <p id="message" class="message" role="status" hidden></p>
+  <div id="screen"></div>
+</main>
+<noscript>This page needs JavaScript to work.</noscript>
+<script nonce="__NONCE__">
+"use strict";
+
+const token = new URLSearchParams(location.search).get("token");
+const screen = document.getElementById("screen");
+const home = document.getElementById("home");
+const viewers = ["start", "working", "review", "rendering", "results"];
+const steps = [
+  ["fetch", "Gather clips"], ["transcribe", "Listen to the clips"], ["detect", "Check for existing captions"],
+  ["pick", "Choose reels"], ["write", "Write captions"], ["review", "Get your picks ready"]
+];
+const videoExt = /\.(mp4|mov|m4v)$/i;
+const clock = { set: window.setTimeout.bind(window), clear: window.clearTimeout.bind(window) };
+const list = (items, key) => Array.isArray(items) ? items : Array.isArray(items?.[key]) ? items[key] : [];
+const safeText = (value, fallback = "") => typeof value === "string" && value &&
+  !/(?:^|\s)\/[\w.-]+\/|\w+:\/{2}/u.test(value) ? value : fallback;
+const errorText = (error) => safeText(error?.message, "Something went wrong. Please try again.");
+let state = {}, runs = [], run = null, id = null, view = "start", timer;
+let draft = [], issues = [], dirty = false, pending = false, renderRequested = false;
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function button(text, handler, { primary = false, disabled = false } = {}) {
+  const node = el("button", text, primary ? "primary" : "");
+  node.type = "button";
+  node.disabled = disabled;
+  node.addEventListener("click", handler);
+  return node;
+}
+
+function group(tag, className, ...children) {
+  const node = el(tag, undefined, className);
+  node.append(...children);
+  return node;
+}
+
+function banner(which, text = "") {
+  const node = document.getElementById(which);
+  node.textContent = text;
+  node.hidden = !text;
+}
+
+function intro(label, title, help) {
+  return group("div", "stack", el("p", label, "eyebrow"), el("h1", title),
+    el("p", help, "lead muted"));
+}
+
+async function api(route, { method = "GET", data, clip } = {}) {
+  const headers = { "X-Content-Test-Token": token || "" };
+  if (data !== undefined) headers["Content-Type"] = "application/json";
+  const response = await fetch(route, {
+    method, headers, body: clip ?? (data === undefined ? undefined : JSON.stringify(data)),
+    cache: "no-store", credentials: "omit"
+  });
+  const value = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(safeText(value?.error, "This step could not finish. Please try again."));
+  return value;
+}
+
+const route = (action = "") => "/api/runs/" + encodeURIComponent(id) + action;
+const post = (action, data = {}) => api(route(action), { method: "POST", data });
+const runId = (entry) => typeof entry === "string" ? entry : entry?.id;
+const progressOf = (value) => value?.progress ?? value ?? {};
+const reelTitle = (reel, n) => safeText(reel.title, "Reel " + n);
+const pickRows = () => list(run?.picks, "picks");
+const currentJob = () => run?.job ?? run?.lock;
+const statusOf = (reel) => reel?.status?.state ?? reel?.state ?? (typeof reel?.status === "string" ? reel.status : "");
+const reelNumber = (reel, index) => reel.n ?? index + 1;
+const preparationFailed = () => (progressOf(run).error || run?.state === "failed" || run?.phase === "failed") &&
+  !currentJob()?.running && !run?.running;
+
+function reelRows() {
+  const reported = list(run?.reels ?? run?.renders, "reels");
+  const byNumber = new Map(pickRows().map((pick, i) => [reelNumber(pick, i), pick]));
+  for (const [i, reel] of reported.entries()) {
+    const n = reelNumber(reel, i);
+    byNumber.set(n, { ...byNumber.get(n), ...reel, n });
+  }
+  return [...byNumber.values()];
+}
+
+function phase(value) {
+  if (!value) return "start";
+  const progress = progressOf(value), job = currentJob(), reels = reelRows();
+  const args = Array.isArray(job?.args) ? job.args : [];
+  const isRenderJob = job?.running && (job.args?.from === "render" || args.includes("render") || args.includes("--from=render"));
+  const activeRender = reels.some((reel) => ["queued", "rendering"].includes(statusOf(reel)));
+  const finishedRender = reels.some((reel) => ["done", "failed"].includes(statusOf(reel)) || reel.gate);
+  if (activeRender || isRenderJob) return "rendering";
+  if (job?.running || value.running === true) return renderRequested ? "rendering" : "working";
+  const stage = value.phase ?? value.state;
+  if (viewers.includes(stage) && stage !== "start") return stage;
+  if (stage === "done" || progress.steps?.render || finishedRender) return "results";
+  if (progress.stopped === "review" || progress.steps?.review) return "review";
+  return "working";
+}
+
+function mediaUrl(file) {
+  if (typeof file !== "string" || !file || /[\\\p{Cc}]/u.test(file) ||
+      file.split("/").some((part) => !part || part === "." || part === "..")) return null;
+  return route("/media/" + encodeURIComponent(file));
+}
+
+function draw() {
+  home.hidden = id === null;
+  home.disabled = pending;
+  screen.replaceChildren(({ start: startScreen, working: workingScreen, review: reviewScreen,
+    rendering: renderingScreen, results: resultsScreen })[view]());
+}
+
+async function action(task) {
+  if (pending) return;
+  pending = true;
+  banner("error");
+  banner("message");
+  document.querySelectorAll("button, #clip-picker").forEach((node) => { node.disabled = true; });
+  try { await task(); }
+  catch (error) { banner("error", errorText(error)); }
+  finally { pending = false; draw(); }
+}
+
+function stopPolling() {
+  clock.clear(timer);
+  timer = undefined;
+}
+
+function poll() {
+  stopPolling();
+  if (id === null || (view !== "working" && view !== "rendering")) return;
+  if (view === "working" && preparationFailed()) return;
+  const target = id;
+  timer = clock.set(async () => {
+    if (target !== id) return;
+    if (pending) { poll(); return; }
+    try { await update(target); }
+    catch (error) {
+      if (target === id) { banner("error", errorText(error)); poll(); }
+    }
+  }, 2000);
+}
+
+async function update(target, { hydrate = false } = {}) {
+  const value = await api("/api/runs/" + encodeURIComponent(target));
+  if (target !== id) return;
+  run = value;
+  const next = phase(value);
+  if (next === "review" && (view !== "review" || hydrate)) fillDraft();
+  if (next === "review" || next === "results") renderRequested = false;
+  view = next;
+  if (!pending) draw();
+  poll();
+}
+
+async function loadHome() {
+  stopPolling();
+  id = null; run = null; view = "start"; renderRequested = false;
+  const [me, history] = await Promise.all([api("/api/state"), api("/api/runs")]);
+  state = me ?? {};
+  runs = list(history, "runs");
+}
+
+async function startFrom(created, files = []) {
+  const key = runId(created);
+  if (key == null) return;
+  for (const [index, file] of files.entries()) {
+    banner("message", "Adding clip " + (index + 1) + " of " + files.length + "…");
+    await api("/api/runs/" + encodeURIComponent(key) + "/clips/" + encodeURIComponent(file.name),
+      { method: "PUT", clip: file });
+  }
+  id = key; run = null; view = "working"; draw();
+  banner("message");
+  await post("/start");
+  await update(id);
+}
+
+function addFiles(files) {
+  const videos = [...files].filter((file) => videoExt.test(file.name));
+  if (!videos.length) { banner("error", "Choose videos in MP4, MOV or M4V format."); return; }
+  if (videos.some((file) => file.size > 4 * 1024 ** 3)) {
+    banner("error", "Each clip must be 4 GB or smaller."); return;
+  }
+  action(async () => {
+    await startFrom(await api("/api/runs", { method: "POST", data: { folder: null } }), videos);
+  });
+}
+
+function startScreen() {
+  const wrap = el("div");
+  wrap.append(intro("Your workspace", "Make reels from your clips", "Start with a folder or drop in videos. You can review the picks and captions before making the finished reels."));
+  if (state.hasClaude === false) wrap.append(el("p",
+    "Claude Code needs to be signed in on this Mac before the picks and captions can be written", "notice"));
+  const choose = button("Choose a folder of clips", () => action(async () => {
+    await startFrom(await api("/api/runs", { method: "POST", data: { choose: true } }));
+  }), { primary: true, disabled: pending });
+  const input = el("input");
+  input.id = "clip-picker";
+  input.type = "file";
+  input.accept = ".mp4,.mov,.m4v";
+  input.multiple = true;
+  input.hidden = true;
+  input.disabled = pending;
+  input.addEventListener("change", () => { addFiles(input.files); input.value = ""; });
+  const drop = group("div", "drop", el("strong", "Drop videos here"),
+    el("p", "MP4, MOV or M4V", "help"), input,
+    button("Browse for videos", () => input.click(), { disabled: pending }));
+  for (const event of ["dragenter", "dragover"]) drop.addEventListener(event, (e) => {
+    e.preventDefault(); if (!pending) drop.classList.add("over");
+  });
+  drop.addEventListener("dragleave", (e) => { if (!drop.contains(e.relatedTarget)) drop.classList.remove("over"); });
+  drop.addEventListener("drop", (e) => {
+    e.preventDefault(); drop.classList.remove("over");
+    if (!pending) addFiles(e.dataTransfer.files);
+  });
+  const past = el("ul", undefined, "list");
+  for (const entry of runs) {
+    const key = runId(entry);
+    if (key == null) continue;
+    past.append(group("li", "", button(safeText(entry.name ?? entry.title ?? key, "Open run"), () =>
+      action(async () => {
+        view = "start"; run = null; id = key;
+        await update(key, { hydrate: true });
+      }), { disabled: pending })));
+  }
+  const history = group("section", "panel stack", el("h2", "Past runs"),
+    past.childElementCount ? past : el("p", "Your runs will show up here.", "muted"));
+  wrap.append(group("div", "grid start-grid", group("section", "panel", choose, drop), history));
+  return wrap;
+}
+
+function workingScreen() {
+  const progress = progressOf(run);
+  const done = progress.steps ?? {};
+  const current = run?.currentStep ?? progress.currentStep ?? progress.error?.step ??
+    steps.find(([step]) => !done[step])?.[0];
+  const items = el("ol", undefined, "steps");
+  for (const [step, label] of steps) {
+    const row = el("li", label + (done[step] ? " ✓" : ""), done[step] ? "done" : "");
+    if (step === current) row.setAttribute("aria-current", "step");
+    items.append(row);
+  }
+  const wrap = group("div", "", intro("Getting ready", "Preparing your reels",
+    "Leave the app open while the clips are read and your picks are written."), items);
+  if (preparationFailed()) {
+    wrap.append(group("div", "panel stack", el("p", "This run stopped before the picks were ready.", "problem"),
+      button("Try again", () => action(async () => { await post("/start"); await update(id); }), { disabled: pending })));
+  }
+  return wrap;
+}
+
+const fieldNames = new Map([
+  ["hook", "hook"], ["title", "title"], ["caption", "caption"], ["burned", "burned"]
+]);
+
+function issue(raw, n, fallback) {
+  const text = typeof raw === "string" ? raw : raw?.message ?? raw?.reason ?? raw?.note ?? raw?.code ?? raw?.problem;
+  const prefixed = /^(hook|title|caption|burned)\s*:\s*/i.exec(text ?? "");
+  const field = fieldNames.get(String(raw?.field ?? prefixed?.[1] ?? fallback ?? "").toLowerCase()) ?? "";
+  const detail = prefixed ? text.slice(prefixed[0].length) : text;
+  const plain = new Map([
+    ["number not in transcript", "Use only numbers spoken in this clip."],
+    ["capitalized name not in transcript", "Use only names spoken in this clip."],
+    ["accent count must be one", "Put stars around just one word."],
+    ["dash present", "Use a comma or a full stop instead of a dash."],
+    ["dash punctuation", "Use a comma or a full stop instead of a dash."],
+    ["hook starts with a callout prefix", "Start with the hook itself."],
+    ["hook has an emoji or hashtag", "Leave emojis and hashtags out of the hook."],
+    ["hook longer than eight words", "Shorten the hook."]
+  ]);
+  let message = plain.get(detail?.toLowerCase()) ?? safeText(detail, "This needs another look.");
+  if (/^opens with /i.test(detail ?? "")) message = "Try a different opening word.";
+  if (/^number not in transcript\s*:/i.test(detail ?? "")) message = "Use only numbers spoken in this clip.";
+  return { n: raw?.n ?? n, field, message, blocking: raw?.blocking !== false && raw?.severity !== "warning" };
+}
+
+function fillDraft(saved = run) {
+  const picks = list(saved?.picks, "picks"), captions = list(saved?.captions, "captions");
+  const byNumber = new Map(captions.map((cap, i) => [reelNumber(cap, i), cap]));
+  issues = list(saved?.problems, "problems").map((raw) => issue(raw));
+  draft = picks.map((pick, i) => {
+    const n = reelNumber(pick, i), cap = byNumber.get(n);
+    for (const raw of list(pick.problems, "problems")) issues.push(issue(raw, n, "hook"));
+    for (const raw of list(cap?.problems, "problems")) issues.push(issue(raw, n, "caption"));
+    return { n, hook: typeof pick.hook === "string" ? pick.hook : pick.hook?.text ?? "",
+      title: pick.title ?? "", original: reelTitle(pick, n), caption: cap?.text ?? pick.caption ?? "",
+      burned: pick.burned === true, drop: false };
+  });
+  dirty = false;
+}
+
+function editField(label, key, row, problems, hint) {
+  const uid = "reel-" + row.n + "-" + key;
+  const title = el("label", label);
+  title.htmlFor = uid;
+  const input = el(key === "caption" ? "textarea" : "input");
+  input.id = uid;
+  if (key === "burned") {
+    input.type = "checkbox";
+    input.checked = row.burned;
+  } else {
+    input.value = row[key];
+  }
+  input.addEventListener("input", () => {
+    row[key] = key === "burned" ? input.checked : input.value;
+    dirty = true;
+    syncReviewActions();
+  });
+  const wrap = key === "burned" ? group("label", "toggle", input, el("span", label))
+    : group("div", "field", title, input);
+  const related = [];
+  if (hint) {
+    const tip = el("p", hint, "help");
+    tip.id = uid + "-help"; related.push(tip.id); wrap.append(tip);
+  }
+  if (problems.length) {
+    const messages = el("div", undefined, "problem help");
+    messages.id = uid + "-problems"; related.push(messages.id);
+    for (const message of new Set(problems.map((p) => p.message))) messages.append(el("p", message));
+    if (problems.some((entry) => entry.blocking)) input.setAttribute("aria-invalid", "true");
+    if (key === "burned") {
+      input.setAttribute("aria-describedby", messages.id);
+      return group("div", "field", wrap, messages);
+    }
+    wrap.append(messages);
+  }
+  if (related.length) input.setAttribute("aria-describedby", related.join(" "));
+  return wrap;
+}
+
+function syncReviewActions(root = screen) {
+  const save = root.querySelector("#save-edits"), render = root.querySelector("#render-reels");
+  if (!save || !render) return;
+  const active = draft.filter((row) => !row.drop);
+  const blocked = issues.some((p) => p.blocking && !draft.some((row) => row.n === Number(p.n) && row.drop));
+  save.disabled = pending || !dirty || !active.length;
+  render.disabled = pending || dirty || blocked || !active.length;
+  root.querySelector("#render-help").textContent = !active.length ? "Keep at least one reel to continue."
+    : dirty ? "Save your changes before making the reels."
+      : blocked ? "Fix the notes marked in red and save your changes." : "";
+}
+
+function reviewScreen() {
+  const wrap = group("div", "", intro("Your picks", "Review the reels",
+    "Change the order, keep the reels you want, and make the words sound like you."));
+  const cards = el("div", undefined, "grid");
+  const globalIssues = issues.filter((p) => p.n == null || !draft.some((row) => row.n === Number(p.n)));
+  if (globalIssues.length) wrap.append(group("div", "panel problem",
+    ...[...new Set(globalIssues.map((p) => p.message))].map((message) => el("p", message))));
+  for (const [i, row] of draft.entries()) {
+    const problems = issues.filter((p) => row.n === Number(p.n));
+    const reorder = (offset) => {
+      [draft[i], draft[i + offset]] = [draft[i + offset], draft[i]]; dirty = true; draw();
+    };
+    const title = el("h2", row.original);
+    if (row.drop) {
+      cards.append(group("article", "card stack", title, el("p", "Removed from this run.", "muted"),
+        button("Keep this reel", () => { row.drop = false; dirty = true; draw(); }, { disabled: pending })));
+      continue;
+    }
+    cards.append(group("article", "card stack", title,
+      editField("Hook", "hook", row, problems.filter((p) => p.field === "hook"),
+        "Put stars around *one word* to give it the accent color."),
+      editField("Title", "title", row, problems.filter((p) => p.field === "title")),
+      editField("Caption", "caption", row, problems.filter((p) => p.field === "caption")),
+      editField("Already has captions", "burned", row, problems.filter((p) => p.field === "burned")),
+      ...[...new Set(problems.filter((p) => !p.field).map((p) => p.message))].map((message) => el("p", message, "problem")),
+      group("div", "row",
+        button("Up", () => reorder(-1), { disabled: pending || i === 0 }),
+        button("Down", () => reorder(1), { disabled: pending || i === draft.length - 1 }),
+        button("Remove", () => { row.drop = true; dirty = true; draw(); }, { disabled: pending }))));
+  }
+  const save = button("Save", () => action(async () => {
+    const picks = draft.map(({ n, hook, title, caption, burned, drop }) => ({ n, hook, title, caption, burned, drop }));
+    const saved = await post("/edits", { order: picks.map(({ n }) => n), picks });
+    if (saved?.picks) fillDraft(saved);
+    else await update(id, { hydrate: true });
+    banner("message", "Changes saved.");
+  }));
+  save.id = "save-edits";
+  const render = button("Render", () => action(() => beginRender("/render")), { primary: true });
+  render.id = "render-reels";
+  const help = el("p", "", "help"); help.id = "render-help";
+  wrap.append(cards, group("div", "toolbar stack", group("div", "row", save, render), help));
+  syncReviewActions(wrap);
+  return wrap;
+}
+
+async function beginRender(actionPath) {
+  await post(actionPath);
+  renderRequested = true;
+  view = "rendering";
+  poll();
+}
+
+function renderingScreen() {
+  const wrap = group("div", "", intro("Making your reels", "Rendering",
+    "You can leave this page open and come back when your reels are ready."));
+  const table = el("div", undefined, "grid");
+  const labels = { queued: "Waiting", rendering: "Making the video", done: "Ready", failed: "Could not finish" };
+  for (const [index, reel] of reelRows().entries()) {
+    const state = statusOf(reel) || "queued";
+    const reported = reel.percent ?? reel.status?.percent;
+    const percent = Number.isFinite(reported) ? Math.max(0, Math.min(100, Math.round(reported)))
+      : state === "done" ? 100 : state === "queued" ? 0 : null;
+    const progress = el("progress");
+    progress.max = 100;
+    if (percent !== null) progress.value = percent;
+    progress.setAttribute("aria-label", "Render progress for " + reelTitle(reel, reelNumber(reel, index)));
+    table.append(group("article", "card stack", el("h2", reelTitle(reel, reelNumber(reel, index))),
+      el("p", (labels[state] ?? labels.queued) + (percent === null ? "" : " · " + percent + "%"),
+        state === "failed" ? "problem" : "muted"),
+      ...(state === "failed" && percent === null ? [] : [progress])));
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+function resultsScreen() {
+  const wrap = group("div", "", intro("Finished reels", "Your results",
+    "Preview the videos here, or open the folder to find everything on this Mac."));
+  const controls = group("div", "row toolbar",
+    button("Show in Finder", () => action(() => post("/reveal")), { disabled: pending }));
+  if (state.hasDrive === true) controls.append(button("Copy to Google Drive folder", () => action(async () => {
+    await post("/copy-to-drive"); banner("message", "Copied to your Google Drive folder.");
+  }), { primary: true, disabled: pending }));
+  const cards = el("div", undefined, "grid");
+  for (const [index, reel] of reelRows().entries()) {
+    const n = reelNumber(reel, index);
+    const title = reelTitle(reel, n);
+    const work = reel.key && statusOf(reel) !== "failed" ? "work/" + reel.key + "/" : null;
+    const cover = mediaUrl(reel.coverFile ?? reel.cover ?? reel.media?.cover ?? (work && work + "cover.png"));
+    const video = mediaUrl(reel.videoFile ?? reel.video ?? reel.media?.video ?? (work && work + "final.mp4"));
+    const preview = el("div", undefined, "preview");
+    if (cover) {
+      const image = el("img"); image.alt = "Cover for " + title; image.src = cover; image.loading = "lazy";
+      preview.append(image);
+    }
+    if (video) {
+      const player = el("video"); player.controls = true; player.playsInline = true; player.preload = "metadata"; player.src = video;
+      player.setAttribute("aria-label", "Preview " + title); if (cover) player.poster = cover;
+      preview.append(player);
+    }
+    const card = group("article", "card stack", el("h2", title));
+    const noPreview = el("p", "No preview is available for this reel.", "muted");
+    noPreview.hidden = Boolean(preview.childElementCount);
+    for (const asset of preview.children) asset.addEventListener("error", () => {
+      asset.remove();
+      if (!preview.childElementCount) noPreview.hidden = false;
+    });
+    card.append(preview, noPreview);
+    const gate = reel.gate;
+    const verdict = gate?.verdict ?? gate?.state ?? gate;
+    if (verdict === "HELD") {
+      const reasons = Array.isArray(gate?.reasons) ? gate.reasons.join(". ") : gate?.reason;
+      card.append(el("p", "Held by the final check: " + safeText(reasons, "This reel needs another look."), "problem"));
+    } else if (statusOf(reel) === "failed") {
+      card.append(el("p", "This reel could not finish.", "problem"));
+    }
+    card.append(button("Re-render this one", () => action(() => beginRender("/render/" + n)), { disabled: pending }));
+    cards.append(card);
+  }
+  wrap.append(controls, cards);
+  return wrap;
+}
+
+home.addEventListener("click", () => {
+  if (view === "review" && dirty && !window.confirm("Leave this review without saving your changes?")) return;
+  action(loadHome);
+});
+action(loadHome);
+</script>
+</body>
+</html>

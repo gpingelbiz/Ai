@@ -2,13 +2,18 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { noDashes } from "../text.mjs";
-import { PKG_ROOT, readJSON, slug, writeJSON } from "../util.mjs";
+import { PKG_ROOT, readJSON, sha1, slug, writeJSON } from "../util.mjs";
+
+// Older picks may store the caption decision as a mode. Explicit null means it is unknown.
+const burnedMode = (pick) => pick?.burned === undefined
+  ? ((pick?.mode ?? pick?.type) === "burned" ? true : undefined)
+  : pick.burned;
 
 export function editArgs(pick, { hookPosition = 0.05, broll = false } = {}) {
   const { src, dir, hook } = pick;
   const base = ["edit", src, "--out", dir];
   const title = ["--hook", noDashes(hook)];
-  if (pick.burned ?? ((pick.mode ?? pick.type) === "burned")) {
+  if (burnedMode(pick) === true) {
     return [...base, "--no-captions", "--no-cuts", "--no-broll", "--no-graphics", "--no-premise", "--no-slams",
       "--hook-position", String(hookPosition), ...title];
   }
@@ -113,27 +118,71 @@ function findRender(dir, key, src) {
   return path.join(folder, names.includes(preferred) ? preferred : names[0]);
 }
 
+const localFile = (file) => fs.lstatSync(file, { throwIfNoEntry: false })?.isFile();
+const renderError = (error) => noDashes(String(error?.message || error).split("\n")[0]) || "The reel could not be rendered";
+
+function cachedRender(out, hash) {
+  const status = path.join(out, "status.json");
+  if (!localFile(status) || !localFile(path.join(out, "final.mp4"))) return false;
+  try {
+    const saved = readJSON(status);
+    return saved?.state === "done" && saved.hash === hash;
+  } catch (error) {
+    if (error instanceof SyntaxError || error.code === "ENOENT") return false;
+    throw error;
+  }
+}
+
 export async function render(run, deps = {}) {
   const dir = path.resolve(run.dir), exec = deps.exec || execLocal;
   const env = { ...process.env, ...run.env };
-  const { hookPosition, broll } = run.config || {};
-  const jobs = pickJobs(dir);
+  const { hookPosition = 0.05, broll = false } = run.config || {};
+  const { only, now = () => new Date() } = deps;
+  let jobs = pickJobs(dir);
+  if (only !== undefined) {
+    if (!Number.isSafeInteger(only) || only < 1 || only > jobs.length) throw new Error("There is no reel with that number");
+    jobs = [jobs[only - 1]];
+  }
+  const work = runPath(dir, "work");
+  if (fs.lstatSync(work, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("The work folder cannot be a link");
+  const queued = [];
   let rendered = 0;
   for (const { pick, key, name } of jobs) {
-    let logFile, out, final, failure, log = "";
+    // The picker writes `file`. Older or hand-edited picks may use src or source.
+    const source = pick?.src ?? pick?.source ?? pick?.file;
+    const hash = sha1(JSON.stringify({
+      file: source, start: pick?.start, end: pick?.end, hook: pick?.hook, title: pick?.title,
+      burned: burnedMode(pick), hookPosition, broll,
+    }));
     try {
-      out = runPath(dir, "work", key);
+      const out = runPath(dir, "work", key);
+      const info = fs.lstatSync(out, { throwIfNoEntry: false });
+      if (only === undefined && info?.isDirectory() && cachedRender(out, hash)) {
+        rendered++;
+        continue;
+      }
+      // Clear stale editor outputs without following any links among the old files.
+      fs.rmSync(out, { recursive: true, force: true });
       fs.mkdirSync(out, { recursive: true });
+      const statusFile = runPath(dir, "work", key, "status.json");
+      const status = { state: "queued", hash, startedAt: null, finishedAt: null, error: null };
+      writeJSON(statusFile, status);
+      queued.push({ pick, key, name, source, out, statusFile, status });
+    } catch (error) {
+      run.log?.(`${name} could not render. ${renderError(error)}`);
+    }
+  }
+  for (const { pick, key, name, source, out, statusFile, status } of queued) {
+    let logFile, final, failure, log = "";
+    try {
+      status.state = "rendering";
+      status.startedAt = now().toISOString();
+      writeJSON(statusFile, status);
       const logPath = runPath(dir, "work", `${key}.log`);
-      fs.writeFileSync(logPath, "", { mode: 0o600 });
+      fs.rmSync(logPath, { force: true });
+      fs.writeFileSync(logPath, "", { flag: "wx", mode: 0o600 });
       logFile = logPath;
       final = runPath(dir, "work", key, "final.mp4");
-      fs.rmSync(final, { force: true });
-      // The edit writes these paths itself, so check existing links before invoking it.
-      runPath(dir, "work", key, "renders");
-      runPath(dir, "work", key, "cover.png");
-      // The picker writes `file` (a name in _source). Older or hand-edited picks may use src or source.
-      const source = pick?.src ?? pick?.source ?? pick?.file;
       if (typeof source !== "string" || !source.trim()) throw new Error("Pick is missing a source clip");
       // Source clips are inputs only, so a _source entry may link to the coach's original footage elsewhere.
       const src = path.basename(source) === source ? path.join(dir, "_source", source) : runPath(dir, source);
@@ -147,11 +196,10 @@ export async function render(run, deps = {}) {
           "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-c:a", "aac", "-b:a", "192k",
           "-movflags", "+faststart", final], { cwd: dir, env, logFile, action: "Trim" });
       } else fs.copyFileSync(file, final);
-      if (!fs.statSync(final, { throwIfNoEntry: false })?.size) throw new Error("Render produced no final video");
-      rendered++;
+      if (!localFile(final) || !fs.statSync(final).size) throw new Error("Render produced no final video");
     } catch (error) {
-      failure = noDashes(String(error.message || error).split("\n")[0]);
-      if (final && fs.lstatSync(final, { throwIfNoEntry: false })?.isFile()) fs.rmSync(final, { force: true });
+      failure = renderError(error);
+      if (final && localFile(final)) fs.rmSync(final, { force: true });
       if (logFile && !log) log = fs.readFileSync(logFile, "utf8");
     }
     const gate = logGate(log);
@@ -159,7 +207,9 @@ export async function render(run, deps = {}) {
       gate.verdict = "HELD";
       gate.reasons.push(failure);
     }
-    if (out) writeJSON(runPath(dir, "work", key, "gate.json"), gate);
+    writeJSON(runPath(dir, "work", key, "gate.json"), gate);
+    writeJSON(statusFile, { ...status, state: failure ? "failed" : "done", finishedAt: now().toISOString(), error: failure ?? null });
+    if (!failure) rendered++;
     run.log?.(failure ? `${name} could not render. ${failure}` : `${name} rendered. Gate ${gate.verdict}.`);
   }
   if (!rendered) throw new Error("No reels rendered. Check the edit logs and gate reports in work.");

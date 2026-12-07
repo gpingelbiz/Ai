@@ -1,12 +1,12 @@
 import { once } from "node:events";
-import { constants } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs, parseEnv } from "node:util";
 import { readReleaseManifest } from "../release.mjs";
 import { noDashes } from "../text.mjs";
-import { PKG_ROOT, run as execute, writeJSON } from "../util.mjs";
+import { PKG_ROOT, readJSON, run as execute, writeJSON } from "../util.mjs";
 import { loadConfig } from "./config.mjs";
 import { fetch, sourceClips } from "./fetch.mjs";
 import { startServer } from "./serve.mjs";
@@ -14,13 +14,16 @@ import { verifyUpload } from "./verify-upload.mjs";
 
 const USAGE = `Usage
   reel content-test new <dir> [--name "Full Name"] [--brand <brand.json>] [--client-env <client.env>] [--mine]
-  reel content-test run <dir> [--from <step>] [--straight]
+  reel content-test run <dir> [--from <step>] [--straight] [--only <reel number>]
   reel content-test status <dir>
   reel content-test serve <dir> [--port 8765]
   reel content-test verify-upload <dir> --listing <json>
+  reel content-test app
+  reel content-test install-app
 
 Steps in order: fetch, transcribe, detect, pick, write, review, render, package.
 Review stops the run. Use run <dir> --from render to continue after review.
+Use --only with --from render to render one reel and package the run.
 `;
 
 const STEPS = Object.freeze({
@@ -40,10 +43,14 @@ const string = { type: "string" };
 const flag = { type: "boolean" };
 const OPTIONS = new Map([
   ["new", { name: string, brand: string, "client-env": string, mine: flag }],
-  ["run", { from: string, straight: flag }],
+  ["run", { from: string, straight: flag, only: string }],
   ["status", {}],
   ["serve", { port: string }],
   ["verify-upload", { listing: string }],
+]);
+const APP_COMMANDS = new Map([
+  ["app", ["./app/main.mjs", "appMain"]],
+  ["install-app", ["./app/launcher.mjs", "installApp"]],
 ]);
 
 async function stat(file) {
@@ -184,26 +191,90 @@ async function transcribe(run, deps = {}) {
   }
 }
 
-async function stepFunction(step, overrides) {
-  if (overrides && Object.hasOwn(overrides, step)) return overrides[step];
-  const spec = STEPS[step];
-  if (typeof spec === "function") return spec;
-  const [file, key] = spec;
+async function loadFunction([file, key], missing) {
   const url = new URL(file, import.meta.url);
   let mod;
   try { mod = await import(url); }
   catch (error) {
-    if (error.code === "ERR_MODULE_NOT_FOUND" && error.url === url.href) throw new Error(`Missing step module ${file}`);
+    if (error.code === "ERR_MODULE_NOT_FOUND" && error.url === url.href) throw new Error(missing);
     throw error;
   }
-  if (typeof mod[key] !== "function") throw new Error(`Step module ${file} does not export ${key}`);
+  if (typeof mod[key] !== "function") throw new Error(`Module ${file} does not export ${key}`);
   return mod[key];
 }
 
-export async function runSteps(dir, { from, straight = false } = {}, deps = {}) {
-  if (from != null && !ORDER.includes(from)) throw new Error(`Unknown content test step ${from}`);
-  const file = path.join(dir, "progress.json");
-  const progress = await readObject(file);
+async function stepFunction(step, overrides) {
+  if (overrides && Object.hasOwn(overrides, step)) return overrides[step];
+  const spec = STEPS[step];
+  return typeof spec === "function" ? spec : loadFunction(spec, `Missing step module ${spec[0]}`);
+}
+
+const alreadyWorking = "A run is already working on this folder";
+const lockStat = (file) => lstatSync(file, { throwIfNoEntry: false });
+const sameFile = (a, b) => b && a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+
+function lockOwner(file) {
+  if (!lockStat(file)?.isFile()) return null;
+  try {
+    const job = readJSON(file);
+    return Number.isSafeInteger(job?.pid) && job.pid > 0 ? job : null;
+  } catch (error) {
+    // Another process might have just created the lock and not finished writing it yet.
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+function pidAlive(pid, kill) {
+  try { kill(pid, 0); }
+  catch (error) {
+    if (error.code === "ESRCH") return false;
+    // A process we cannot signal still owns its lock.
+    if (error.code !== "EPERM") throw error;
+  }
+  return true;
+}
+
+export function readJob(dir, { kill = process.kill } = {}) {
+  const owner = lockOwner(path.join(dir, "run.lock"));
+  return owner && { running: pidAlive(owner.pid, kill), pid: owner.pid, args: owner.args };
+}
+
+function takeLock(file, job, kill) {
+  for (;;) {
+    let fd;
+    try { fd = openSync(file, "wx", 0o600); }
+    catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const stale = lockStat(file);
+      if (!stale) continue;
+      const owner = lockOwner(file);
+      if (!sameFile(stale, lockStat(file))) continue;
+      if (!owner || pidAlive(owner.pid, kill)) throw new Error(alreadyWorking);
+      // Serialize stale takeovers so two readers cannot both unlink a replacement lock.
+      const releaseRecovery = takeLock(path.join(path.dirname(file), `.run-lock-recovery-${stale.ino}`), job, kill);
+      try {
+        if (sameFile(stale, lockStat(file))) unlinkSync(file);
+      } finally { releaseRecovery(); }
+      continue;
+    }
+    const identity = fstatSync(fd);
+    const release = () => {
+      if (!sameFile(identity, lockStat(file))) return;
+      try { unlinkSync(file); }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+    };
+    try {
+      writeFileSync(fd, JSON.stringify(job) + "\n");
+    } catch (error) {
+      release();
+      throw error;
+    } finally { closeSync(fd); }
+    return release;
+  }
+}
+
+async function runLocked(dir, file, progress, { from, straight, only }, deps) {
   progress.steps ??= {};
   if (typeof progress.steps !== "object" || Array.isArray(progress.steps)) throw new Error("Invalid progress steps");
   const log = deps.log || console.log;
@@ -228,7 +299,7 @@ export async function runSteps(dir, { from, straight = false } = {}, deps = {}) 
     if (Object.hasOwn(progress.steps, step)) continue;
     try {
       const fn = await stepFunction(step, deps.steps);
-      await fn(run, { ...deps, commandEnv });
+      await fn(run, { ...deps, commandEnv, ...(step === "render" ? { only } : {}) });
     } catch (error) {
       const message = `Content test ${step} failed: ${noDashes(error.message)}`;
       progress.error = { step, message };
@@ -246,10 +317,41 @@ export async function runSteps(dir, { from, straight = false } = {}, deps = {}) 
   return progress;
 }
 
+export async function runSteps(dir, { from, straight = false, only } = {}, deps = {}) {
+  if (only !== undefined) {
+    if (from !== "render") throw new Error("Use --only with --from render");
+    if (typeof only === "string" && /^\d+$/.test(only)) only = Number(only);
+    if (!Number.isSafeInteger(only) || only < 1) throw new Error("Give a positive whole reel number for --only");
+  }
+  if (from != null && !ORDER.includes(from)) throw new Error(`Unknown content test step ${from}`);
+  const file = path.join(dir, "progress.json");
+  const args = { ...(from != null ? { from } : {}), straight, ...(only !== undefined ? { only } : {}) };
+  const job = { pid: deps.pid ?? process.pid, args, startedAt: (deps.now || (() => new Date()))().toISOString() };
+  const release = takeLock(path.join(dir, "run.lock"), job, deps.kill ?? process.kill);
+  let progress;
+  try {
+    progress = await readObject(file);
+    progress.job = job;
+    writeJSON(file, progress);
+    return await runLocked(dir, file, progress, args, deps);
+  } finally {
+    try {
+      if (progress) {
+        delete progress.job;
+        writeJSON(file, progress);
+      }
+    } finally { release(); }
+  }
+}
+
 export async function contentTestMain(argv, deps = {}) {
   const [command, ...args] = argv;
   const log = deps.log || console.log;
   if (!command || ["help", "--help", "-h"].includes(command)) return log(USAGE);
+  if (APP_COMMANDS.has(command)) {
+    const main = await loadFunction(APP_COMMANDS.get(command), "The desktop app is not available in this installation");
+    return main(args, deps);
+  }
   if (!OPTIONS.has(command)) throw new Error(`Unknown content test command ${command}. See reel content-test --help`);
   const { values, positionals } = parseArgs({
     args, options: { ...OPTIONS.get(command), help }, allowPositionals: true,

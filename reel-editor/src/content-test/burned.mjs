@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { parseOcrJSON } from "../evidence.mjs";
 import { nativeTool } from "../native-tool.mjs";
-import { norm } from "../text.mjs";
+import { noDashes, norm } from "../text.mjs";
 import { normalizeWords } from "../transcribe.mjs";
 import { PKG_ROOT, VIDEO_EXTS, readJSON, run as exec, writeJSON } from "../util.mjs";
 
@@ -95,12 +95,20 @@ export async function detect(run, deps = {}) {
       for (let i = 0; i < 6; i++) {
         const seek = (seconds * (15 + 14 * i) / 100).toFixed(6);
         await media("ffmpeg", ["-y", "-loglevel", "error", "-ss", seek, "-i", source, "-frames:v", "1", "-update", "1", image]);
-        const { lines } = await ocr(image);
-        frames.push({ t: Number(seek), texts: captionBandTexts(lines) });
-        fs.rmSync(image, { force: true });
+        try {
+          const { lines } = await ocr(image);
+          frames.push({ t: Number(seek), texts: captionBandTexts(lines) });
+        } catch (error) {
+          const reason = noDashes(String(error?.message || error).split("\n")[0]) || "The picture text reader is unavailable";
+          clips[stem] = { burned: null, reason };
+          break;
+        } finally {
+          fs.rmSync(image, { force: true });
+        }
       }
-      clips[stem] = { ...burnedVerdict(frames, words), frames };
-      run.log?.(`${file}: ${clips[stem].burned ? "burned captions detected" : "no burned captions detected"}.`);
+      if (!Object.hasOwn(clips, stem)) clips[stem] = { ...burnedVerdict(frames, words), frames };
+      const burned = clips[stem].burned;
+      run.log?.(`${file}: ${burned === null ? "could not check for existing captions" : burned ? "burned captions detected" : "no burned captions detected"}.`);
     }
     const report = { clips: { ...clips } };
     writeJSON(path.join(dir, "detect.json"), report);

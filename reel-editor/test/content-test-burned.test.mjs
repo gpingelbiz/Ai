@@ -77,3 +77,37 @@ test("detect seeks six frames with runtime tools and reads the native Vision res
   } } });
   assert.ok(!fs.readdirSync(dir).some((name) => name.startsWith(".burned-")));
 });
+
+test("OCR failure leaves caption detection unknown and does not stop the next clip", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "content-test-burned-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(dir, "_source"));
+  fs.mkdirSync(path.join(dir, "transcripts"));
+  for (const name of ["first", "second"]) {
+    fs.writeFileSync(path.join(dir, "_source", `${name}.mp4`), "fake video");
+    fs.writeFileSync(path.join(dir, "transcripts", `${name}.json`), '{"words":[]}');
+  }
+  const reason = "The picture text reader is missing";
+  const logs = [];
+  let scans = 0;
+  const result = await detect({ dir, env: {}, log: (message) => logs.push(message) }, {
+    probe: async () => ({ duration: 20 }),
+    run: async (cmd, args) => {
+      assert.equal(path.basename(cmd), "ffmpeg");
+      fs.writeFileSync(args.at(-1), path.basename(args[args.indexOf("-i") + 1]));
+      return { code: 0 };
+    },
+    ocr: async (image) => {
+      scans++;
+      if (fs.readFileSync(image, "utf8") === "first.mp4") throw new Error(reason);
+      return { lines: [] };
+    },
+  });
+  assert.equal(scans, 7);
+  assert.deepEqual(result.clips.first, { burned: null, reason });
+  assert.equal(result.clips.second.burned, false);
+  assert.equal(result.clips.second.frames.length, 6);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, "detect.json"), "utf8")), result);
+  assert.match(logs[0], /could not check for existing captions/);
+  assert.ok(!fs.readdirSync(dir).some((name) => name.startsWith(".burned-")));
+});
