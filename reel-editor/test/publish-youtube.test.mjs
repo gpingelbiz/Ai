@@ -189,13 +189,14 @@ test("shorts: a vertical reel under 3 minutes also goes to YouTube as a Short; h
     return readItem(name, { root, settle: 0 });
   };
   const a = reel("2026-11-29 Reel 1");
-  assert.deepEqual(a.providers, ["instagram", "tiktok", "youtube"]);
+  assert.deepEqual(a.providers, ["instagram", "tiktok", "youtube", "linkedin"]);
+  assert.deepEqual(a.linkedin, { previewIncluded: true, type: "POST" }, "Greg 2026-12-08: native LinkedIn video");
   assert.deepEqual(a.youtube, { title: "Two years later", type: "short", privacy: "public", tags: [], category: "EDUCATION", madeForKids: false, isAiGeneratedContent: false });
   assert.equal(a.kind, undefined, "still a reel: Instagram first, trial copy and all");
   assert.equal(a.trialCopy, true);
-  assert.deepEqual(reel("2026-11-29 Reel 2", { w: 320, h: 180 }).providers, ["instagram", "tiktok"], "a wide video is no Short");
+  assert.deepEqual(reel("2026-11-29 Reel 2", { w: 320, h: 180 }).providers, ["instagram", "tiktok", "linkedin"], "a wide video is no Short");
   assert.equal(reel("2026-11-29 Reel 2 wide", { w: 320, h: 180 }).youtube, null);
-  assert.deepEqual(reel("2026-11-29 Reel 3 #noyoutube").providers, ["instagram", "tiktok"]);
+  assert.deepEqual(reel("2026-11-29 Reel 3 #noyoutube").providers, ["instagram", "tiktok", "linkedin"]);
   assert.deepEqual(reel("2026-11-29 Reel 4 #igonly").providers, ["instagram"]);
   assert.deepEqual(reelProviders({ text: "x", short: true, crossPost: ["tiktok"] }), ["instagram", "tiktok"], "REEL_PUBLISH_CROSSPOST=tiktok keeps YouTube off");
 });
