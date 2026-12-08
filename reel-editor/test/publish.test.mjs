@@ -232,6 +232,8 @@ test("reels also go to TikTok unless marked #igonly or the caption is too long; 
   assert.deepEqual(reelProviders({ text: "Short.", names: ["Reel 2 #igonly"], crossPost: ["tiktok"] }), ["instagram"]);
   assert.deepEqual(reelProviders({ text: "x".repeat(2201), crossPost: ["tiktok"] }), ["instagram"]);
   assert.deepEqual(reelProviders({ text: "Short.", crossPost: [] }), ["instagram"]);
+  assert.deepEqual(reelProviders({ text: "Short.", crossPost: ["tiktok", "linkedin"] }), ["instagram", "tiktok", "linkedin"], "Greg 2026-12-08: regular reels also go to LinkedIn");
+  assert.deepEqual(reelProviders({ text: "Short.", names: ["Reel 2 #igonly"], crossPost: ["tiktok", "linkedin"] }), ["instagram"], "#igonly keeps LinkedIn off too");
   assert.equal(tiktokData({ isAiGenerated: true }).isAigc, true);
   assert.equal(tiktokData({}).privacyOption, "PUBLIC_TO_EVERYONE");
 });

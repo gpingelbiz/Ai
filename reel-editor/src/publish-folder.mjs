@@ -81,9 +81,15 @@ export function wantsTrialCopy({ draft = false, trial = false, skip = false } = 
 
 /**
  * Networks a reel also goes to besides Instagram (Greg 2026-10-31: every reel to TikTok; 2026-11-29: YouTube as a Short,
- * "I want to do the posting through Metricool"). REEL_PUBLISH_CROSSPOST="" turns both off, "tiktok" keeps TikTok only.
+ * "I want to do the posting through Metricool"; 2026-12-08: LinkedIn as native video, "Yes, add LinkedIn").
+ * REEL_PUBLISH_CROSSPOST="" turns them all off, "tiktok" keeps TikTok only. Client reels and trial copies never get these.
  */
-export const CROSS_POST = String(process.env.REEL_PUBLISH_CROSSPOST ?? "tiktok,youtube").split(",").map((n) => n.trim().toLowerCase()).filter((n) => n === "tiktok" || n === "youtube");
+export const CROSS_POST = String(process.env.REEL_PUBLISH_CROSSPOST ?? "tiktok,youtube,linkedin").split(",").map((n) => n.trim().toLowerCase()).filter((n) => n === "tiktok" || n === "youtube" || n === "linkedin");
+
+/** The LinkedIn settings for a reel: a native video post (never a PDF), same as the feed carousels. */
+export function linkedinData() {
+  return { previewIncluded: true, type: "POST" };
+}
 
 /** The TikTok settings for a reel: public, comments and duets on, and the AI label whenever the reel carries AI b-roll. */
 export function tiktokData(item = {}) {
@@ -232,7 +238,7 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   const short = !client && CROSS_POST.includes("youtube") && shortEligible(probe(video));
   const providers = client ? [] : reelProviders({ text, names: [entry, dir && path.basename(dir), video && path.basename(video)], short });
   const youtube = providers.includes("youtube") ? youtubeData({ type: "short", title: shortTitle(path.basename(video), caption.caption), isAiGenerated: !!ai }) : null;
-  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, warning: client ? "" : [...new Set(warnings)].join("; "), trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, youtube, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
+  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, warning: client ? "" : [...new Set(warnings)].join("; "), trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, youtube, linkedin: providers.includes("linkedin") ? linkedinData() : null, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
 }
 
 /**
@@ -259,7 +265,7 @@ function readYouTubeItem(entry, dir, files, { root, now, settle }) {
     providers: ["youtube"], youtube: youtubeData({ type: "video", title: yt.title, isAiGenerated: !!ai }),
     durationS: yt.durationS, bytes: yt.bytes, studio: yt.studio, notes: meta.obvious ? [meta.obvious] : [],
     caption: { caption: yt.text, hashtags: [], source: "youtube" }, captionFile: path.join(dir, "description.txt"),
-    trial: false, trialCopy: false, instagramType: null, tiktok: null, coverMs: null,
+    trial: false, trialCopy: false, instagramType: null, tiktok: null, linkedin: null, coverMs: null,
     metaFile, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: null,
     droppedAt: Math.round(fs.statSync(dir).mtimeMs),
   };
