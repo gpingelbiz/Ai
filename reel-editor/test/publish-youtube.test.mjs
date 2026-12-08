@@ -84,6 +84,15 @@ test("youtube: when a master needs the Metricool copy, and when it is too long f
   assert.throws(() => Y.fitPlan({ duration: 40 * 60 }), /upload this one in YouTube Studio/);
 });
 
+test("youtube: a broken caption rule in the title or description no longer drafts it, only warns", () => {
+  const root = tmp();
+  const dir = youtubeFolder(root);
+  fs.appendFileSync(path.join(dir, "description.txt"), "\n\nShe made $40,000 last month.\n");
+  const item = readItem("2026-11-29 YouTube 1", { root, settle: 0 });
+  assert.equal(item.draft, false, item.why);
+  assert.match(item.warning, /income claim \(title or description\)/);
+});
+
 test("youtube: a dropped YouTube folder posts to YouTube only, with the first READY pair and the description", () => {
   const root = tmp();
   youtubeFolder(root);

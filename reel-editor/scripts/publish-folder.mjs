@@ -30,6 +30,7 @@ switch (cmd) {
     const blocked = items.filter((i) => i.masterFailure);
     for (const item of blocked) console.error(`[reel] Publish skipped "${item.entry}": ${item.masterFailure}`);
     const ready = items.filter((i) => i.video && !i.waiting && !i.problem && !i.masterFailure);
+    for (const item of ready) if (item.warning) console.error(`[reel] Publish warning "${item.entry}": ${item.warning}`);
     out({ folder: ROOT, next: ready[0] || null, ready, waiting: items.filter((i) => i.waiting).map((i) => i.entry), problems: items.filter((i) => i.problem || i.masterFailure).map((i) => ({ entry: i.entry, problem: i.problem || i.masterFailure })), queued: ready.length });
     break;
   }
@@ -77,20 +78,21 @@ switch (cmd) {
     const nets = opt("--networks").toLowerCase();
     const receipt = item.kind === "youtube" && cmd === "done"
       ? [args.includes("--draft") ? `Saved as a DRAFT in Metricool for you to look at (${opt("--why") || "flagged"}); it will not post until you schedule it there.` : `Scheduled to post on YouTube at ${date}.`,
+        ...(item.warning ? [`Posted with a warning: ${item.warning}`] : []),
         `Title: ${item.title}`, `Thumbnail: ${item.thumbnail ? path.basename(item.thumbnail) : "(none)"}${item.pair ? ` (pair ${item.pair.n}, ${item.pair.job})` : ""}`,
         item.upload !== item.video ? `Uploaded the Metricool copy (${Math.round(fs.statSync(item.upload).size / 1048576)} MB, under its 500 MB limit); the full master stays here.` : null,
         `Metricool: ${opt("--planner") || "(no link returned)"}`, "",
         ...(item.studio?.length ? ["Optional, in YouTube Studio after it posts (Metricool can't do these):", ...item.studio.map((x) => `- ${x}`), ""] : []),
         "Description:", item.text, "", ...(item.firstComment ? ["First comment:", item.firstComment, ""] : [])].filter((x) => x != null).join("\n")
       : cmd === "done"
-      ? [args.includes("--draft") ? `Saved as a DRAFT in Metricool for you to look at (${opt("--why") || "flagged"}); it will not post until you schedule it there.` : `Scheduled to post on Instagram at ${date}.`, ...(args.includes("--trial") || item.trial ? ["Trial Reel: yes. Instagram shows it to non-followers first."] : []), ...(opt("--trial-copy") ? [`Trial copy: the same reel also goes out as a Trial Reel (non-followers only) at ${opt("--trial-copy")}. Your followers already get the regular one, so don't share the trial copy to them. Metricool: ${opt("--trial-planner") || "(no link returned)"}`] : []), ...(opt("--trial-copy-failed") ? [`Trial copy not posted: ${opt("--trial-copy-failed")}`] : []), ...(nets.includes("tiktok") ? ["Also posted to TikTok."] : []), ...(nets.includes("youtube") ? [`Also posted to YouTube as a Short${item.youtube?.title ? `: "${item.youtube.title}"` : ""}.`] : []), ...(opt("--youtube-failed") ? [`YouTube Short not posted: ${opt("--youtube-failed")}`] : []), `Metricool: ${opt("--planner") || "(no link returned)"}`, "", "Posted text:", item.text, "", ...(item.notes?.length ? ["The render reviewer noted (check it on the reel; it can be wrong):", ...item.notes.map((n) => `- ${n}`), ""] : [])].join("\n")
+      ? [args.includes("--draft") ? `Saved as a DRAFT in Metricool for you to look at (${opt("--why") || "flagged"}); it will not post until you schedule it there.` : `Scheduled to post on Instagram at ${date}.`, ...(item.warning ? [`Posted with a warning: ${item.warning}`] : []), ...(args.includes("--trial") || item.trial ? ["Trial Reel: yes. Instagram shows it to non-followers first."] : []), ...(opt("--trial-copy") ? [`Trial copy: the same reel also goes out as a Trial Reel (non-followers only) at ${opt("--trial-copy")}. Your followers already get the regular one, so don't share the trial copy to them. Metricool: ${opt("--trial-planner") || "(no link returned)"}`] : []), ...(opt("--trial-copy-failed") ? [`Trial copy not posted: ${opt("--trial-copy-failed")}`] : []), ...(nets.includes("tiktok") ? ["Also posted to TikTok."] : []), ...(nets.includes("youtube") ? [`Also posted to YouTube as a Short${item.youtube?.title ? `: "${item.youtube.title}"` : ""}.`] : []), ...(opt("--youtube-failed") ? [`YouTube Short not posted: ${opt("--youtube-failed")}`] : []), `Metricool: ${opt("--planner") || "(no link returned)"}`, "", "Posted text:", item.text, "", ...(item.notes?.length ? ["The render reviewer noted (check it on the reel; it can be wrong):", ...item.notes.map((n) => `- ${n}`), ""] : [])].join("\n")
       : [`Not posted: ${opt("--why") || "unknown error"}`, "Fix it and drop the folder in Publish again.", ""].join("\n");
     const where = fileItem(item, { status: cmd === "done" ? "scheduled" : "failed", receipt });
     const name = item.entry.replace(/\.(mp4|mov|m4v)$/i, "");
     if (cmd === "fail") notify("Reel not posted", `${name}: ${opt("--why") || "error"}`);
     else if (args.includes("--draft")) notify("Reel saved as a draft", `${name}: ${opt("--why") || "flagged"}. Look at it in Metricool.`);
-    else if (item.kind === "youtube") notify("YouTube video scheduled", `${item.title} posts on YouTube ${date.replace("T", " ").slice(0, 16)}`);
-    else notify("Reel scheduled", `${name} posts on Instagram ${date.replace("T", " ").slice(0, 16)}`);
+    else if (item.kind === "youtube") notify(item.warning ? "YouTube video scheduled with a warning" : "YouTube video scheduled", `${item.title} posts on YouTube ${date.replace("T", " ").slice(0, 16)}${item.warning ? `: ${item.warning}` : ""}`);
+    else notify(item.warning ? "Reel scheduled with a warning" : "Reel scheduled", `${name} posts on Instagram ${date.replace("T", " ").slice(0, 16)}${item.warning ? `: ${item.warning}` : ""}`);
     console.log(where);
     break;
   }

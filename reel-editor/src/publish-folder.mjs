@@ -53,8 +53,10 @@ export function coverMilliseconds(meta = {}, fallback = 50) {
 
 /**
  * Caption words Greg has ruled out of every post, from his rule book (policy/content-policy.json: the Ghost P&L, his
- * wife, retired framework names and keywords, the hiring portal, income claims, dashes). A caption that hits one posts
- * as a DRAFT with the reason, never straight out. Returns the first rule it breaks, or "".
+ * wife, retired framework names and keywords, the hiring portal, income claims, dashes). On his own brand a hit still
+ * posts on schedule, with the reason carried as a warning into Scheduled.txt and the notification (Greg 2026-12-08:
+ * "dont hold posts anymore for approval even with income claims"); a client brand is unaffected, since this only
+ * feeds `warning`, never `draft`, for Greg's own reels. Returns the first rule it breaks, or "".
  */
 export function bannedInCaption(text) {
   return policyProblems(text)[0]?.reason || "";
@@ -200,6 +202,7 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   if (metaFrom) { try { meta = JSON.parse(fs.readFileSync(metaFrom, "utf8")); metaPath = metaFrom; } catch {} }
   const files = dir ? fs.readdirSync(dir) : [];
   const ai = meta.isAiGenerated ?? files.some((f) => /^b-roll \d+/i.test(f) || /runway usage/i.test(f));
+  const warnings = [];
   const master = publishMasterCheck(video, source);
   let draft = !!master.reason, why = master.reason;
   if (meta.preflight === "fail") { draft = true; why = "its preflight failed"; }
@@ -220,8 +223,7 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   const notes = meta.obvious ? [meta.obvious] : [];
   if (!caption.caption) { draft = true; why = "there is no caption"; }
   if (client) { why = reelDraftWhy({ text: postText(caption), textcheck, preflight: meta.preflight }); draft = !!why; }
-  const banned = client ? null : bannedInCaption(postText(caption));
-  if (banned && !draft) { draft = true; why = banned; }
+  if (!client) warnings.push(...policyProblems(postText(caption)).map((p) => p.reason));
   if (master.reason) { draft = true; why = master.reason; }
   const trial = trialReel({ entry, dir, video, captionRaw, meta, root });
   const trialCopy = !client && wantsTrialCopy({ draft, trial, skip: !trial && publicReel({ entry, dir, video, captionRaw, meta }) });
@@ -230,12 +232,13 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   const short = !client && CROSS_POST.includes("youtube") && shortEligible(probe(video));
   const providers = client ? [] : reelProviders({ text, names: [entry, dir && path.basename(dir), video && path.basename(video)], short });
   const youtube = providers.includes("youtube") ? youtubeData({ type: "short", title: shortTitle(path.basename(video), caption.caption), isAiGenerated: !!ai }) : null;
-  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, youtube, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
+  return { root, entry, dir, video, captionFile, caption, notes, text, isAiGenerated: !!ai, coverMs: coverMilliseconds(meta), draft, why, warning: client ? "" : [...new Set(warnings)].join("; "), trial, trialCopy, instagramType: trial ? "TRIAL_REEL" : "REEL", providers, tiktok: providers.includes("tiktok") ? tiktokData({ isAiGenerated: !!ai }) : null, youtube, metaFile: metaPath, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: textcheckFile || null, droppedAt: Math.round(st.mtimeMs) };
 }
 
 /**
  * A dropped YouTube folder: one long video for YouTube only, never Instagram (no trial copy, no story clip). Drafts on a
- * failed master check, a broken caption rule in the title or description, or no READY title + thumbnail pair.
+ * failed master check or no READY title + thumbnail pair. A broken caption rule in the title or description no longer
+ * drafts it; it posts on schedule with the reason carried as a warning (Greg 2026-12-08).
  */
 function readYouTubeItem(entry, dir, files, { root, now, settle }) {
   const yt = readYouTube(dir, files);
@@ -247,11 +250,12 @@ function readYouTubeItem(entry, dir, files, { root, now, settle }) {
   const ai = meta.isAiGenerated ?? files.some((f) => /^b-roll \d+/i.test(f) || /runway usage/i.test(f));
   const master = publishMasterCheck(yt.video);
   const banned = bannedInCaption(`${yt.title}\n${yt.text}`);
-  const why = master.reason || yt.draftWhy || (banned ? `${banned} (title or description)` : "");
+  const why = master.reason || yt.draftWhy || "";
   return {
     kind: "youtube", root, entry, dir, video: yt.video, upload: yt.upload, thumbnail: yt.thumbnail, uploadThumb: yt.uploadThumb,
     needsFit: yt.needsFit, fitWhy: yt.fitWhy, problem: yt.problem || undefined, title: yt.title, pair: yt.pair,
     text: yt.text, firstComment: yt.firstComment, isAiGenerated: !!ai, draft: !!why, why,
+    warning: banned ? `${banned} (title or description)` : "",
     providers: ["youtube"], youtube: youtubeData({ type: "video", title: yt.title, isAiGenerated: !!ai }),
     durationS: yt.durationS, bytes: yt.bytes, studio: yt.studio, notes: meta.obvious ? [meta.obvious] : [],
     caption: { caption: yt.text, hashtags: [], source: "youtube" }, captionFile: path.join(dir, "description.txt"),

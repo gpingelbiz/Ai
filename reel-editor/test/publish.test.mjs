@@ -161,7 +161,7 @@ test("a clip dragged in on its own takes its caption from the delivered Clips fo
   assert.equal(readItem("Other.mp4", { root, sourceRoots: [desk] }).why, "there is no caption");
 });
 
-test("caption gate: Ghost P&L, the GHOST keyword and any mention of his wife hold a reel as a draft", () => {
+test("caption rules: Ghost P&L, the GHOST keyword and any mention of his wife are policy hits, but a reel still posts with a warning", () => {
   assert.equal(bannedInCaption("Your Ghost P&L is bigger than your real one."), "it mentions the Ghost P&L");
   assert.equal(bannedInCaption("ghost pnl"), "it mentions the Ghost P&L");
   assert.equal(bannedInCaption("Comment GHOST and I'll send it."), "it mentions the Ghost P&L");
@@ -179,8 +179,25 @@ test("caption gate: Ghost P&L, the GHOST keyword and any mention of his wife hol
   const old = (f) => { const d = new Date(Date.now() - 600000); fs.utimesSync(f, d, d); };
   old(path.join(root, "banned.mp4")); old(path.join(root, "banned.txt"));
   const it = readItem("banned.mp4", { root });
-  assert.equal(it.draft, true);
-  assert.equal(it.why, "it mentions the Ghost P&L");
+  assert.equal(it.draft, false);
+  assert.equal(it.why, "");
+  // "Comment GHOST" also asks for a retired keyword: every rule the caption breaks rides along in the warning.
+  assert.equal(it.warning, "it mentions the Ghost P&L; it asks for a retired keyword (GHOST, SCALE, LEAKS or FREEDOM)");
+  assert.equal(it.trialCopy, true);
+});
+
+test("a failed preflight still drafts the reel, and its income-claim caption rides along as a warning, not the reason", () => {
+  const root = tmp();
+  const folder = path.join(root, "Income reel 1");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "r.mp4"), "x"); old(path.join(folder, "r.mp4"));
+  fs.writeFileSync(path.join(folder, "caption.txt"), "She made $40,000 last month.");
+  fs.writeFileSync(path.join(folder, ".reel.json"), JSON.stringify({ preflight: "fail" }));
+  const item = readItem("Income reel 1", { root });
+  assert.equal(item.draft, true);
+  assert.equal(item.why, "its preflight failed");
+  assert.match(item.warning, /income claim/);
+  assert.equal(item.trialCopy, false);
 });
 
 test("every reel gets a separate trial copy, except drafts, reels already marked #trial, and #public / #notrial", () => {
@@ -264,6 +281,30 @@ test("the Metricool poster refuses failed JSON and forwarded notes, leaves them 
   assert.ok(fs.existsSync(failedVideo));
   assert.equal(fs.existsSync(path.join(root, "Scheduled")), false);
   assert.equal(fs.existsSync(path.join(root, "Not posted")), false);
+});
+
+test("CLI end to end: an income claim warns but still posts, with the warning in Scheduled.txt", (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const folder = path.join(root, "Income reel");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "r.mp4"), "x"); old(path.join(folder, "r.mp4"));
+  fs.writeFileSync(path.join(folder, "caption.txt"), "She made $40,000 last month.");
+  // Minimal env: no REEL_PUBLISH_CROSSPOST so a Short check never calls ffprobe on this fake video, and no PATH
+  // beyond node itself so `notify`'s osascript call quietly fails instead of popping a real notification.
+  const env = { REEL_PUBLISH_DIR: root, REEL_PUBLISH_CROSSPOST: "", PATH: path.dirname(process.execPath) };
+  const poster = (...args) => spawnSync(process.execPath, ["scripts/publish-folder.mjs", ...args], { env, encoding: "utf8" });
+  const scan = poster("scan");
+  assert.equal(scan.status, 0, scan.stderr);
+  const result = JSON.parse(scan.stdout);
+  assert.equal(result.ready[0].draft, false);
+  assert.equal(result.ready[0].trialCopy, true);
+  assert.match(scan.stderr, /Publish warning "Income reel": it makes an income claim/);
+  const done = poster("done", "Income reel", "--planner", "https://x", "--date", "2026-12-09T13:00:00-07:00");
+  assert.equal(done.status, 0, done.stderr);
+  const receipt = fs.readFileSync(path.join(root, "Scheduled", "Income reel", "Scheduled.txt"), "utf8");
+  assert.match(receipt, /^Scheduled to post on Instagram/);
+  assert.match(receipt, /Posted with a warning: it makes an income claim/);
 });
 
 test("filing: the story clip made in a reel's folder goes with the reel and is never offered as a reel", () => {
