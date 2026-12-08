@@ -241,12 +241,21 @@ export async function fetchFont(spec, outFile, { fetchImpl = fetch, italic = fal
 export const stripStudio = (html) => String(html).replace(/[ \t]*<!-- studio -->[\s\S]*?<!-- \/studio -->\n?/g, "");
 
 /**
+ * Keep the parts written for a kit with the signed installer app (`<!-- app -->...<!-- /app -->`) or for one without
+ * it (`<!-- no-app -->...<!-- /no-app -->`), and drop the markers.
+ */
+export const appBlocks = (html, app) => String(html)
+  .replace(/<!-- app -->([\s\S]*?)<!-- \/app -->/g, (_, inner) => (app ? inner : ""))
+  .replace(/<!-- no-app -->([\s\S]*?)<!-- \/no-app -->/g, (_, inner) => (app ? "" : inner));
+
+/**
  * The Start Here page with their name on it and the look question gone (their look comes with the kit). A Content
  * Studio kit (`studio: true`) keeps the Content Studio section and points at Install Reels.command; any
- * other kit drops it.
+ * other kit drops it. `app: true` (the kit carries the signed installer app) leads with double clicking the app.
  */
-export function personalizeStartHere(html, b, { studio = false } = {}) {
+export function personalizeStartHere(html, b, { studio = false, app = false } = {}) {
   const who = studio ? `${b.name}'s reels and posts` : `${b.name}'s Reel Editor`;
+  html = appBlocks(html, app);
   const page = studio
     ? String(html).replace(/<!-- \/?studio -->\n?/g, "").replace(/Install Reel Editor\.(command|app)/g, "Install Reels.$1")
     : stripStudio(html);
@@ -261,8 +270,9 @@ export function personalizeStartHere(html, b, { studio = false } = {}) {
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 
 /** Beginner walkthrough for either kind of client kit. */
-export function personalizeSetupGuide(html, b, { studio = false } = {}) {
+export function personalizeSetupGuide(html, b, { studio = false, app = false } = {}) {
   const who = `${b.name}'s ${studio ? "reels and posts" : "Reel Editor"}`;
+  html = appBlocks(html, app);
   return (studio ? String(html).replace(/<!-- \/?studio -->\n?/g, "") : stripStudio(html))
     .replace(/<!-- (reel-claude|reel-guide) -->[\s\S]*?<!-- \/\1 -->/g, (block) => studio ? "" : block.replace(/<!--[^>]*-->/g, ""))
     .replace("<!-- signups -->", signupsHTML({ studio }))
