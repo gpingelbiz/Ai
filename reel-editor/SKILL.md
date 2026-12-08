@@ -159,7 +159,7 @@ The shared schema is in `docs/brand-tokens.md`; Greg's v2 source is `brands/ping
 
 ## Publish
 
-`Desktop/Reels/Publish` -> `~/Reels/publish`: whatever Greg drops there posts to Instagram through Metricool, one reel a day at the best time, via the scheduled task `reel-publish` (hourly :45) and `scripts/publish-folder.mjs` (scan, slot, serve/stop a Cloudflare quick-tunnel link, done/fail). The caption posts exactly as written in caption.txt. A reel with a failed check, an obvious reviewer finding or no caption becomes a Metricool draft. Never schedule from anywhere else, never edit the caption, never use the review tool.
+`Desktop/Reels/Publish` -> `~/Reels/publish`: whatever Greg drops there posts to Instagram through Metricool, one reel a day at the best time, via the scheduled task `reel-publish` (hourly :45) and `scripts/publish-folder.mjs` (scan, slot, serve/stop a Cloudflare quick-tunnel link, done/fail). The caption posts exactly as written in caption.txt. A reel with a failed preflight, a text check hold or no caption becomes a Metricool draft; a broken caption rule posts with a warning in Scheduled.txt; a failed master check is not posted. Never schedule from anywhere else, never edit the caption, never use the review tool.
 
 ## Cover
 
