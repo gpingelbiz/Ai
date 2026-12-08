@@ -51,6 +51,20 @@ export function installMaintenance({ app = PKG_ROOT, home = os.homedir(), state 
   return agents;
 }
 
+// The Content Test desktop app reaches clients who installed before it shipped: once, after a good weekly update,
+// put the app in ~/Applications if it is not there. A client who deletes it is not given it again.
+export function offerContentTestApp({ home = os.homedir(), state = path.join(home, ".reel", "maintenance"), run = spawnSync } = {}) {
+  const marker = path.join(state, "content-test-app.json");
+  if (fs.existsSync(marker)) return { status: "already-offered" };
+  const reel = path.join(home, ".local", "bin", "reel");
+  if (!fs.existsSync(reel)) return { status: "no-reel" };
+  if (fs.existsSync(path.join(home, "Applications", "Content Test.app"))) { writeJSON(marker, { at: new Date().toISOString(), status: "present" }); return { status: "present" }; }
+  const r = run(reel, ["content-test", "install-app"], { encoding: "utf8", timeout: 120000 });
+  if (r.status !== 0) return { status: "failed", error: String(r.stderr || r.error?.message || r.status).trim().slice(0, 300) };
+  writeJSON(marker, { at: new Date().toISOString(), status: "installed" });
+  return { status: "installed" };
+}
+
 async function main() {
   const [job, ...args] = process.argv.slice(2);
   const option = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
@@ -62,7 +76,8 @@ async function main() {
     // Tell Greg how this week's update went (kit/checkin.json; the client can turn it off with reel checkin off).
     try { recordUpdate(state, result); } catch {}
     await sendCheckin({ state, trigger: "update", updateResult: result });
-    if (result.status === "failed") process.exitCode = 1;
+    if (result.status === "failed") { process.exitCode = 1; return; }
+    try { const app = offerContentTestApp({ state }); if (app.status !== "already-offered") console.log(`content test app: ${app.status}${app.error ? ` (${app.error})` : ""}`); } catch (e) { console.log(`content test app: ${e.message}`); }
     return;
   }
   if (job === "health") {
