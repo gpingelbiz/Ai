@@ -95,24 +95,29 @@ if (release) {
     fs.chmodSync(path.join(kit, "scripts", f), f.endsWith(".sh") ? 0o755 : 0o644);
   }
 }
-fs.writeFileSync(path.join(kit, "Start Here.html"), personalizeStartHere(fs.readFileSync(path.join(PKG_ROOT, "kit", "Start Here.html"), "utf8"), brand, { studio: !!GUIDE }));
-fs.writeFileSync(path.join(kit, "Setup Guide.html"), personalizeSetupGuide(fs.readFileSync(path.join(PKG_ROOT, "kit", "Setup Guide.html"), "utf8"), brand, { studio: !!GUIDE }));
 // "Sign up here": a double-click link to each service's plans, the same list as Start Here's table.
 fs.mkdirSync(path.join(kit, "Sign up here"), { recursive: true });
 for (const [name, body] of Object.entries(signupLinks({ studio: !!GUIDE }))) fs.writeFileSync(path.join(kit, "Sign up here", name), body);
 
-// Previews have no bundled release to run. Only complete kits can carry an app.
+// Previews have no bundled release to run. Only complete kits can carry an app. Exit 3 is Apple or signing failing
+// (or slow): the kit still ships, with its Terminal steps, so one bad night never stops every client kit.
 if (release) {
   const app = spawnSync("/bin/bash", [path.join(PKG_ROOT, "scripts/make-installer-app.sh"), kit], { encoding: "utf8" });
   const skip = "No Developer ID on this Mac: kits ship the Terminal steps.";
   if (app.stdout?.trim() !== skip && app.stdout) process.stdout.write(app.stdout);
   if (app.stderr) process.stderr.write(app.stderr);
-  if (app.status !== 0) {
+  if (app.status === 3) console.error(`Installer app skipped for ${kitName}: the kit ships the Terminal steps.`);
+  else if (app.status !== 0) {
     fs.rmSync(stage, { recursive: true, force: true });
     console.error("The installer app could not be prepared. No kit was built.");
     process.exit(1);
   }
 }
+// The guides lead with the app only when this kit really has it.
+const appName = `${GUIDE ? "Install Reels" : "Install Reel Editor"}.app`;
+const hasApp = fs.existsSync(path.join(kit, appName));
+fs.writeFileSync(path.join(kit, "Start Here.html"), personalizeStartHere(fs.readFileSync(path.join(PKG_ROOT, "kit", "Start Here.html"), "utf8"), brand, { studio: !!GUIDE, app: hasApp }));
+fs.writeFileSync(path.join(kit, "Setup Guide.html"), personalizeSetupGuide(fs.readFileSync(path.join(PKG_ROOT, "kit", "Setup Guide.html"), "utf8"), brand, { studio: !!GUIDE, app: hasApp }));
 
 fs.mkdirSync(OUT, { recursive: true });
 const zip = path.join(OUT, `${kitName}.zip`);
@@ -125,7 +130,10 @@ if (z.status !== 0) { console.error("zip failed"); process.exit(1); }
 console.log(zip);
 
 const message = path.join(OUT, `${kitName} - send-out message.txt`);
-const firstOpen = "Open Terminal (Applications, Utilities). Type bash and a space. Drag the Install file from the kit folder into the Terminal window. Press Return. If double clicking says it can't be opened, use these Terminal steps; never change your security settings.";
+const terminalSteps = "Open Terminal (Applications, Utilities). Type bash and a space. Drag the Install file from the kit folder into the Terminal window. Press Return.";
+const firstOpen = hasApp
+  ? `Double click ${appName} in the kit folder and click Open if your Mac asks. If it can't be opened, use the Terminal steps instead: ${terminalSteps} Never change your security settings.`
+  : `${terminalSteps} If double clicking says it can't be opened, use these Terminal steps; never change your security settings.`;
 fs.writeFileSync(message, kitSendOutMessage(brand, { studio: !!GUIDE, release, dev }).replace(
   "It walks you through every step and every question the installer asks.",
   `It walks you through every step and every question the installer asks. ${firstOpen}`,

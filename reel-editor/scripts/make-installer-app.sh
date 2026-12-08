@@ -1,18 +1,34 @@
 #!/bin/bash
-# Keep personalised files outside the signed app so the seal stays intact.
+# The kit's installer app: an AppleScript launcher that finds its kit folder and runs install.sh in Terminal, signed
+# with the Developer ID, notarized by Apple, stapled and checked, then moved into the kit. Keep personalised files
+# outside the signed app so the seal stays intact.
+#
+#   make-installer-app.sh <kit folder>
+#
+# REEL_NOTARY_PROFILE names the saved `xcrun notarytool store-credentials` profile. Unset means "pingel-notary"
+# (except under the test runner, so a test never sends an app to Apple), empty turns the app off, and any other value
+# is the profile's name.
+# REEL_INSTALLER_CACHE keeps each notarized app by script version, signing identity and app name, so Apple checks one
+# version once instead of once per kit (default ~/Library/Caches/com.pingel.reel-installer). A reused copy is checked
+# again before it goes into a kit.
+#
+# Exit 0: the app was added, or there is no Developer ID or saved profile (the kit ships the Terminal steps).
+# Exit 1 or 2: the arguments or the kit are wrong. Exit 3: a build, signing, notarizing or checking step failed or
+# timed out. No app was added, and the kit still works with its Terminal steps.
 set -euo pipefail
 SKIP='No Developer ID on this Mac: kits ship the Terminal steps.'
+if [ -n "${NODE_TEST_CONTEXT:-}" ]; then PROFILE="${REEL_NOTARY_PROFILE:-}"; else PROFILE="${REEL_NOTARY_PROFILE-pingel-notary}"; fi
 if [ "$#" != 1 ] || [ ! -d "$1" ]; then
   printf 'Usage: make-installer-app.sh <kit folder>\n' >&2
   exit 2
 fi
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:.*\)".*/\1/p' | head -n 1 || true)"
-if [ -z "$IDENTITY" ] || [ -z "${REEL_NOTARY_PROFILE:-}" ]; then
+if [ -z "$IDENTITY" ] || [ -z "$PROFILE" ]; then
   printf '%s\n' "$SKIP"
   exit 0
 fi
 # A saved profile is required. Never open a credential prompt or save credentials here.
-if ! xcrun notarytool history --keychain-profile "$REEL_NOTARY_PROFILE" --output-format json </dev/null >/dev/null 2>&1; then
+if ! xcrun notarytool history --keychain-profile "$PROFILE" --output-format json </dev/null >/dev/null 2>&1; then
   printf '%s\n' "$SKIP"
   exit 0
 fi
@@ -34,6 +50,26 @@ TEMP_PARENT="${TMPDIR:-/tmp}"
 WORK="$(mktemp -d "${TEMP_PARENT%/}/reel-installer.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/$NAME.app"
+
+# A notarized copy of this same app (same script, identity and name) is reused once it passes every check again.
+CACHE_ROOT="${REEL_INSTALLER_CACHE:-$HOME/Library/Caches/com.pingel.reel-installer}"
+KEY="$({ cat "$0"; printf '\n%s\n%s\n' "$IDENTITY" "$NAME"; } | shasum -a 256 | cut -d ' ' -f 1)"
+CACHED="$CACHE_ROOT/$KEY/$NAME.app"
+if [ -d "$CACHED" ]; then
+  if /usr/bin/ditto "$CACHED" "$APP" </dev/null \
+    && codesign --verify --deep --strict "$APP" </dev/null \
+    && xcrun stapler validate "$APP" </dev/null \
+    && spctl -a -vv --type execute "$APP" </dev/null; then
+    mv "$APP" "$KIT/$NAME.app"
+    printf 'Signed installer app added to the kit (reused the notarized copy).\n'
+    exit 0
+  fi
+  rm -rf "$CACHE_ROOT/$KEY" "$APP" || true
+fi
+
+# From here every failed step means no app (exit 3). An ERR trap, not `step || exit 3`: bash turns `set -e` off
+# inside anything called that way.
+trap 'printf "The installer app could not be signed and notarized. No app was added to the kit.\n" >&2; exit 3' ERR
 # Resolve the folder at launch time. macOS may run the app from a temporary folder.
 cat > "$WORK/installer.applescript" <<APPLESCRIPT
 on run
@@ -62,13 +98,18 @@ PLIST
 codesign --force --options runtime --timestamp --entitlements "$WORK/entitlements.plist" --sign "$IDENTITY" "$APP" </dev/null
 codesign --verify --deep --strict "$APP" </dev/null
 ditto -c -k --keepParent "$APP" "$WORK/installer.zip"
-xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$REEL_NOTARY_PROFILE" --wait --output-format json </dev/null > "$WORK/notary.json"
+xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --wait --timeout 20m --output-format json </dev/null > "$WORK/notary.json"
 if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$WORK/notary.json"; then
-  printf 'The installer app was not approved. No app was added to the kit.\n' >&2
-  exit 1
+  printf 'Apple did not approve the installer app. No app was added to the kit.\n' >&2
+  exit 3
 fi
 xcrun stapler staple "$APP" </dev/null
 xcrun stapler validate "$APP" </dev/null
 spctl -a -vv --type execute "$APP" </dev/null
+trap - ERR
+# Keep a copy for the next kits. A cache problem never costs this kit its app.
+{ mkdir -p "$CACHE_ROOT" && rm -rf "$CACHE_ROOT/$KEY.tmp.$$" && mkdir "$CACHE_ROOT/$KEY.tmp.$$" \
+  && /usr/bin/ditto "$APP" "$CACHE_ROOT/$KEY.tmp.$$/$NAME.app" </dev/null \
+  && rm -rf "$CACHE_ROOT/$KEY" && mv "$CACHE_ROOT/$KEY.tmp.$$" "$CACHE_ROOT/$KEY"; } >/dev/null 2>&1 || rm -rf "$CACHE_ROOT/$KEY.tmp.$$" || true
 mv "$APP" "$KIT/$NAME.app"
 printf 'Signed installer app added to the kit.\n'
