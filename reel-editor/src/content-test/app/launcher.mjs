@@ -60,7 +60,14 @@ async function desktopLink(home, installed) {
 }
 
 export async function installApp(argv, deps = {}) {
-  const { values } = parseArgs({ args: argv, options: { dest: { type: "string" }, "no-desktop": { type: "boolean" }, "reel-bin": { type: "string" } } });
+  const { values } = parseArgs({ args: argv, options: { dest: { type: "string" }, "no-desktop": { type: "boolean" }, "reel-bin": { type: "string" }, help: { type: "boolean", short: "h" } } });
+  if (values.help) {
+    (deps.log ?? console.log)(`reel content-test install-app [--dest <folder>] [--no-desktop]
+
+Put the Content Test app in ~/Applications (or --dest) and a link to it in Desktop/Reels.
+Run it again to update the app in place.`);
+    return null;
+  }
   const home = deps.home ?? (deps.homedir ?? os.homedir)();
   const requested = values.dest ?? path.join(home, "Applications");
   const dest = path.resolve(requested.startsWith("~/") ? path.join(home, requested.slice(2)) : requested);
