@@ -165,7 +165,8 @@ for (const options of [{ accepted: false }, { fail: "codesign" }, { fail: "spctl
     const result = run("/bin/bash", ["scripts/make-installer-app.sh", kit], env);
     assert.equal(result.status, 3, "a signing or Apple failure is exit 3, so the kit still ships");
     assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
-    assert.ok(!fs.existsSync(path.join(root, "installer-cache")) || fs.readdirSync(path.join(root, "installer-cache")).length === 0, "nothing unapproved is cached");
+    const cached = fs.existsSync(path.join(root, "installer-cache")) ? fs.readdirSync(path.join(root, "installer-cache")) : [];
+    assert.ok(cached.every(f => f.endsWith(".failed")), `no unapproved app is cached: ${cached}`);
   });
 }
 
@@ -177,6 +178,26 @@ test("a step that hangs (an unanswered Keychain prompt, a slow Apple server) end
   assert.equal(result.status, 3, result.stderr);
   assert.ok(Date.now() - started < 20000, "the time limit stopped it");
   assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
+});
+
+test("after a failure Apple is skipped for 6 hours, so one slow night costs one wait, not one per kit", (t) => {
+  const { root, env, calls } = signingTools(t, { accepted: false });
+  const first = kitAt(path.join(root, "one"), false), second = kitAt(path.join(root, "two"), false);
+  for (const k of [first, second]) put(path.join(k.kit, "install.sh"), "unused");
+  assert.equal(run("/bin/bash", ["scripts/make-installer-app.sh", first.kit], env).status, 3);
+  const before = calls().length;
+  const skipped = run("/bin/bash", ["scripts/make-installer-app.sh", second.kit], env);
+  assert.equal(skipped.status, 3);
+  assert.match(skipped.stderr, /Apple failed for this installer app in the last 6 hours/);
+  assert.ok(!calls().slice(before).some(c => c.tool === "xcrun" && c.args[1] === "submit"), "no second submit");
+  const marker = fs.readdirSync(path.join(root, "installer-cache")).find(f => f.endsWith(".failed"));
+  const old = new Date(Date.now() - 7 * 3600 * 1000);
+  fs.utimesSync(path.join(root, "installer-cache", marker), old, old);
+  const third = kitAt(path.join(root, "three"), false);
+  put(path.join(third.kit, "install.sh"), "unused");
+  const retried = run("/bin/bash", ["scripts/make-installer-app.sh", third.kit], env);
+  assert.equal(retried.status, 3);
+  assert.ok(calls().some((c, i) => i >= before && c.tool === "xcrun" && c.args[1] === "submit"), "after 6 hours Apple is tried again");
 });
 
 test("a launcher that does not match the kit stays a hard stop (exit 1)", (t) => {

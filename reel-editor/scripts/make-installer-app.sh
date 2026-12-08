@@ -75,9 +75,17 @@ if [ -d "$CACHED" ]; then
   rm -rf "$CACHE_ROOT/$KEY" "$APP" || true
 fi
 
+# After a failure or timeout, Apple is left alone for 6 hours: one slow night costs one wait, not one per kit.
+FAILED="$CACHE_ROOT/$KEY.failed"
+if [ -n "$(find "$FAILED" -mmin -360 2>/dev/null || true)" ]; then
+  printf 'Apple failed for this installer app in the last 6 hours. No app was added; the kit ships the Terminal steps.\n' >&2
+  exit 3
+fi
+remember_failure() { mkdir -p "$CACHE_ROOT" 2>/dev/null && : > "$FAILED" 2>/dev/null || true; }
+
 # From here every failed step means no app (exit 3). An ERR trap, not `step || exit 3`: bash turns `set -e` off
 # inside anything called that way.
-trap 'printf "The installer app could not be signed and notarized. No app was added to the kit.\n" >&2; exit 3' ERR
+trap 'remember_failure; printf "The installer app could not be signed and notarized. No app was added to the kit.\n" >&2; exit 3' ERR
 # Resolve the folder at launch time. macOS may run the app from a temporary folder.
 cat > "$WORK/installer.applescript" <<APPLESCRIPT
 on run
@@ -108,6 +116,7 @@ limit 120 codesign --verify --deep --strict "$APP" </dev/null
 ditto -c -k --keepParent "$APP" "$WORK/installer.zip"
 limit 1320 xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --wait --timeout 20m --output-format json </dev/null > "$WORK/notary.json"
 if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$WORK/notary.json"; then
+  remember_failure
   printf 'Apple did not approve the installer app. No app was added to the kit.\n' >&2
   exit 3
 fi
@@ -124,4 +133,5 @@ if ! mv "$APP" "$KIT/$NAME.app"; then
   exit 3
 fi
 trap - ERR
+rm -f "$FAILED" || true
 printf 'Signed installer app added to the kit.\n'
