@@ -55,6 +55,7 @@ if (tool === 'ditto') {
 }
 if (tool === ${JSON.stringify(fail)}) process.exit(1);
 // FAKE_FAIL_ONCE=<tool> fails that tool's first call only (a stale cached app, then a good rebuild).
+if (process.env.FAKE_HANG === tool) { const end = Date.now() + 30000; while (Date.now() < end) {} }
 const once = process.env.FAKE_FAIL_ONCE, marker = process.env.FAKE_LOG + '.failed-once';
 if (once === tool && !fs.existsSync(marker)) { fs.writeFileSync(marker, ''); process.exit(1); }
 `;
@@ -167,6 +168,16 @@ for (const options of [{ accepted: false }, { fail: "codesign" }, { fail: "spctl
     assert.ok(!fs.existsSync(path.join(root, "installer-cache")) || fs.readdirSync(path.join(root, "installer-cache")).length === 0, "nothing unapproved is cached");
   });
 }
+
+test("a step that hangs (an unanswered Keychain prompt, a slow Apple server) ends in exit 3 with no app", (t) => {
+  const { root, env } = signingTools(t), { kit } = kitAt(root, false);
+  put(path.join(kit, "install.sh"), "unused");
+  const started = Date.now();
+  const result = run("/bin/bash", ["scripts/make-installer-app.sh", kit], { ...env, FAKE_HANG: "codesign", REEL_INSTALLER_TIME_LIMIT: "2" });
+  assert.equal(result.status, 3, result.stderr);
+  assert.ok(Date.now() - started < 20000, "the time limit stopped it");
+  assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
+});
 
 test("a launcher that does not match the kit stays a hard stop (exit 1)", (t) => {
   const { root, env } = signingTools(t), { kit, name } = kitAt(root, false);

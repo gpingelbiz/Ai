@@ -15,7 +15,7 @@
 # Exit 0: the app was added, or there is no Developer ID or saved profile (the kit ships the Terminal steps).
 # Exit 1 or 2: the arguments or the kit are wrong. Exit 3: a build, signing, notarizing or checking step failed or
 # timed out. No app was added, and the kit still works with its Terminal steps.
-set -euo pipefail
+set -Eeuo pipefail
 SKIP='No Developer ID on this Mac: kits ship the Terminal steps.'
 if [ -n "${NODE_TEST_CONTEXT:-}" ]; then PROFILE="${REEL_NOTARY_PROFILE:-}"; else PROFILE="${REEL_NOTARY_PROFILE-pingel-notary}"; fi
 if [ "$#" != 1 ] || [ ! -d "$1" ]; then
@@ -46,6 +46,10 @@ if [ -e "$KIT/$NAME.app" ]; then
   printf 'An installer app is already in this kit. Use a fresh kit folder.\n' >&2
   exit 1
 fi
+# Every Apple step gets a time limit. A Keychain prompt nobody answers, or a slow Apple server, must end in exit 3
+# (the kit ships its Terminal steps), never a nightly build that waits forever.
+# REEL_INSTALLER_TIME_LIMIT (seconds) replaces every limit, for tests.
+limit() { local seconds="${REEL_INSTALLER_TIME_LIMIT:-$1}"; shift; /usr/bin/perl -e 'alarm shift; exec @ARGV' "$seconds" "$@"; }
 TEMP_PARENT="${TMPDIR:-/tmp}"
 WORK="$(mktemp -d "${TEMP_PARENT%/}/reel-installer.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
@@ -57,12 +61,16 @@ KEY="$({ cat "$0"; printf '\n%s\n%s\n' "$IDENTITY" "$NAME"; } | shasum -a 256 | 
 CACHED="$CACHE_ROOT/$KEY/$NAME.app"
 if [ -d "$CACHED" ]; then
   if /usr/bin/ditto "$CACHED" "$APP" </dev/null \
-    && codesign --verify --deep --strict "$APP" </dev/null \
-    && xcrun stapler validate "$APP" </dev/null \
-    && spctl -a -vv --type execute "$APP" </dev/null; then
-    mv "$APP" "$KIT/$NAME.app"
-    printf 'Signed installer app added to the kit (reused the notarized copy).\n'
-    exit 0
+    && limit 120 codesign --verify --deep --strict "$APP" </dev/null \
+    && limit 120 xcrun stapler validate "$APP" </dev/null \
+    && limit 120 spctl -a -vv --type execute "$APP" </dev/null; then
+    if mv "$APP" "$KIT/$NAME.app"; then
+      printf 'Signed installer app added to the kit (reused the notarized copy).\n'
+      exit 0
+    fi
+    rm -rf "$KIT/$NAME.app"
+    printf 'The installer app could not be moved into the kit. No app was added.\n' >&2
+    exit 3
   fi
   rm -rf "$CACHE_ROOT/$KEY" "$APP" || true
 fi
@@ -86,7 +94,7 @@ on run
   end tell
 end run
 APPLESCRIPT
-osacompile -o "$APP" "$WORK/installer.applescript" </dev/null
+limit 120 osacompile -o "$APP" "$WORK/installer.applescript" </dev/null
 plutil -replace CFBundleIdentifier -string com.pingel.reel-installer "$APP/Contents/Info.plist"
 plutil -replace NSAppleEventsUsageDescription -string 'Opens Terminal to install Reels in your account.' "$APP/Contents/Info.plist"
 # Hardened apps need permission to send the install command to Terminal.
@@ -95,21 +103,25 @@ cat > "$WORK/entitlements.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict><key>com.apple.security.automation.apple-events</key><true/></dict></plist>
 PLIST
-codesign --force --options runtime --timestamp --entitlements "$WORK/entitlements.plist" --sign "$IDENTITY" "$APP" </dev/null
-codesign --verify --deep --strict "$APP" </dev/null
+limit 120 codesign --force --options runtime --timestamp --entitlements "$WORK/entitlements.plist" --sign "$IDENTITY" "$APP" </dev/null
+limit 120 codesign --verify --deep --strict "$APP" </dev/null
 ditto -c -k --keepParent "$APP" "$WORK/installer.zip"
-xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --wait --timeout 20m --output-format json </dev/null > "$WORK/notary.json"
+limit 1320 xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --wait --timeout 20m --output-format json </dev/null > "$WORK/notary.json"
 if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$WORK/notary.json"; then
   printf 'Apple did not approve the installer app. No app was added to the kit.\n' >&2
   exit 3
 fi
-xcrun stapler staple "$APP" </dev/null
-xcrun stapler validate "$APP" </dev/null
-spctl -a -vv --type execute "$APP" </dev/null
-trap - ERR
+limit 300 xcrun stapler staple "$APP" </dev/null
+limit 120 xcrun stapler validate "$APP" </dev/null
+limit 120 spctl -a -vv --type execute "$APP" </dev/null
 # Keep a copy for the next kits. A cache problem never costs this kit its app.
 { mkdir -p "$CACHE_ROOT" && rm -rf "$CACHE_ROOT/$KEY.tmp.$$" && mkdir "$CACHE_ROOT/$KEY.tmp.$$" \
   && /usr/bin/ditto "$APP" "$CACHE_ROOT/$KEY.tmp.$$/$NAME.app" </dev/null \
   && rm -rf "$CACHE_ROOT/$KEY" && mv "$CACHE_ROOT/$KEY.tmp.$$" "$CACHE_ROOT/$KEY"; } >/dev/null 2>&1 || rm -rf "$CACHE_ROOT/$KEY.tmp.$$" || true
-mv "$APP" "$KIT/$NAME.app"
+if ! mv "$APP" "$KIT/$NAME.app"; then
+  rm -rf "$KIT/$NAME.app"
+  printf 'The installer app could not be moved into the kit. No app was added.\n' >&2
+  exit 3
+fi
+trap - ERR
 printf 'Signed installer app added to the kit.\n'
