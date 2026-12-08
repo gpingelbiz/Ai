@@ -469,6 +469,15 @@ if [ -n "$RELEASE" ] && [ "$STUDIO" = 1 ]; then
   fi
 fi
 
+if [ "$LINK" = 1 ] && [ -x "$HOME/.local/bin/reel" ]; then
+  # The Content Test desktop app: ~/Applications/Content Test.app plus a link in Desktop/Reels. Optional; never stops the install.
+  if "$HOME/.local/bin/reel" content-test install-app >> "$CONF/install.log" 2>&1; then
+    ok "Content Test app: in Applications and in Desktop/Reels"
+  else
+    note "The Content Test app could not be added. Details: ~/.reel/install.log  Try again later:  reel content-test install-app"
+  fi
+fi
+
 bold "Done."
 note "Open a new Terminal window, then:  reel edit my-clip.mov --hook \"Your *hook* here\""
 [ "$WATCH" != y ] || note "Or drop a clip into one of the Raw folders in Desktop/Reels and wait for the notification."
