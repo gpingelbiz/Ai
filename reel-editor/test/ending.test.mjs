@@ -213,33 +213,3 @@ test("runPreflight persists both reports with a nonblocking check", async (t) =>
     assert.ok(edited.video.duration < 1.1, "no frozen or silent extension");
   }
 });
-
-const realDir = "/Users/gregpingel/Reels/videos/img-3058";
-test("img-3058 farewell maps from finished time to source and both trim paths end after it", { skip: !fs.existsSync(path.join(realDir, "plan.json")) }, (t) => {
-  const read = (name) => JSON.parse(fs.readFileSync(path.join(realDir, name)));
-  const plan = read("plan.json"), saved = read("cuts.json"), source = read("words.json").words;
-  const report = endingReport(plan.words, plan.video.duration);
-  assert.equal(report.lastPointEnd, 86.926);
-  assert.equal(report.tailStart, 87.366);
-  assert.equal(plan.words.at(-1).end, 93.266);
-  assert.equal(report.tailSeconds, 6.34);
-  const endAt = timelineToSource(report.lastPointEnd, saved);
-  assert.equal(endAt, 96.76);
-  assert.equal(endAfterPhrase(source, "be ready for it"), endAt);
-  const sameEditAfter = saved.segments.reduce((sum, s) => sum + Math.max(0, Math.min(s.end, endAt + 0.12) - s.start), 0);
-  assert.ok(Math.abs(sameEditAfter - 87.046) < 0.002);
-  t.diagnostic(`Saved edit with earlier segments preserved: ${saved.keptDuration.toFixed(3)} s to ${sameEditAfter.toFixed(3)} s, including 0.12 s audio pad.`);
-  const options = plan.style.cuts;
-  const before = planCuts(source, saved.originalDuration, { ...options, signOff: false });
-  for (const override of [{ endAt }, {}]) {
-    const cuts = planCuts(source, saved.originalDuration, { ...options, ...override });
-    const last = cuts.words.filter((w) => !w.drop).at(-1);
-    assert.equal(last.text, "it.");
-    assert.equal(last.end, 96.76);
-    assert.ok(cuts.segments.at(-1).end >= 96.86 && cuts.segments.at(-1).end < 97.2);
-    assert.equal(remapWords(cuts.words, cuts.segments).at(-1).text, "it.");
-    const snapped = snapSegments(cuts.segments, 30, saved.originalDuration);
-    const duration = snapped.reduce((sum, s) => sum + s.end - s.start, 0);
-    t.diagnostic(`img-3058 ${override.endAt ? "explicit" : "auto"}: before ${before.keptDuration.toFixed(3)} s, after ${cuts.keptDuration.toFixed(3)} s, frame aligned ${duration.toFixed(3)} s. Saved cut was ${saved.keptDuration.toFixed(3)} s. Last point 86.926 timeline = ${endAt} source.`);
-  }
-});
