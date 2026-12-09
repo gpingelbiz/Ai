@@ -7,7 +7,7 @@ import { studioMix, pickJob, pickStaticFamily } from "./mix.mjs";
 import { copyPrompt, parseCopy, neverSaid, captionText, buildSpec, photoPlan, photoPickPrompt, parsePhotoPicks, buildAltText, shortenPrompt, applyShortenedSlides } from "./studio-copy.mjs";
 import { photoPool, pickPhotos, exportPhoto, contactSheet, markUsed, skipSummary } from "./photos.mjs";
 import { finishPhotoSet, grainStrength } from "./photo-finish.mjs";
-import { scheduledPosts, postInput, createPost, detectConnectors } from "./studio-metricool.mjs";
+import { scheduledPosts, postInput, createPost, detectConnectors, needsJpeg } from "./studio-metricool.mjs";
 import { hostFiles } from "./studio-host.mjs";
 import { runStudioPreflight, preflightProblems, readPhotoHistory, appendPhotoHistory, writeHeldReport } from "./studio-preflight.mjs";
 import { codexExec, hasCodex, codexPausedUntil, imageInstructions, savedImage } from "./codex.mjs";
@@ -390,7 +390,7 @@ export async function publishPost(studio, record, { connectors = {}, deps = {} }
   if (record.preflight?.verdict !== "schedule") throw new Error("the slide preflight did not approve this post");
   const c = studio.config;
   const draft = c.publish.mode === "draft" || !!record.draftWhy;
-  const host = await (deps.hostFiles || hostFiles)(record.files, { hosting: c.hosting, postId: record.id, connectors });
+  const host = await (deps.hostFiles || hostFiles)(record.files, { hosting: c.hosting, postId: record.id, connectors, jpeg: needsJpeg({ kind: record.format, networks: c.metricool.networks }) });
   try {
     const input = postInput({ blogId: c.metricool.blogId, day: record.day, time: record.time, tz: c.timezone, text: record.text, media: host.urls, altText: record.altText, kind: record.format, ai: record.ai, draft, networks: record.format === "story" ? ["instagram"] : c.metricool.networks, title: record.hook, coverMs: record.coverMs });
     const r = await (deps.createPost || createPost)(c.metricool.connector || connectors.metricool, input);

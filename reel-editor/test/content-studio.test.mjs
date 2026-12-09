@@ -536,6 +536,29 @@ test("daily: a failed schedule leaves the post in Made and the next run sends it
   assert.ok(!fs.existsSync(path.join(first.made[0].made, "Not posted.txt")));
 });
 
+test("daily: an image post with tiktok in networks hosts JPEG copies and sends the TikTok photo fields; without tiktok it does not", async () => {
+  for (const networks of [["instagram", "tiktok"], ["instagram"]]) {
+    const dir = sampleCopy({ timezone: "America/Phoenix", slots: [{ time: "18:00", format: "static" }], daysAhead: 0, publish: { mode: "schedule" }, metricool: { blogId: "1", connector: "Test", networks } });
+    const hosted = [], created = [];
+    const deps = {
+      writeFilmingPack: async () => JSON.stringify({ prompts: [], broll: [] }),
+      scheduledPosts: async () => [],
+      writeCopy: async () => parseCopy(JSON.stringify({ hook: "A - b", slides: [{ role: "static", headline: "A *b*" }], caption: "c", hashtags: [] }), { format: "static" }),
+      choosePhotos: async (s, copy) => ({ bySlide: copy.slides.map(() => null), vetoed: [] }),
+      renderSlides: async (spec, { outDir }) => { fs.mkdirSync(outDir, { recursive: true }); const f = path.join(outDir, "1.png"); fs.writeFileSync(f, "png"); return [f]; },
+      preflightSlides: async ({ files }) => ({ verdict: "schedule", slides: files.map((file, index) => ({ index, file, problems: [] })), photoHashes: [] }),
+      gridCheck: async () => ({ verdict: "schedule", checks: [] }),
+      hostFiles: async (files, options) => { hosted.push(options); return { urls: ["u"], close: async () => {} }; },
+      createPost: async (_, input) => { created.push(JSON.parse(input.info)); return { plannerUrl: "p", id: 1 }; },
+    };
+    skipFilmingFixture(dir);
+    await runDaily(dir, { now: NOW, deps });
+    assert.equal(hosted.length, 1);
+    assert.equal(hosted[0].jpeg, networks.includes("tiktok"));
+    assert.equal(created[0].tiktokData?.privacyOption, networks.includes("tiktok") ? "PUBLIC_TO_EVERYONE" : undefined);
+  }
+});
+
 async function gateRun(verdicts) {
   const dir = sampleCopy({ timezone: "America/Phoenix", slots: [{ time: "18:00", format: "static" }], daysAhead: 0, publish: { mode: "schedule" }, ai: { label: "auto", broll: false } });
   const calls = { render: 0, preflight: 0, host: 0, schedule: 0 };

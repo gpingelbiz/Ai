@@ -179,8 +179,37 @@ export async function dropboxHost(files, { folder, postId, connector, waitMs = 6
   return { urls, close: async () => {} };
 }
 
-/** The route studio.json names, for these files. */
-export async function hostFiles(files, { hosting = {}, postId, connectors = {} }) {
+/**
+ * JPEG copies of any PNG files (TikTok rejects image/png photo posts). Uses sips on a Mac, ffmpeg elsewhere. Files that
+ * are not PNG pass through. Returns {files, cleanup()}.
+ */
+export function jpegCopies(files, { run = spawnSync } = {}) {
+  if (!files.some((f) => path.extname(f).toLowerCase() === ".png")) return { files, cleanup: () => {} };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "reel-jpeg-"));
+  const cleanup = () => fs.rmSync(dir, { recursive: true, force: true });
+  try {
+    const out = files.map((f, i) => {
+      if (path.extname(f).toLowerCase() !== ".png") return f;
+      const to = path.join(dir, `${String(i + 1).padStart(2, "0")}-${path.basename(f, path.extname(f))}.jpg`);
+      const r = process.platform === "darwin"
+        ? run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "92", f, "--out", to], { encoding: "utf8" })
+        : run("ffmpeg", ["-y", "-loglevel", "error", "-i", f, "-q:v", "2", to], { encoding: "utf8" });
+      if (r.status !== 0 || !fs.existsSync(to)) throw new Error(`could not make a JPEG copy of ${path.basename(f)} for TikTok`);
+      return to;
+    });
+    return { files: out, cleanup };
+  } catch (e) { cleanup(); throw e; }
+}
+
+/** The route studio.json names, for these files. `jpeg: true` hosts JPEG copies of any PNGs. */
+export async function hostFiles(files, { hosting = {}, postId, connectors = {}, jpeg = false }) {
+  if (jpeg) {
+    const copies = jpegCopies(files);
+    try {
+      const host = await hostFiles(copies.files, { hosting, postId, connectors });
+      return { ...host, close: async () => { try { await host.close(); } finally { copies.cleanup(); } } };
+    } catch (e) { copies.cleanup(); throw e; }
+  }
   const route = hosting.route || "tunnel";
   if (route === "drive") return driveHost(files, { folder: hosting.folder, postId });
   if (route === "dropbox") return dropboxHost(files, { folder: hosting.folder, postId, connector: connectors.dropbox });

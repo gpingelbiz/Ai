@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { loadStudio, readPosts, logPost, takeLock } from './content-studio.mjs';
 import { runDaily, retryable, zonedNow, addDays, recordPostSuccess, failPublish } from './daily.mjs';
-import { postInput } from './studio-metricool.mjs';
+import { postInput, needsJpeg } from './studio-metricool.mjs';
 import { stop } from './publish-folder.mjs';
 import { detachedHost, hostChild, outsideClaude } from './studio-publish.mjs';
 import { PKG_ROOT, readJSON, writeJSON } from './util.mjs';
@@ -134,7 +134,7 @@ async function runPostsCommand(args) {
     const p=postAt(s,arg);
     const connectors = s.config.hosting.route === 'dropbox'
       ? { dropbox: (await (await import('./studio-metricool.mjs')).detectConnectors()).dropbox?.name } : {};
-    return hostChild(p.files, { state, hosting: s.config.hosting, postId: p.id, connectors });
+    return hostChild(p.files, { state, hosting: s.config.hosting, postId: p.id, connectors, jpeg: needsJpeg({ kind: p.format, networks: s.config.metricool.networks }) });
   } else throw new Error('posts scan|make|wait|ready|serve|stop|done|fail|finish');
   console.log(JSON.stringify(result));
 }
