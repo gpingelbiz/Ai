@@ -11,7 +11,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "REEL_CHECKIN=0 node --test test/*.test.mjs",
+    "test": "REEL_CHECKIN=0 REEL_FREEZE=0 node --test test/*.test.mjs",
     "test:golden": "node scripts/golden.mjs",
     "test:golden:update": "node scripts/golden.mjs --update",
     "test:golden:motion": "node scripts/golden-motion.mjs",

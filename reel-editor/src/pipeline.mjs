@@ -60,6 +60,8 @@ import { cutPlanStep } from "./edit/cut-plan.mjs";
 import { earCheckStep, earScan } from "./edit/ear-check.mjs";
 import { hearWindows } from "./hear-windows.mjs";
 import { cleanFootageStep } from "./edit/clean-footage.mjs";
+import { freezeCheckStep } from "./edit/freeze-check.mjs";
+import { freezeCheck } from "./freeze.mjs";
 import { captionsHookStep } from "./edit/captions-hook.mjs";
 import { cardsStep } from "./edit/cards.mjs";
 import { brollStep, planBrollPicks } from "./edit/broll.mjs";
@@ -83,7 +85,7 @@ export const EDIT_SERVICES = Object.freeze({
   makeProGraphics, makeGraphics, makeEvidence, restyleBold, restyleGlow, composeProject, renderProject,
   scoreCoverFrames, makeCover, makeFrameCover,
   chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline, whisperCpp: whisperCppWords,
-  hearWindows,
+  hearWindows, freezeCheck,
 });
 
 /** The services one edit uses: the real ones, with any of `deps` in their place. */
@@ -91,7 +93,7 @@ export const editServices = (deps = {}) => ({ ...EDIT_SERVICES, ...deps });
 
 /**
  * The edit's steps, in the order runEdit runs them (GLOSSARY.md "Step"): setup, then the ten steps (words, second
- * opinion, word fix, cut plan, ear check, clean footage, captions and hook, cards, B-roll, audio extras) with the
+ * opinion, word fix, cut plan, ear check, clean footage, freeze check, captions and hook, cards, B-roll, audio extras) with the
  * layout pass between B-roll and audio, then the finish. `deps.steps` replaces one by name (a test records the order).
  */
 export const EDIT_STEPS = Object.freeze({
@@ -102,6 +104,7 @@ export const EDIT_STEPS = Object.freeze({
   cutPlan: cutPlanStep,
   earCheck: earCheckStep,
   cleanFootage: cleanFootageStep,
+  freezeCheck: freezeCheckStep,
   captionsHook: captionsHookStep,
   cards: cardsStep,
   broll: brollStep,
@@ -136,6 +139,9 @@ export async function runEdit(input, opts = {}, deps = {}) {
 
   // 3. Clean footage
   let { cleanMeta, cleanWords, duration, mirrored, videoSrc } = await step.cleanFootage({ cuts, cutsOn, early, input, meta, opts, preset, sourceScenes, svc, words, workDir });
+
+  // 3b. Freeze check: stop on a frozen source picture (the clean footage, before any zoom)
+  await step.freezeCheck({ opts, svc, videoSrc, workDir });
 
   // 4. Captions and hook
   let { behindHead, behindPlan, canvas0, captionTop, cta, detection, face, framing, hook, hookHead, premise, protectedPhrases, reframe, sameShape, sceneFaces, showCaptions, shownGroups, timeLabels, zoomedHead, zooms } = await step.captionsHook({ cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir });

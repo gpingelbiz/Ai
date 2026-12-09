@@ -121,6 +121,7 @@ Options (edit / batch)
   --end-at <seconds>      trim at a finished timeline time using saved cuts.json
   --end-after "<phrase>"  trim after the last matching spoken phrase
   --no-verify              skip the second-opinion transcript and review.txt
+  --freeze-ok              carry on past a frozen-picture stretch in the source (only after a person has watched it; or FREEZE_OK=1). REEL_FREEZE=0 turns the check off
   --language <code>        default en
   --hook "<text>"          hook title for the first 3s (default: the opening phrase)   --no-hook
   --premise "<text>"       persistent premise after the hook (truth-checked against the transcript)
@@ -247,6 +248,7 @@ const EDIT_OPTIONS = {
   script: { type: "string" },
   engine: { type: "string" },
   "no-verify": { type: "boolean" },
+  "freeze-ok": { type: "boolean" },
   model: { type: "string" },
   language: { type: "string" },
   hook: { type: "string" },

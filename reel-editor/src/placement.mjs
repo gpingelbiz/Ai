@@ -16,7 +16,7 @@ import { zoneFor } from "./safe-zone.mjs";
 const SWIFT_SRC = path.join(PKG_ROOT, "scripts", "faces.swift");
 
 /** Prefer the built-in face finder; keep the local compiler fallback on Greg's Macs. */
-async function facesBinary() {
+export async function facesBinary() {
   if (process.platform !== "darwin") return null;
   try { return await nativeTool("faces", { compile: async () => {
     if (!fs.existsSync(SWIFT_SRC)) return null;

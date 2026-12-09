@@ -486,3 +486,19 @@ test("Greg 11-24: a full-screen card is not a cards-off-face failure (it covers 
   const src = (await import("node:fs")).readFileSync(new URL("../src/master-check.mjs", import.meta.url), "utf8");
   assert.match(src, /if \(!card\.place \|\| isFull\(card\)\) return \[\];/);
 });
+
+test("source-freeze: frozen fails, overridden passes with the times, unchecked warns, no file passes as not checked", async () => {
+  const check = async (freeze) => {
+    const { dir, output } = fixture();
+    if (freeze) writeJSON(path.join(dir, "freeze.json"), freeze);
+    return get(await runMasterCheck(dir, { video: output, deps, preflight: silent }), "source-freeze");
+  };
+  const frozen = await check({ verdict: "frozen", frozen: [[2.9, 5.3]] });
+  assert.equal(frozen.ok, false); assert.equal(frozen.severity, "block"); assert.match(frozen.detail, /2\.9-5\.3s/);
+  const over = await check({ verdict: "overridden", frozen: [[2.9, 5.3]], overridden: true });
+  assert.equal(over.ok, true); assert.match(over.detail, /2\.9-5\.3s/); assert.match(over.detail, /overridden/);
+  const un = await check({ verdict: "unchecked", frozen: [], reason: "no cv2" });
+  assert.equal(un.ok, false); assert.equal(un.severity, "warn");
+  assert.match((await check(null)).detail, /not checked/);
+  assert.equal((await check(null)).ok, true);
+});

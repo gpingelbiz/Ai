@@ -441,6 +441,17 @@ The plan-only fixes (caption lines, silence, hook words, cards) go into `plan.js
 
 After a fix the project is rebuilt and checked again, twice at most. Anything still wrong (or a layout that could not be measured) holds the reel: `gate.txt` says why, `gate.json` has the detail, the watcher delivers it with `Why it's held.txt` beside it (a `HELD` line in `~/Reels/watch.log`, a "HELD, not ready to post" notification), and `textcheck.json` turns to `hold`, so the Publish folder and the Content Studio only ever make a draft of it — a layout problem, never a caption-rule hit (those never draft Greg's own reels; see the rule book section above). Full-screen layers (a photo, a full card) are not checked as text. A reel with no spoken ask and no CTA card gets a note, never a hold. Off with `gate.enabled: false` in a preset or `REEL_GATE=0`. `reel gate <workdir>` runs it on an existing work folder (fixes and re-renders; `--no-fix` only reports).
 
+### Source freeze check (`src/freeze.mjs`, `scripts/freezecheck.py`, `src/edit/freeze-check.mjs`)
+
+Some recordings hold a still frame while the audio keeps running. After the clean footage is made (before any zoom), `reel edit` checks it: OpenCV aligns each frame to the one half a second earlier (undoing slow zooms) and measures change inside the speaker's face box (Apple Vision, the built-in `faces` tool). A talking face always moves; a frozen frame does not. A stretch of 0.5 s or more stops the edit:
+
+`FROZEN SOURCE 2.9-5.3s, 20.5-21.6s (clean.mp4): edit stopped. Cut the stretch, or rerun with --freeze-ok after a person has watched it.`
+
+- `--freeze-ok` (or `FREEZE_OK=1`) carries on; the override is logged, and the final check shows "overridden" with the times.
+- Needs Python with OpenCV (`REEL_FREEZE_PYTHON`, then `REEL_PYTHON`, `python3`, `/usr/bin/python3`; the first that imports `cv2`). With none, the verdict is "unchecked": a warning, never a stop.
+- `REEL_FREEZE=0` turns it off (the test command sets it). The result is `freeze.json` and `freeze.txt` in the work folder; the master check's `source-freeze` rule reads `freeze.json` (frozen blocks, unchecked warns).
+- Run it by hand: `python3 scripts/freezecheck.py clean.mp4 --faces dist/helpers/darwin-arm64/faces --json` (exit 0 clean, 2 frozen).
+
 ### Ear check (`src/ear-check.mjs`, `src/hear-windows.mjs`, `src/edit/ear-check.mjs`)
 
 A second opinion on every cut edge and every stretched word, before the gate ever sees the reel. A short window (±1.2 s) around each inner cut, and around any kept word a full transcript pass stretched past a second (a hidden pause, or a whole collapsed retake the transcript heard as one long word), is packed into one WAV with a second of silence between pieces and heard once, speech detection off, on the edit's local engine (faster-whisper, or whisper.cpp on Greg's Macs; either falls back to faster-whisper on any failure). A packed window can mishear a word an isolated window next to it would have heard clean — measured on five real stutter-cut edges from an IMG_3058 Runway edit, only 60% word agreement against the same five edges heard alone — so a finding is only trusted enough to fix once an isolated re-hearing of its own window agrees too.
