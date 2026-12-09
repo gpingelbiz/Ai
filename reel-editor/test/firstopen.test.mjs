@@ -140,16 +140,37 @@ for (const studio of [false, true]) {
   });
 }
 
-for (const options of [{ identity: false }, { profile: false }]) {
-  test(`without signing prerequisites builds nothing: ${JSON.stringify(options)}`, (t) => {
-    const { root, env, calls } = signingTools(t, options), { kit } = kitAt(root, false);
-    const result = run("/bin/bash", ["scripts/make-installer-app.sh", kit], env);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, "No Developer ID on this Mac: kits ship the Terminal steps.\n");
-    assert.ok(calls().every(c => ["security", "xcrun"].includes(c.tool)));
-    assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
-  });
-}
+test("without a Developer ID builds nothing and says so quietly (exit 0)", (t) => {
+  const { root, env, calls } = signingTools(t, { identity: false }), { kit } = kitAt(root, false);
+  const result = run("/bin/bash", ["scripts/make-installer-app.sh", kit], env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "No Developer ID on this Mac: kits ship the Terminal steps.\n");
+  assert.deepEqual(calls().map(c => c.tool), ["security"]);
+  assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
+});
+
+test("an unreadable notary sign-in (a locked Mac at night) is exit 3, reported, with no app", (t) => {
+  const { root, env, calls } = signingTools(t, { profile: false }), { kit } = kitAt(root, false);
+  put(path.join(kit, "install.sh"), "unused");
+  const result = run("/bin/bash", ["scripts/make-installer-app.sh", kit], env);
+  assert.equal(result.status, 3, result.stderr);
+  assert.match(result.stderr, /could not be read \(macOS hides it while the Mac is locked\)/);
+  assert.ok(!calls().some(c => c.tool === "osacompile" || (c.tool === "xcrun" && c.args[1] === "submit")));
+  assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
+});
+
+test("a cached notarized app reaches the kit even when the notary sign-in cannot be read", (t) => {
+  const built = signingTools(t), first = kitAt(path.join(built.root, "one"), true);
+  put(path.join(first.kit, "install.sh"), "unused");
+  assert.equal(run("/bin/bash", ["scripts/make-installer-app.sh", first.kit], built.env).status, 0);
+  const locked = signingTools(t, { profile: false }), second = kitAt(path.join(locked.root, "two"), true);
+  put(path.join(second.kit, "install.sh"), "unused");
+  const result = run("/bin/bash", ["scripts/make-installer-app.sh", second.kit], { ...locked.env, REEL_INSTALLER_CACHE: built.env.REEL_INSTALLER_CACHE });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /reused the notarized copy/);
+  assert.ok(fs.existsSync(path.join(second.kit, "Install Reels.app")));
+  assert.ok(!locked.calls().some(c => c.tool === "xcrun" && c.args[0] === "notarytool"), "the sign-in is never needed for a cached app");
+});
 
 test("no stored profile name skips before touching the keychain profile", (t) => {
   const { root, env, calls } = signingTools(t), { kit } = kitAt(root, false);

@@ -12,9 +12,11 @@
 # version once instead of once per kit (default ~/Library/Caches/com.pingel.reel-installer). A reused copy is checked
 # again before it goes into a kit.
 #
-# Exit 0: the app was added, or there is no Developer ID or saved profile (the kit ships the Terminal steps).
-# Exit 1 or 2: the arguments or the kit are wrong. Exit 3: a build, signing, notarizing or checking step failed or
-# timed out. No app was added, and the kit still works with its Terminal steps.
+# Exit 0: the app was added, or there is no Developer ID or the profile is off (the kit ships the Terminal steps).
+# A notarized app is cached once it is built, so later kits (the nightly build, while the Mac is locked) reuse it
+# without the signing key or the notary sign-in, which macOS hides from background jobs on a locked Mac.
+# Exit 1 or 2: the arguments or the kit are wrong. Exit 3: the notary sign-in could not be read, or a build, signing,
+# notarizing or checking step failed or timed out. No app was added, and the kit still works with its Terminal steps.
 set -Eeuo pipefail
 SKIP='No Developer ID on this Mac: kits ship the Terminal steps.'
 if [ -n "${NODE_TEST_CONTEXT:-}" ]; then PROFILE="${REEL_NOTARY_PROFILE:-}"; else PROFILE="${REEL_NOTARY_PROFILE-pingel-notary}"; fi
@@ -24,11 +26,6 @@ if [ "$#" != 1 ] || [ ! -d "$1" ]; then
 fi
 IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:.*\)".*/\1/p' | head -n 1 || true)"
 if [ -z "$IDENTITY" ] || [ -z "$PROFILE" ]; then
-  printf '%s\n' "$SKIP"
-  exit 0
-fi
-# A saved profile is required. Never open a credential prompt or save credentials here.
-if ! xcrun notarytool history --keychain-profile "$PROFILE" --output-format json </dev/null >/dev/null 2>&1; then
   printf '%s\n' "$SKIP"
   exit 0
 fi
@@ -82,6 +79,13 @@ if [ -n "$(find "$FAILED" -mmin -360 2>/dev/null || true)" ]; then
   exit 3
 fi
 remember_failure() { mkdir -p "$CACHE_ROOT" 2>/dev/null && : > "$FAILED" 2>/dev/null || true; }
+# A new app needs the saved notary sign-in, read only now: a cached app above needs neither it nor the signing key.
+# While the Mac is locked (the nightly build) macOS hides both, so that is exit 3 (Terminal steps, reported), never a
+# silent skip. Never open a credential prompt or save credentials here.
+if ! limit 120 xcrun notarytool history --keychain-profile "$PROFILE" --output-format json </dev/null >/dev/null 2>&1; then
+  printf 'The notary sign-in "%s" could not be read (macOS hides it while the Mac is locked). No app was added; the kit ships the Terminal steps.\n' "$PROFILE" >&2
+  exit 3
+fi
 
 # From here every failed step means no app (exit 3). An ERR trap, not `step || exit 3`: bash turns `set -e` off
 # inside anything called that way.
