@@ -148,6 +148,22 @@ export function normalizeScheduled(r) {
   }).filter(Boolean);
 }
 
+/** A TikTok photo post needs a title of 90 characters or fewer: the caption's first line, with no dashes. */
+export function tiktokTitle(text = "", fallback = "") {
+  const line = String(text || "").split(/\r?\n/).map((l) => l.trim()).find(Boolean) || String(fallback || "").trim();
+  return line.replace(/[-\u2010-\u2015]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 90).trim();
+}
+
+/** The extra tiktokData fields TikTok requires on photo posts (isAigc is ignored for photos). */
+export function tiktokPhotoData({ text = "", title = "" } = {}) {
+  return { title: tiktokTitle(text, title), privacyOption: "PUBLIC_TO_EVERYONE", photoCoverIndex: 0, autoAddMusic: true };
+}
+
+/** True when these files must go out as JPEG: an image post (carousel or static) that includes TikTok, which rejects PNG. */
+export function needsJpeg({ kind, networks = [] } = {}) {
+  return ["carousel", "static"].includes(kind) && networks.includes("tiktok");
+}
+
 /**
  * The createScheduledPost input for one post. `kind` = carousel | static | reel. Instagram's AI label goes on when
  * `ai` is true (a carousel carries one flag for the whole post).
@@ -174,7 +190,7 @@ export function postInput({ blogId, day, time, tz, text, media, altText = [], ki
   if (networks.includes("instagram")) info.instagramData = { autoPublish: true, type: reel ? (trial ? "TRIAL_REEL" : "REEL") : kind === "story" ? "STORY" : "POST", showReelOnFeed: !trial, isAiGenerated: !!ai };
   if (networks.includes("facebook")) info.facebookData = { type: reel ? "REEL" : "POST" };
   if (networks.includes("linkedin")) info.linkedinData = kind === "carousel" ? { documentTitle: title.slice(0, 100), publishImagesAsPDF: true, previewIncluded: true, type: "post" } : { previewIncluded: true, type: "post" };
-  if (networks.includes("tiktok")) info.tiktokData = { isAigc: !!ai };
+  if (networks.includes("tiktok")) info.tiktokData = reel ? { isAigc: !!ai } : { isAigc: !!ai, ...tiktokPhotoData({ text, title }) };
   if (networks.includes("threads")) info.threadsData = {};
   return { blogId: String(blogId), date: zonedISO(day, time, tz), info: JSON.stringify(info) };
 }
