@@ -180,7 +180,7 @@ export async function dropboxHost(files, { folder, postId, connector, waitMs = 6
 }
 
 /**
- * JPEG copies of any PNG files (TikTok rejects image/png photo posts). Uses sips on a Mac, ffmpeg elsewhere. Files that
+ * JPEG copies of any PNG files (TikTok rejects image/png photo posts). Uses sips on a Mac, ffmpeg when sips is missing or fails. Files that
  * are not PNG pass through. Returns {files, cleanup()}.
  */
 export function jpegCopies(files, { run = spawnSync } = {}) {
@@ -191,10 +191,10 @@ export function jpegCopies(files, { run = spawnSync } = {}) {
     const out = files.map((f, i) => {
       if (path.extname(f).toLowerCase() !== ".png") return f;
       const to = path.join(dir, `${String(i + 1).padStart(2, "0")}-${path.basename(f, path.extname(f))}.jpg`);
-      const r = process.platform === "darwin"
-        ? run("sips", ["-s", "format", "jpeg", "-s", "formatOptions", "92", f, "--out", to], { encoding: "utf8" })
-        : run("ffmpeg", ["-y", "-loglevel", "error", "-i", f, "-q:v", "2", to], { encoding: "utf8" });
-      if (r.status !== 0 || !fs.existsSync(to)) throw new Error(`could not make a JPEG copy of ${path.basename(f)} for TikTok`);
+      const tools = [["ffmpeg", ["-y", "-loglevel", "error", "-i", f, "-q:v", "2", to]]];
+      if (process.platform === "darwin") tools.unshift(["sips", ["-s", "format", "jpeg", "-s", "formatOptions", "92", f, "--out", to]]);
+      const made = tools.some(([cmd, args]) => run(cmd, args, { encoding: "utf8" }).status === 0 && fs.existsSync(to));
+      if (!made) throw new Error(`could not make a JPEG copy of ${path.basename(f)} for TikTok`);
       return to;
     });
     return { files: out, cleanup };

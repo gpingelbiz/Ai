@@ -46,7 +46,7 @@ test("postInput for reels, stories and IG-only posts is unchanged", () => {
   assert.deepEqual(Object.keys(ig).sort(), ["autoPublish", "descendants", "draft", "firstCommentText", "hasNotReadNotes", "instagramData", "media", "mediaAltText", "providers", "publicationDate", "shortener", "smartLinkData", "text"]);
 });
 
-test("jpegCopies turns PNGs into .jpg files and leaves other files alone", { skip: process.platform !== "darwin" && !spawnSync("ffmpeg", ["-version"]).status === 0 }, () => {
+test("jpegCopies turns PNGs into .jpg files and leaves other files alone", { skip: process.platform !== "darwin" && spawnSync("ffmpeg", ["-version"]).status !== 0 }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jpeg-test-"));
   const png = path.join(dir, "slide.png"), mp4 = path.join(dir, "v.mp4");
   fs.writeFileSync(png, PNG); fs.writeFileSync(mp4, "x");
@@ -57,4 +57,21 @@ test("jpegCopies turns PNGs into .jpg files and leaves other files alone", { ski
     assert.deepEqual([...fs.readFileSync(files[0]).subarray(0, 3)], [0xff, 0xd8, 0xff]);
   } finally { cleanup(); fs.rmSync(dir, { recursive: true, force: true }); }
   assert.equal(fs.existsSync(files[0]), false, "cleanup removes the copies");
+});
+
+test("jpegCopies falls back to ffmpeg when sips fails", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jpeg-test-"));
+  const png = path.join(dir, "slide.png"); fs.writeFileSync(png, PNG);
+  const calls = [];
+  const run = (cmd, args) => { calls.push(cmd); if (cmd === "sips") return { status: 1 }; fs.writeFileSync(args[args.length - 1], "jpg"); return { status: 0 }; };
+  const { files, cleanup } = jpegCopies([png], { run });
+  try { assert.match(files[0], /\.jpg$/); assert.equal(calls.at(-1), "ffmpeg"); }
+  finally { cleanup(); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("jpegCopies throws a clear error when no tool can convert", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jpeg-test-"));
+  const png = path.join(dir, "slide.png"); fs.writeFileSync(png, PNG);
+  assert.throws(() => jpegCopies([png], { run: () => ({ status: 1 }) }), /could not make a JPEG copy/);
+  fs.rmSync(dir, { recursive: true, force: true });
 });
