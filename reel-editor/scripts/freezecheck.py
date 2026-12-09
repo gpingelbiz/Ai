@@ -95,6 +95,8 @@ def main():
     FACES_BIN = a.faces
 
     fr = list(frames(a.video, a.step))
+    if not fr:
+        print('ERROR could not read video', file=sys.stderr); sys.exit(1)
     boxes = face_boxes(a.video, [t for t, _ in fr])
     lag = max(1, int(round(LAG / a.step)))
     series = []
@@ -109,8 +111,6 @@ def main():
         else:
             print(f'CLEAN no face found to check  ({a.video})')
         sys.exit(0)
-    if False:
-        print('ERROR could not read video', file=sys.stderr); sys.exit(1)
     if a.trace:
         print(' '.join(f'{t:.1f}:{c:.1f}' for t, c in series))
 
