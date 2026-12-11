@@ -16,7 +16,7 @@ export function kitTarget(studio) {
     profile: "kit",
     client: true,
     studio,
-    paths: { ...studio.paths, ledger: path.join(studio.paths.root, "publish", "ledger") },
+    paths: { ...studio.paths, ledger: path.join(studio.paths.root, "publish", "ledger"), clips: path.join(studio.paths.state, "story-clips") },
     config: studio.config,
     poster: posterConfig(studio.config),
   };
@@ -38,7 +38,7 @@ export function gregTarget({ home = os.homedir(), folder = process.env.REEL_PUBL
     profile: "greg",
     client: false,
     studio: null,
-    paths: { root, publish: root, made: path.join(root, "Scheduled"), state, posts: path.join(state, "posts.jsonl"), log: path.join(state, "poster.log"), ledger: path.join(state, "ledger") },
+    paths: { root, publish: root, made: path.join(root, "Scheduled"), state, posts: path.join(state, "posts.jsonl"), log: path.join(state, "poster.log"), ledger: path.join(state, "ledger"), clips: path.join(state, "clips") },
     config,
     poster: posterConfig(config),
   };

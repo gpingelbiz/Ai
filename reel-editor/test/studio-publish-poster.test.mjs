@@ -5,10 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { initStudio, loadStudio, readPosts, withDefaults } from "../src/content-studio.mjs";
-import { scanPublish, publishSlot, finishPublish, claimPublish, beginPublish, beginTrial, beginStory, releasePublish, postInfoFor, publishClaims, publishLedger, INTERRUPTED_PUBLISH } from "../src/studio-publish.mjs";
+import { scanPublish, publishSlot, finishPublish, failPublish, claimPublish, beginPublish, beginTrial, beginStory, releasePublish, postInfoFor, publishClaims, publishLedger, INTERRUPTED_PUBLISH } from "../src/studio-publish.mjs";
 import { kitTarget, gregTarget, loadTarget } from "../src/poster-target.mjs";
 import { reelSlot, trialSlotFor } from "../src/studio-reels.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
+import { stuckDrops } from "../src/studio-health.mjs";
 
 // Every test uses temp folders and a temp HOME. Nothing here posts, calls Metricool, hosts a file or opens the network.
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "poster-wire-home-"));
@@ -101,7 +102,7 @@ test("poster wire: a grid kit fills 13, 15, 11, 9 across scan, slot, claim and d
     got.push(`${slot.day} ${slot.hour}`);
     const claim = claimAt(s, entry, slot.dateTime);
     beginPublish(s, claim.id, claim.owner);
-    finishPublish(s, entry, { owner: claim.owner, date: slot.dateTime, id: `m${k}`, networks: "instagram,facebook" });
+    finishPublish(s, entry, { owner: claim.owner, date: slot.dateTime, id: `m${k}`, networks: "instagram,facebook", storyClipFailed: "no clip made" });
   }
   assert.deepEqual(got, ["2026-11-08 13", "2026-11-08 15", "2026-11-08 11", "2026-11-08 9", "2026-11-09 13"]);
   assert.deepEqual(scanPublish(s).ready, []);
@@ -181,7 +182,7 @@ test("poster wire: the trial and story markers are one-shot and done needs their
   const cuts = [];
   const story = beginStory(s, c.id, c.owner, { cut: stubCut(cuts) });
   assert.equal(story.seconds, 12); assert.equal(story.date, "2026-11-08T" + String(slot.storyAt.hour).padStart(2, "0") + ":" + String(slot.storyAt.minute).padStart(2, "0") + ":00+00:00");
-  assert.equal(story.clip, path.join(publishLedger(s), `${c.id}.story.mp4`)); assert.equal(cuts[0].reuse, false);
+  assert.equal(story.clip, path.join(s.paths.state, "story-clips", `${c.id}.mp4`)); assert.equal(cuts[0].reuse, false);
   assert.throws(() => beginStory(s, c.id, c.owner, { cut: stubCut() }), /interrupted/);
   const ok = { owner: c.owner, date: c.slot, id: "main" };
   assert.throws(() => finishPublish(s, "one", ok), /trial copy result/);
@@ -219,7 +220,7 @@ test("poster wire: a story clip is reused only from a folder with one video, oth
   assert.equal(sa.date, "2026-11-08T14:00:00+00:00", "a reel at :30 lands on the next hour");
   const b = claimAt(s, "many", "2026-11-08T15:00:00");
   const sb = beginStory(s, "many", b.owner, { cut: stubCut(calls) });
-  assert.equal(sb.clip, path.join(publishLedger(s), `${b.id}.story.mp4`)); assert.equal(calls[1].reuse, false);
+  assert.equal(sb.clip, path.join(s.paths.state, "story-clips", `${b.id}.mp4`)); assert.equal(calls[1].reuse, false);
   assert.equal(fs.readFileSync(path.join(many, "story-clip.mp4"), "utf8"), "other");
 });
 
@@ -270,7 +271,7 @@ test("poster wire: done with --networks needs a reason for every planned network
   assert.throws(() => finishPublish(s, "one", { ...base, networks: "instagram,tiktok,facebook", tiktokFailed: "oops" }), /one TikTok result/);
   assert.equal(publishClaims(s).length, 1);
   assert.equal(fs.existsSync(path.join(publishLedger(s), `${c.id}.receipt.json`)), false, "a refused done saves no receipt");
-  const done = finishPublish(s, "one", { ...base, networks: "instagram,facebook", tiktokFailed: "TikTok title is required" });
+  const done = finishPublish(s, "one", { ...base, networks: "instagram,facebook", tiktokFailed: "TikTok title is required", storyClipFailed: "no clip made" });
   const receipt = JSON.parse(fs.readFileSync(path.join(publishLedger(s), `${c.id}.receipt.json`), "utf8"));
   assert.deepEqual(receipt.failed, { tiktok: "TikTok title is required" });
   const note = fs.readFileSync(path.join(done.made, "Scheduled.txt"), "utf8");
@@ -319,7 +320,7 @@ test("poster wire: Greg's target scans a temp folder as himself, files into Sche
   const c = claimPublish(target, "good", { date: slot.dateTime });
   beginPublish(target, c.id, c.owner);
   assert.throws(() => finishPublish(target, "good", { owner: c.owner, date: slot.dateTime, id: "g1", networks: "instagram,tiktok,facebook,linkedin" }), /trial copy result/);
-  const done = finishPublish(target, "good", { owner: c.owner, date: slot.dateTime, id: "g1", networks: "instagram,tiktok,facebook,linkedin", trialCopy: trial.dateTime, trialId: "g2" });
+  const done = finishPublish(target, "good", { owner: c.owner, date: slot.dateTime, id: "g1", networks: "instagram,tiktok,facebook,linkedin", trialCopy: trial.dateTime, trialId: "g2", storyClipFailed: "no clip made" });
   assert.equal(done.made, path.join(folder, "Scheduled", "good"));
   assert.equal(fs.existsSync(path.join(folder, "good")), false);
   assert.ok(fs.existsSync(path.join(folder, "Scheduled", "good", "Scheduled.txt")));
@@ -357,8 +358,8 @@ test("poster wire: a bad poster block is a problem and a STATUS line, and fixing
   reel(s, "one");
   const scan = scanPublish(s);
   assert.deepEqual(scan.ready, []);
-  assert.equal(scan.problems[0].entry, "studio.json"); assert.match(scan.problems[0].problem, /^Posting settings need fixing: .*25:00/);
-  assert.match(fs.readFileSync(path.join(s.paths.root, "STATUS.txt"), "utf8"), /Posting settings need fixing: .*25:00/);
+  assert.equal(scan.problems[0].entry, "studio.json"); assert.match(scan.problems[0].problem, /^Posting is paused\. Fix the posting settings in studio\.json: .*25:00/);
+  assert.match(fs.readFileSync(path.join(s.paths.root, "STATUS.txt"), "utf8"), /Posting is paused\. Fix the posting settings in studio\.json: .*25:00/);
   const file = path.join(s.paths.root, "studio.json");
   const json = JSON.parse(fs.readFileSync(file, "utf8")); json.poster.reelHours = GRID; fs.writeFileSync(file, JSON.stringify(json));
   assert.equal(scanPublish(loadStudio(s.paths.root)).ready.length, 1);
@@ -435,4 +436,124 @@ test("poster wire: on Greg's folder a failure files into Not posted, and a claim
   assert.deepEqual(scanPublish(target).ready, []);
   assert.equal(scanPublish(target).held[0].entry, "two");
   assert.equal(fs.existsSync(path.join(folder, "STATUS.txt")), false);
+});
+
+const G1 = new Date("2026-12-14T10:00:00Z");
+
+test("poster wire: a taken day stays taken on Greg's grid and two real posts at one minute count as two", (t) => {
+  const { target } = greg(t);
+  assert.equal(publishSlot(target, { taken: ["2026-12-14"] }, { now: G1 }).day, "2026-12-15");
+  const row = (hour, type = "REEL") => ({ day: "2026-12-14", hour, minute: 0, type, draft: false });
+  const full = publishSlot(target, { scheduled: [row(13), row(13), row(15), row(15)] }, { now: G1 });
+  assert.equal(full.day, "2026-12-15", "four real reels fill the day even at two times");
+  assert.equal(publishSlot(target, { scheduled: [row(13), row(13), row(15)] }, { now: G1 }).hour, 11, "three reels leave room");
+  const tr = (hour, minute) => ({ day: "2026-12-15", hour, minute, type: "TRIAL_REEL", draft: false });
+  const trials = [tr(7, 0), tr(7, 0), tr(7, 0), tr(8, 30), tr(8, 30)];
+  assert.equal(publishSlot(target, { trialCopy: true, notBefore: "2026-12-14", scheduled: trials }, { now: G1 }).day, "2026-12-16", "five trials fill the day");
+});
+
+test("poster wire: the story clip is cut outside Publish and deleted once the reel is done or released", (t) => {
+  const s = kit(t);
+  const kept = reel(s, "single", "One.", { trial: false });
+  fs.writeFileSync(path.join(kept, "story-clip.mp4"), "kept");
+  reel(s, "cut", "Two.", { trial: false }); reel(s, "rel", "Three.", { trial: false });
+  const a = claimAt(s, "cut", "2026-11-08T13:00:00");
+  const st = beginStory(s, "cut", a.owner, { cut: stubCut() });
+  assert.ok(st.clip.startsWith(path.join(s.paths.state, "story-clips"))); assert.ok(fs.existsSync(st.clip));
+  const done = finishPublish(s, "cut", { owner: a.owner, date: a.slot, id: "x", storyClip: st.date, storyId: "s1" });
+  assert.equal(fs.existsSync(st.clip), false, "the cut clip is deleted");
+  const stuck = stuckDrops([s.paths.publish], { now: Date.now() + 4 * 3600000, maxAge: 3 * 3600000, byArrival: true });
+  assert.deepEqual(stuck.filter((m) => !/Publish\/(single|rel)$/.test(m)), [], "only the two reels still waiting are reported: no ledger folder, no clip");
+  assert.ok(done.made);
+  const b = claimAt(s, "single", "2026-11-08T15:00:00");
+  const sb = beginStory(s, "single", b.owner, { cut: stubCut() });
+  assert.equal(sb.clip, path.join(kept, "story-clip.mp4"));
+  const doneB = finishPublish(s, "single", { owner: b.owner, date: b.slot, id: "y", storyClip: sb.date, storyId: "s2" });
+  assert.equal(fs.readFileSync(path.join(doneB.made, "story-clip.mp4"), "utf8"), "kept", "a kept story-clip.mp4 is never deleted");
+  const c = claimAt(s, "rel", "2026-11-08T11:00:00");
+  const sc = beginStory(s, "rel", c.owner, { cut: stubCut() });
+  releasePublish(s, "rel", { notPosted: true });
+  assert.equal(fs.existsSync(sc.clip), false, "release deletes the cut clip too");
+});
+
+test("poster wire: with --networks a story clip result is required, without it the old routine still finishes", (t) => {
+  const s = kit(t);
+  reel(s, "new", "New.", { trial: false }); reel(s, "old", "Old.", { trial: false });
+  assert.ok(first(s, "new").post.story);
+  const a = claimAt(s, "new", "2026-11-08T13:00:00");
+  const args = { owner: a.owner, date: a.slot, id: "n1", networks: "instagram,facebook" };
+  assert.throws(() => finishPublish(s, "new", args), /story clip result[\s\S]*--story-clip-failed/);
+  assert.equal(finishPublish(s, "new", { ...args, storyClipFailed: "no clip made" }).status, "scheduled");
+  const note = fs.readFileSync(path.join(JSON.parse(fs.readFileSync(path.join(publishLedger(s), `${a.id}.receipt.json`), "utf8")).made, "Scheduled.txt"), "utf8");
+  assert.match(note, /Story clip not posted: no clip made/);
+  const b = claimAt(s, "old", "2026-11-08T15:00:00");
+  assert.equal(finishPublish(s, "old", { owner: b.owner, date: b.slot, id: "o1" }).status, "scheduled");
+});
+
+test("poster wire: Greg's Scheduled.txt keeps the Mini's warning, reviewer notes and posted text", (t) => {
+  const { folder, target } = greg(t, { reels: ["one"] });
+  fs.writeFileSync(path.join(folder, "one", "caption.txt"), "Ghost P&L is how we do it.");
+  fs.writeFileSync(path.join(folder, "one", ".reel.json"), JSON.stringify({ obvious: "The second caption line is late" }));
+  const r = scanPublish(target).ready[0];
+  assert.ok(r.warning);
+  const slot = publishSlot(target, {}, { now: G1 });
+  const c = claimPublish(target, "one", { date: slot.dateTime });
+  const done = finishPublish(target, "one", { owner: c.owner, date: slot.dateTime, id: "g1", networks: "instagram,tiktok,facebook,linkedin", trialCopyFailed: "none", storyClipFailed: "no clip made" });
+  const note = fs.readFileSync(path.join(done.made, "Scheduled.txt"), "utf8");
+  assert.match(note, new RegExp(`Posted with a warning: ${r.warning.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(note, /The render reviewer noted[\s\S]*- The second caption line is late/);
+  assert.match(note, /Posted text:\nGhost P&L is how we do it\./);
+});
+
+test("poster wire: releasing a reel as not posted frees its trial and story slots, and an unsure skipped trial keeps its slot", (t) => {
+  const s = kit(t, { poster: { trialHours: ["09:00", "11:00", "13:00"], trialsPerDay: 3 } });
+  reel(s, "one", "One."); reel(s, "two", "Two.");
+  const a = claimAt(s, "one", "2026-11-08T13:00:00");
+  beginPublish(s, a.id, a.owner);
+  const next = () => publishSlot(s, { trialCopy: true, notBefore: "2026-11-08" }, { now }).hour;
+  assert.equal(next(), 9);
+  beginTrial(s, a.id, a.owner, { date: "2026-11-08T09:00:00" });
+  beginStory(s, a.id, a.owner, { cut: stubCut() });
+  assert.equal(next(), 11);
+  releasePublish(s, a.id, { notPosted: true });
+  assert.deepEqual(fs.readdirSync(publishLedger(s)).filter((n) => /\.(trial|story)\.json$/.test(n)), []);
+  assert.equal(next(), 9, "the stale markers no longer hold the slot");
+  const b = claimAt(s, "two", "2026-11-08T15:00:00");
+  beginTrial(s, b.id, b.owner, { date: "2026-11-08T09:00:00" });
+  releasePublish(s, b.id, { posted: true });
+  const row = readPosts(s.paths).find((p) => p.format === "trial");
+  assert.deepEqual([row.status, row.day, row.time], ["trial-skipped", "2026-11-08", "09:00"]);
+  assert.equal(next(), 11, "a trial a person has to check still holds its hour");
+});
+
+test("poster wire: claim refuses what scan keeps back, and a failed run cannot begin, trial or story again", (t) => {
+  const { folder, target } = greg(t, { reels: ["bad"] });
+  fs.writeFileSync(path.join(folder, "bad", "master-check.json"), JSON.stringify({ status: "fail", rules: [] }));
+  const yt = path.join(folder, "yt"); fs.mkdirSync(yt);
+  fs.writeFileSync(path.join(yt, "talk.mp4"), "v"); fs.utimesSync(path.join(yt, "talk.mp4"), new Date(0), new Date(0));
+  fs.writeFileSync(path.join(yt, "description.txt"), "A talk."); fs.writeFileSync(path.join(yt, "packaging.txt"), "Pair 1 · Hook · READY\n  Title: Talk (4 characters)\n  Thumbnail: t.jpg · y\n"); fs.writeFileSync(path.join(yt, "t.jpg"), "j");
+  assert.throws(() => claimPublish(target, "bad", { date: "2026-12-14T13:00:00" }), /not ready to post/);
+  assert.throws(() => claimPublish(target, "yt", { date: "2026-12-14T13:00:00" }), /not ready to post/);
+  const s = kit(t);
+  reel(s, "one", "One.");
+  const c = claimAt(s, "one", "2026-11-08T13:00:00");
+  beginPublish(s, c.id, c.owner);
+  beginTrial(s, c.id, c.owner, { date: "2026-11-08T16:00:00" });
+  const media = "https://example.test/first.mp4";
+  assert.throws(() => postInfoFor(s, c.id, { part: "trial", media }), /needs the Metricool media link from the first post/);
+  assert.equal(postInfoFor(s, c.id, { part: "trial", media: "https://static.metricool.com/a.mp4" }).info.instagramData.type, "TRIAL_REEL");
+  assert.equal(failPublish(s, c.id, "No answer", { owner: c.owner }).status, "held");
+  assert.throws(() => beginPublish(s, c.id, c.owner), /interrupted/);
+  assert.throws(() => beginTrial(s, c.id, c.owner, { date: "2026-11-08T17:00:00" }), /interrupted/);
+  assert.throws(() => beginStory(s, c.id, c.owner, { cut: stubCut() }), /interrupted/);
+});
+
+test("poster wire: the settings problem line is worded so the STATUS shows it needs action", (t) => {
+  const s = kit(t, { poster: { reelHours: ["25:00"] } });
+  reel(s, "one");
+  scanPublish(s);
+  const entry = JSON.parse(fs.readFileSync(path.join(s.paths.state, "status", "posting.json"), "utf8")).poster;
+  assert.match(entry.message, /^Posting is paused\. Fix the posting settings in studio\.json: /);
+  assert.notEqual(entry.action, "All good");
+  assert.doesNotMatch(entry.message, /[—–]| - /);
 });

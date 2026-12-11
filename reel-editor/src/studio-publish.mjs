@@ -150,14 +150,15 @@ function planFor(s, item) {
 const shaOf = (owner) => createHash("sha256").update(owner).digest("hex");
 const markerFile = (t, claim, kind) => path.join(t.paths.ledger, `${claim.id}.${shaOf(claim.owner)}.${kind}.json`);
 const readMarker = (t, claim, kind) => { try { return readLedger(markerFile(t, claim, kind)); } catch { return null; } };
-/** Trial and story markers of reels with no receipt yet: their posts may be in Metricool before the log knows. */
+/** Trial and story markers of reels still claimed (or receipted): their posts may be in Metricool before the log knows. */
 function openMarkers(t) {
   let files;
   try { files = fs.readdirSync(t.paths.ledger); } catch { return []; }
   const out = [];
+  const claimed = new Set(publishClaims(t).map((c) => c.id));
   for (const n of files) {
     const m = n.match(/^([a-f0-9]{32})\.[a-f0-9]{64}\.(trial|story)\.json$/);
-    if (!m || exists(path.join(t.paths.ledger, `${m[1]}.receipt.json`))) continue;
+    if (!m || !(claimed.has(m[1]) || exists(path.join(t.paths.ledger, `${m[1]}.receipt.json`)))) continue;
     try { out.push({ kind: m[2], ...readLedger(path.join(t.paths.ledger, n)) }); } catch {}
   }
   return out;
@@ -170,7 +171,7 @@ const slotRow = (date, type, draft = false) => {
 export function claimPublish(s, ref, { date, slot = date, owner = randomUUID(), now = new Date() } = {}) {
   const t = asTarget(s);
   const item = publishItem(t, ref, { settle: 60000 });
-  if (item.waiting || item.problem || t.config.publish.mode === "off" || t.config.reels.enabled === false) throw new Error("This reel is not ready to post");
+  if (item.waiting || item.problem || item.kind === "youtube" || (t.profile === "greg" && item.masterFailure) || t.config.publish.mode === "off" || t.config.reels.enabled === false) throw new Error("This reel is not ready to post");
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(slot || "")) throw new Error("claim needs the chosen date and time");
   const id = reelId(t, item);
   if (typeof owner !== "string" || !owner) throw new Error("The posting run needs a name");
@@ -187,6 +188,7 @@ export function claimPublish(s, ref, { date, slot = date, owner = randomUUID(), 
 export function beginPublish(s, ref, owner) {
   const t = asTarget(s);
   const claim = ownedClaim(t, ref, owner);
+  if (claim.failure) throw new Error(INTERRUPTED_PUBLISH);
   if (exists(ledgerFile(t, claim.id, "receipt"))) throw new Error("The posting receipt is already saved");
   const item = itemAt(t, claim.entry, { settle: 0 });
   if (reelId(t, item) !== claim.id || path.basename(item.video) !== claim.video) throw new Error("The claimed reel changed. Check its posting before trying again.");
@@ -196,10 +198,29 @@ export function beginPublish(s, ref, owner) {
   return { claim, item };
 }
 
+/** A story clip this code cut (in the hidden clips folder) is deleted once its reel is done or released; a kept story-clip.mp4 never is. */
+function removeCut(t, marker) {
+  const clip = marker?.clip;
+  if (clip && path.dirname(path.resolve(clip)) === path.resolve(t.paths.clips)) fs.rmSync(clip, { force: true });
+}
+/** Trial and story markers of a reel nobody posted (a person checked): they must not hold slots any more. */
+function dropMarkers(t, claim) {
+  let files = [];
+  try { files = fs.readdirSync(t.paths.ledger); } catch { return; }
+  for (const n of files) {
+    const m = n.match(/^([a-f0-9]{32})\.[a-f0-9]{64}\.(trial|story)\.json$/);
+    if (!m || m[1] !== claim.id) continue;
+    const file = path.join(t.paths.ledger, n);
+    try { if (m[2] === "story") removeCut(t, readLedger(file)); } catch {}
+    fs.rmSync(file, { force: true });
+  }
+}
+
 /** The one-shot marker for a reel's trial copy: written before its create, so a second attempt can never happen. */
 export function beginTrial(s, ref, owner, { date } = {}) {
   const t = asTarget(s);
   const claim = ownedClaim(t, ref, owner);
+  if (claim.failure) throw new Error(INTERRUPTED_PUBLISH);
   if (exists(ledgerFile(t, claim.id, "receipt"))) throw new Error("The posting receipt is already saved");
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(date || "")) throw new Error("trial needs the chosen date and time");
   const item = itemAt(t, claim.entry, { settle: 0 });
@@ -227,6 +248,7 @@ function storyTime(t, slot, minutes) {
 export function beginStory(s, ref, owner, { cut = cutStoryClip } = {}) {
   const t = asTarget(s);
   const claim = ownedClaim(t, ref, owner);
+  if (claim.failure) throw new Error(INTERRUPTED_PUBLISH);
   if (exists(ledgerFile(t, claim.id, "receipt"))) throw new Error("The posting receipt is already saved");
   const item = itemAt(t, claim.entry, { settle: 0 });
   if (reelId(t, item) !== claim.id) throw new Error("The claimed reel changed. Check its posting before trying again.");
@@ -240,7 +262,7 @@ export function beginStory(s, ref, owner, { cut = cutStoryClip } = {}) {
   const kept = item.dir ? path.join(item.dir, "story-clip.mp4") : null;
   const single = !!item.dir && fs.readdirSync(item.dir).filter((f) => VIDEO_FILE.test(f) && !STORY_SKIP.test(f)).length === 1;
   const reuse = single && exists(kept);
-  const out = reuse ? kept : path.join(ensureDir(t.paths.ledger), `${claim.id}.story.mp4`);
+  const out = reuse ? kept : path.join(ensureDir(t.paths.clips), `${claim.id}.mp4`);
   const cutInfo = cut(item.video, { out, reuse });
   saveLedger(marker, { ...record, clip: cutInfo.out || out, seconds: cutInfo.seconds ?? null });
   return { clip: cutInfo.out || out, seconds: cutInfo.seconds ?? null, date: when.date, dateTime: when.dateTime };
@@ -256,10 +278,10 @@ export function scanPublish(s, { now = Date.now(), settle = 60000 } = {}) {
   const settings = checkPoster(c);
   if (t.client) {
     const flag = path.join(t.paths.state, "poster-problem.flag");
-    if (settings.length) { ensureDir(t.paths.state); fs.writeFileSync(flag, "1\n"); clientStatus(t.paths, "poster", `Posting settings need fixing: ${settings.join("; ")}`); }
+    if (settings.length) { ensureDir(t.paths.state); fs.writeFileSync(flag, "1\n"); clientStatus(t.paths, "poster", `Posting is paused. Fix the posting settings in studio.json: ${settings.join("; ")}`); }
     else if (exists(flag)) { fs.rmSync(flag, { force: true }); clientStatus(t.paths, "poster", "Posting settings are fine."); }
   }
-  if (settings.length) return { ...head, ready: [], waiting: [], problems: [{ entry: "studio.json", problem: `Posting settings need fixing: ${settings.join("; ")}` }], held, youtube: [] };
+  if (settings.length) return { ...head, ready: [], waiting: [], problems: [{ entry: "studio.json", problem: `Posting is paused. Fix the posting settings in studio.json: ${settings.join("; ")}` }], held, youtube: [] };
   const ready = [], waiting = [], problems = [], youtube = [];
   for (const entry of entries(t)) {
     if (held.some(h => h.entry === entry)) continue;
@@ -287,25 +309,34 @@ export function scanPublish(s, { now = Date.now(), settle = 60000 } = {}) {
 
 // Posts the poster counts from its own log: a post filed in Made is in Metricool, but the connector's list may lag.
 const LOG_TYPE = { reel: "REEL", trial: "TRIAL_REEL", story: "STORY" };
+// A skipped trial or story whose create a person has to check may still be in Metricool: it keeps its slot.
+const UNSURE = /^Check the (trial copy|story clip)/i;
 const LOG_GONE = /^(failed|not-posted|trial-skipped|story-skipped)$/;
 function logRows(t, today) {
   const rows = [];
   for (const p of readPosts(t.paths)) {
     const type = LOG_TYPE[p.format];
-    if (!type || LOG_GONE.test(String(p.status || "")) || !p.day || p.day < today || !/^\d{2}:\d{2}/.test(String(p.time || ""))) continue;
+    const unsure = /^(trial|story)-skipped$/.test(String(p.status || "")) && UNSURE.test(String(p.why || ""));
+    if (!type || (LOG_GONE.test(String(p.status || "")) && !unsure) || !p.day || p.day < today || !/^\d{2}:\d{2}/.test(String(p.time || ""))) continue;
     rows.push({ day: p.day, hour: Number(p.time.slice(0, 2)), minute: Number(p.time.slice(3, 5)), type, draft: p.status === "draft" });
   }
   return rows;
 }
-// The same post can come from Metricool, the log and a claim: one row per day, time and type, a real post over a draft.
-function dedupe(rows) {
-  const by = new Map();
-  for (const r of rows) {
-    const key = `${r.type}|${r.day}|${r.hour}|${r.minute || 0}`;
-    const had = by.get(key);
-    if (!had || (had.draft && !r.draft)) by.set(key, r);
+// The same post can come from Metricool and also from a claim, a marker or the log: those extra rows are dropped when a
+// Metricool row already has the same type, day and time. Rows from one source are never merged: two real posts at one
+// minute are two posts, and a taken day stays taken.
+const rowKey = (r) => `${r.type}|${r.day}|${r.hour}|${r.minute || 0}`;
+function addExtras(base, extras) {
+  const seen = new Map();
+  for (const r of base) (seen.get(rowKey(r)) || seen.set(rowKey(r), []).get(rowKey(r))).push(r);
+  const kept = [];
+  for (const r of extras) {
+    const same = seen.get(rowKey(r)) || [];
+    if (same.some((x) => r.draft || !x.draft)) continue;
+    kept.push(r);
+    (seen.get(rowKey(r)) || seen.set(rowKey(r), []).get(rowKey(r))).push(r);
   }
-  return [...by.values()];
+  return [...base, ...kept];
 }
 
 /** Connector snapshots are passed in by Claude; these commands never call a connector. */
@@ -322,16 +353,18 @@ export function publishSlot(s, input = {}, { now = new Date() } = {}) {
     const time = parseTime(slot.time);
     scheduled.push({ day: addDays(today, k), hour: time.h, minute: time.m, type: "POST" });
   }
+  const extras = [];
   for (const claim of publishClaims(t)) {
     const row = slotRow(claim.slot, grid ? (claim.trial && !claim.draft ? "TRIAL_REEL" : "REEL") : claim.draft ? "POST" : claim.trial ? "TRIAL_REEL" : "REEL", grid && !claim.trial ? true : false);
-    if (row) scheduled.push(row);
+    if (row) extras.push(row);
   }
   for (const m of openMarkers(t)) {
     const row = slotRow(m.date, m.kind === "trial" ? "TRIAL_REEL" : "STORY");
-    if (row) scheduled.push(row);
+    if (row) extras.push(row);
   }
   const posts = readPosts(t.paths);
-  if (grid) scheduled = dedupe([...scheduled, ...logRows(t, today)]);
+  if (grid) extras.push(...logRows(t, today));
+  scheduled = grid ? addExtras(scheduled, extras) : [...scheduled, ...extras];
   const common = { now, tz: c.timezone, scheduled, posts, cfg: p };
   let slot;
   if (input.youtube) slot = youtubeSlot(common);
@@ -364,6 +397,7 @@ export function postInfoFor(s, ref, { part = "regular", media, date, error, drop
   const at = String(given || "").match(/^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})/);
   if (!at) throw new Error("info needs the chosen date and time");
   if (!media) throw new Error("info needs --media, the link the video is at");
+  if (part === "trial" && !String(media).startsWith("https://static.metricool.com/")) throw new Error("The trial copy needs the Metricool media link from the first post");
   const when = wallTime(t.config.timezone, at[1], Number(at[2]), Number(at[3]));
   let current = base;
   const gone = [];
@@ -419,17 +453,21 @@ export function finishPublish(s, entry, receipt = {}) {
   // A trial or story marker means a create may have happened: its result must be recorded. A story result needs its marker.
   const trialMarker = readMarker(t, claim, "trial"), storyMarker = readMarker(t, claim, "story");
   if (trialMarker && !receipt.trialCopy && !receipt.trialCopyFailed && !receipt.confirmedByPerson) throw new Error("Record the trial copy result before done");
-  const storyGiven = receipt.storyClip || receipt.storyClipFailed || receipt.storyId || receipt.storyPlanner || receipt.storyFacebookFailed;
-  if (storyGiven && !storyMarker) throw new Error("Run story before recording a story result");
+  const storyOther = receipt.storyClip || receipt.storyId || receipt.storyPlanner || receipt.storyFacebookFailed;
+  // A routine that sends --networks follows the new steps: a story clip it never started is recorded as not made.
+  const storyNotMade = !!(posted && plan.story && !storyMarker && receipt.storyClipFailed);
+  if ((storyOther || receipt.storyClipFailed) && !storyMarker && !storyNotMade) throw new Error("Run story before recording a story result");
+  if (posted && plan.story && !storyMarker && !receipt.storyClipFailed && !receipt.confirmedByPerson) throw new Error("Record the story clip result before done. If no story clip was made, use --story-clip-failed with the reason");
   if (storyMarker) {
     if (receipt.storyClip && receipt.storyClipFailed) throw new Error("Record one story clip result");
     if (receipt.storyClip && !receipt.storyId) throw new Error("done needs the story clip post id");
     if (receipt.storyFacebookFailed && !receipt.storyClip) throw new Error("A story Facebook note goes with a posted story clip");
     if (!receipt.storyClip && !receipt.storyClipFailed && !receipt.confirmedByPerson) throw new Error("Record the story clip result before done");
   }
+  const trialDate = receipt.trialDate || trialMarker?.date || "";
   const primary = { id: receipt.id || "", date: receipt.date, planner: receipt.planner || "", confirmedByPerson: !!receipt.confirmedByPerson };
-  const copies = { normal: d.trial ? null : primary, trial: d.trial ? primary : receipt.trialCopy ? { id: receipt.trialId, date: receipt.trialCopy, planner: receipt.trialPlanner || "" } : receipt.trialCopyFailed ? { id: "", date: receipt.trialDate || "", uncertain: true, why: receipt.trialCopyFailed } : null };
-  const story = !storyMarker ? null : receipt.storyClip ? { id: receipt.storyId, date: receipt.storyClip, planner: receipt.storyPlanner || "" }
+  const copies = { normal: d.trial ? null : primary, trial: d.trial ? primary : receipt.trialCopy ? { id: receipt.trialId, date: receipt.trialCopy, planner: receipt.trialPlanner || "" } : receipt.trialCopyFailed ? { id: "", date: trialDate, uncertain: true, why: receipt.trialCopyFailed } : null };
+  const story = !storyMarker ? (storyNotMade ? { id: "", date: storyTime(t, claim.slot, plan.story.minutesAfter).date, uncertain: false, why: receipt.storyClipFailed } : null) : receipt.storyClip ? { id: receipt.storyId, date: receipt.storyClip, planner: receipt.storyPlanner || "" }
     : { id: "", date: storyMarker.date || "", uncertain: true, why: receipt.storyClipFailed || "Check the story clip in Metricool before scheduling anything else." };
   const failed = Object.fromEntries(Object.entries(failedWhy).filter(([, why]) => why));
   // Save evidence before moving anything. An interrupted filing must still block another create.
@@ -449,7 +487,7 @@ export function finishPublish(s, entry, receipt = {}) {
   logPost(t.paths, { ...record, status: "made" });
   const completed = recordReelSuccess(t, record, { id: receipt.id || "", plannerUrl: receipt.planner || "" }, { notify: () => {} });
   if (receipt.trialCopy || receipt.trialCopyFailed) {
-    const date = receipt.trialCopy || receipt.trialDate || receipt.date;
+    const date = receipt.trialCopy || trialDate || receipt.date;
     const copy = { ...completed, id: `${record.id}-trial`, day: date.slice(0, 10), time: date.slice(11, 16), format: "trial", trial: true,
       status: receipt.trialCopyFailed ? "trial-skipped" : completed.status, why: receipt.trialCopyFailed || completed.why,
       plannerUrl: receipt.trialPlanner || "", metricoolId: receipt.trialId || "" };
@@ -460,7 +498,7 @@ export function finishPublish(s, entry, receipt = {}) {
   if (story) {
     const date = story.date || receipt.date;
     logPost(t.paths, { id: `${record.id}-story`, day: date.slice(0, 10), time: date.slice(11, 16), format: "story", hook, made, files: [], text: "", draft: false,
-      status: story.uncertain ? "story-skipped" : "scheduled", why: story.uncertain ? story.why : "", plannerUrl: story.planner || "", metricoolId: story.id || "" });
+      status: story.id ? "scheduled" : "story-skipped", why: story.id ? "" : story.why, plannerUrl: story.planner || "", metricoolId: story.id || "" });
   }
   // Plain lines for the person who opens the folder.
   const lines = [];
@@ -470,12 +508,19 @@ export function finishPublish(s, entry, receipt = {}) {
     for (const n of plan.regular.networks) if (n !== "instagram" && !posted.includes(n)) lines.push(failedWhy[n] ? `${NAMES[n]} did not take it: ${failedWhy[n]}` : `${NAMES[n]} was left out.`);
   } else for (const [n, why] of Object.entries(failedWhy)) if (why) lines.push(`${NAMES[n]} did not take it: ${why}`);
   if (story) {
-    if (story.uncertain) lines.push(`Story clip not posted: ${story.why}`);
+    if (!story.id) lines.push(`Story clip not posted: ${story.why}`);
     else lines.push(`Story clip at ${story.date.slice(0, 10)} ${story.date.slice(11, 16)}.`);
     if (receipt.storyFacebookFailed) lines.push(`Story clip did not go to Facebook: ${receipt.storyFacebookFailed}`);
   }
+  // Greg's folder keeps the Mini's notes: the caption warning, the render reviewer's notes and the text that posted.
+  if (t.profile === "greg") {
+    if (item.warning) lines.push(`Posted with a warning: ${item.warning}`);
+    if (item.notes?.length) lines.push("The render reviewer noted (check it on the reel; it can be wrong):", ...item.notes.map((n) => `- ${n}`));
+    lines.push("", "Posted text:", d.text);
+  }
   appendNote(made, lines);
   saveLedger(saved, { ...readLedger(saved), made, completed });
+  removeCut(t, storyMarker);
   fs.unlinkSync(ledgerFile(t, claim.id, "claim"));
   publishHolds(t);
   if (t.client) clientStatus(t.paths, "publish", `${hook}: ${record.status} ${day} ${time}`);
@@ -517,6 +562,7 @@ export function releasePublish(s, ref, { posted = false, notPosted = false } = {
   const item = itemAtOrNull(t, claim.entry, { settle: 0 });
   if (item?.video) fs.rmSync(holdNote(item), { force: true });
   fs.unlinkSync(ledgerFile(t, claim.id, "claim"));
+  dropMarkers(t, claim);
   publishHolds(t);
   return { id: claim.id, status: "released" };
 }
