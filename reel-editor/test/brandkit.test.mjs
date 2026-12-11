@@ -102,6 +102,8 @@ for (const studio of [false, true]) {
     assert.equal(html.includes("Add Claude for graphic cards"), !studio);
     assert.doesNotMatch(html, /<!-- \/?studio -->|Your look/);
     if (!studio) assert.doesNotMatch(html, /Metricool|Content Studio/);
+    if (studio) { assert.ok(!html.includes("~/.reel/brand-guide.md")); assert.ok(html.includes("Your brand step")); }
+    else { assert.ok(html.includes("~/.reel/brand-guide.md")); assert.ok(html.includes("~/.reel/my-brand.json")); }
     lintGuide(source); lintGuide(html);
     const message = kitSendOutMessage({ ...jane, names: ["Jane Doe", "Jo Smith"] }, { studio });
     assert.match(message, /^Hi Jane and Jo,/);

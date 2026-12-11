@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import { studioPaths } from "./content-studio.mjs";
 
 /** Reel Editor only kit: the files live in ~/.reel. */
@@ -10,13 +11,18 @@ export const DEFAULT_BRAND_PATHS = {
   guide: "~/Content Studio/brand/brand-guide.md",
 };
 
-/** Content Studio kit: the reel engine reads the preset, voice and dictionary from ~/Content Studio/brand (studio-reels.mjs). */
+/**
+ * Content Studio kit. A kit install edits reels with the look in ~/.reel (install.sh points PRESET, DICT and VOICE there),
+ * while photo posts and stories read ~/Content Studio/brand. So the prompt names both sets of files.
+ */
 export const DEFAULT_STUDIO_BRAND_PATHS = {
-  reelPreset: "~/Content Studio/brand/my-brand.json",
-  fonts: "~/Content Studio/brand/fonts",
-  voice: "~/Content Studio/brand/voice.md",
-  dictionary: "~/Content Studio/brand/dictionary.json",
+  reelPreset: "~/.reel/my-brand.json",
+  fonts: "~/.reel/fonts",
+  voice: "~/.reel/voice.md",
+  dictionary: "~/.reel/dictionary.json",
   guide: "~/Content Studio/brand/brand-guide.md",
+  postVoice: "~/Content Studio/brand/voice.md",
+  postBrand: "~/Content Studio/brand/brand.json",
 };
 
 /** A path written so the shell reads it as one word and still expands ~ (spaces need quotes; ~ must stay outside them). */
@@ -25,17 +31,25 @@ export const shellPath = (p) => {
   return p.startsWith("~/") ? `~/"${p.slice(2)}"` : `"${p}"`;
 };
 
-/** This Mac's real paths from studioPaths(), with the home folder written as ~ so the prompt reads the same everywhere. */
-export function brandPathsFor(dir) {
-  const p = studioPaths(dir), home = os.homedir();
+/** This Mac's kit files, with the given home folder written as ~ so the prompt reads the same everywhere. */
+export function kitBrandPaths({ home = os.homedir(), studioRoot } = {}) {
+  const p = studioPaths(studioRoot || path.join(home, "Content Studio"));
   const tilde = (s) => (s === home || s.startsWith(home + "/") ? "~" + s.slice(home.length) : s);
+  const reel = path.join(home, ".reel");
   return {
-    reelPreset: tilde(p.reelPreset),
-    fonts: tilde(p.fonts),
-    voice: tilde(p.voice),
-    dictionary: tilde(p.dictionary),
+    reelPreset: tilde(path.join(reel, "my-brand.json")),
+    fonts: tilde(path.join(reel, "fonts")),
+    voice: tilde(path.join(reel, "voice.md")),
+    dictionary: tilde(path.join(reel, "dictionary.json")),
     guide: tilde(p.guide),
+    postVoice: tilde(p.voice),
+    postBrand: tilde(p.brandJson),
   };
+}
+
+/** Kept for callers that pass a studio folder. */
+export function brandPathsFor(dir) {
+  return kitBrandPaths({ home: os.homedir(), studioRoot: dir });
 }
 
 /**
@@ -59,7 +73,8 @@ When I have answered, write these files from my answers:
 2. Fonts in ${p.fonts}: only if I name fonts with an open licence (Google Fonts). Download only those, then point the display and body fonts in my-brand.json at them. If I have no fonts yet, keep the plain ones.
 3. ${p.voice}: who I talk to, the words I use, the words I never use, in my own words.
 4. ${p.dictionary}: my business name, my program names and how they are spelled.
-5. My brand guide at ${p.guide}: fill in each section from my answers. Where I have not answered yet, leave the words NOT FILLED IN YET in that section. Only take those words out after I tell you the guide is complete.
+5. My brand guide at ${p.guide}: fill in each section from my answers. Where I have not answered yet, leave the words NOT FILLED IN YET in that section. Only take those words out after I tell you the guide is complete.${p.postVoice || p.postBrand ? `
+6. My photo posts read their own copies: put the same voice text in ${p.postVoice}, and set my name, handle, colors and call to action in ${p.postBrand} from my answers. Back up those two files first, the same way.` : ""}
 
 Last, run: reel brand ${shellPath(p.reelPreset)} --check
 Fix anything it flags, then show me what changed in each file and what is still open.`;
