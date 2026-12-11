@@ -12,11 +12,20 @@
 # version once instead of once per kit (default ~/Library/Caches/com.pingel.reel-installer). A reused copy is checked
 # again before it goes into a kit.
 #
+# Apple is asked in two steps, so a slow Apple never holds a build. A new app is sent without waiting; the send is
+# remembered in <cache>/<key>.pending/pending.json (that folder is also the lock against two runs sending the same
+# app). Every run first asks Apple about a remembered send: approved means the app is stapled, cached and shipped in
+# that same run; still working means exit 3 and the kit ships the Terminal steps; a send older than 48 hours is
+# dropped and sent again. When Apple cannot be asked (a locked Mac), stapling a copy is tried, because it needs no
+# Keychain: an approved app can still be promoted. A failed or rejected send is left alone for 6 hours, and Apple's
+# log for a rejection is kept in <cache>/<key>.failed.log.json.
+#
 # Exit 0: the app was added, or there is no Developer ID or the profile is off (the kit ships the Terminal steps).
-# A notarized app is cached once it is built, so later kits (the nightly build, while the Mac is locked) reuse it
+# A notarized app is cached once it is approved, so later kits (the nightly build, while the Mac is locked) reuse it
 # without the signing key or the notary sign-in, which macOS hides from background jobs on a locked Mac.
-# Exit 1 or 2: the arguments or the kit are wrong. Exit 3: the notary sign-in could not be read, or a build, signing,
-# notarizing or checking step failed or timed out. No app was added, and the kit still works with its Terminal steps.
+# Exit 1 or 2: the arguments or the kit are wrong. Exit 3: the notary sign-in could not be read, Apple is still
+# working on the app (waiting) or another run is sending it, or a build, signing, notarizing or checking step failed
+# or timed out. No app was added, and the kit still works with its Terminal steps.
 set -Eeuo pipefail
 SKIP='No Developer ID on this Mac: kits ship the Terminal steps.'
 if [ -n "${NODE_TEST_CONTEXT:-}" ]; then PROFILE="${REEL_NOTARY_PROFILE:-}"; else PROFILE="${REEL_NOTARY_PROFILE-pingel-notary}"; fi
@@ -49,14 +58,30 @@ fi
 limit() { local seconds="${REEL_INSTALLER_TIME_LIMIT:-$1}"; shift; /usr/bin/perl -e 'alarm shift; exec @ARGV' "$seconds" "$@"; }
 TEMP_PARENT="${TMPDIR:-/tmp}"
 WORK="$(mktemp -d "${TEMP_PARENT%/}/reel-installer.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT
 APP="$WORK/$NAME.app"
 
-# A notarized copy of this same app (same script, identity and name) is reused once it passes every check again.
 CACHE_ROOT="${REEL_INSTALLER_CACHE:-$HOME/Library/Caches/com.pingel.reel-installer}"
 KEY="$({ cat "$0"; printf '\n%s\n%s\n' "$IDENTITY" "$NAME"; } | shasum -a 256 | cut -d ' ' -f 1)"
 CACHED="$CACHE_ROOT/$KEY/$NAME.app"
-if [ -d "$CACHED" ]; then
+# A send to Apple is remembered in a sibling folder, not inside $KEY: the reuse path ships from $KEY/$NAME.app and a
+# promotion replaces the whole $KEY folder. Creating this folder is the lock. The EXIT trap removes it only when this
+# run created it and has not written pending.json yet, so a remembered send is never lost to a crash.
+PENDING="$CACHE_ROOT/$KEY.pending"
+FAILED="$CACHE_ROOT/$KEY.failed"
+FAILED_LOG="$CACHE_ROOT/$KEY.failed.log.json"
+OWN_PENDING=0
+cleanup() {
+  rm -rf "$WORK"
+  if [ "$OWN_PENDING" = 1 ] && [ ! -f "$PENDING/pending.json" ]; then rm -rf "$PENDING"; fi
+}
+trap cleanup EXIT
+
+# A notarized copy of this same app (same script, identity and name) is reused once it passes every check again.
+# Returns 1 when there is no usable copy. Called as `ship_cached || true`: set -e is off inside anything called from
+# an `||` list, so every step here sits in an explicit test.
+ship_cached() {
+  [ -d "$CACHED" ] || return 1
+  rm -rf "$APP" || true
   if /usr/bin/ditto "$CACHED" "$APP" </dev/null \
     && limit 120 codesign --verify --deep --strict "$APP" </dev/null \
     && limit 120 xcrun stapler validate "$APP" </dev/null \
@@ -70,15 +95,111 @@ if [ -d "$CACHED" ]; then
     exit 3
   fi
   rm -rf "$CACHE_ROOT/$KEY" "$APP" || true
-fi
+  return 1
+}
+
+remember_failure() { mkdir -p "$CACHE_ROOT" 2>/dev/null && : > "$FAILED" 2>/dev/null || true; }
+
+notary_status() { sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1 || true; }
+
+waiting_line() {
+  printf 'Waiting for Apple to notarize the installer app (submission %s, sent %s min ago). No app was added; the kit ships the Terminal steps.%s\n' "$1" "$2" "$3" >&2
+}
+
+# Staple a copy of the remembered app, check it, put it in the cache and ship it. Exit 3 for every problem.
+# $1 submission id, $2 "approved" (Apple said Accepted) or "probe" (Apple could not be asked; stapling decides).
+# Returns 1 only for a probe whose staple failed, so the caller can report that it is still waiting.
+promote_pending() {
+  local id="$1" mode="$2" copy="$WORK/pending-app"
+  rm -rf "$copy" || return 1
+  mkdir -p "$copy" || return 1
+  if ! /usr/bin/ditto "$PENDING/$NAME.app" "$copy/$NAME.app" </dev/null; then
+    printf 'The remembered installer app could not be read. No app was added; the kit ships the Terminal steps.\n' >&2
+    exit 3
+  fi
+  if ! limit 300 xcrun stapler staple "$copy/$NAME.app" </dev/null >/dev/null 2>&1; then
+    if [ "$mode" = probe ]; then return 1; fi
+    printf 'Apple approved the installer app but stapling it failed (submission %s). No app was added; the next run tries again.\n' "$id" >&2
+    exit 3
+  fi
+  if ! limit 120 xcrun stapler validate "$copy/$NAME.app" </dev/null || ! limit 120 spctl -a -vv --type execute "$copy/$NAME.app" </dev/null; then
+    remember_failure
+    rm -rf "$PENDING" || true
+    printf 'The approved installer app failed its checks. No app was added to the kit.\n' >&2
+    exit 3
+  fi
+  if ! { mkdir -p "$CACHE_ROOT" && rm -rf "$CACHE_ROOT/$KEY.tmp.$$" && mkdir "$CACHE_ROOT/$KEY.tmp.$$" \
+    && /usr/bin/ditto "$copy/$NAME.app" "$CACHE_ROOT/$KEY.tmp.$$/$NAME.app" </dev/null \
+    && rm -rf "$CACHE_ROOT/$KEY" && mv "$CACHE_ROOT/$KEY.tmp.$$" "$CACHE_ROOT/$KEY"; } >/dev/null 2>&1; then
+    rm -rf "$CACHE_ROOT/$KEY.tmp.$$" || true
+    printf 'The approved installer app could not be saved to the cache. No app was added; the next run tries again.\n' >&2
+    exit 3
+  fi
+  rm -rf "$PENDING" || true
+  rm -f "$FAILED" "$FAILED_LOG" || true
+  printf 'Apple approved the installer app (submission %s).\n' "$id"
+  ship_cached || true
+  printf 'The approved installer app could not be checked again. No app was added; the kit ships the Terminal steps.\n' >&2
+  exit 3
+}
+
+# Ask Apple about a remembered send. Returns 0 when nothing is pending (or the send was dropped) so the caller goes on;
+# every other outcome ends the script here (shipped = exit 0, waiting or failed = exit 3).
+check_pending() {
+  [ -d "$PENDING" ] || return 0
+  if [ ! -f "$PENDING/pending.json" ]; then
+    if [ -n "$(find "$PENDING" -maxdepth 0 -mmin -120 2>/dev/null || true)" ]; then
+      printf 'Another run is sending this installer app to Apple right now. No app was added; the kit ships the Terminal steps.\n' >&2
+      exit 3
+    fi
+    rm -rf "$PENDING" || true
+    return 0
+  fi
+  local id submitted now age out rc=0 status
+  id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F-]\{36\}\)".*/\1/p' "$PENDING/pending.json" | head -n 1 || true)"
+  submitted="$(sed -n 's/.*"submitted"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$PENDING/pending.json" | head -n 1 || true)"
+  if [ -z "$id" ] || [ -z "$submitted" ] || [ ! -d "$PENDING/$NAME.app" ]; then
+    rm -rf "$PENDING" || true
+    return 0
+  fi
+  now="$(date +%s)" || return 1
+  age=$((now - submitted))
+  if [ "$age" -gt 172800 ]; then
+    printf 'Apple has not answered for 48 hours (submission %s). Sending the installer app again.\n' "$id" >&2
+    rm -rf "$PENDING" || true
+    return 0
+  fi
+  out="$(limit 120 xcrun notarytool info "$id" --keychain-profile "$PROFILE" --output-format json </dev/null 2>/dev/null)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    promote_pending "$id" probe || true
+    waiting_line "$id" "$((age / 60))" ' (could not reach Apple: locked Mac or network)'
+    exit 3
+  fi
+  status="$(printf '%s\n' "$out" | notary_status)"
+  case "$status" in
+    Accepted) promote_pending "$id" approved ;;
+    Invalid|Rejected)
+      limit 120 xcrun notarytool log "$id" --keychain-profile "$PROFILE" "$FAILED_LOG" </dev/null >/dev/null 2>&1 || true
+      remember_failure
+      rm -rf "$PENDING" || true
+      printf 'Apple did not approve the installer app (submission %s). No app was added to the kit.\n' "$id" >&2
+      exit 3
+      ;;
+    *)
+      waiting_line "$id" "$((age / 60))" ''
+      exit 3
+      ;;
+  esac
+}
+
+check_pending
+ship_cached || true
 
 # After a failure or timeout, Apple is left alone for 6 hours: one slow night costs one wait, not one per kit.
-FAILED="$CACHE_ROOT/$KEY.failed"
 if [ -n "$(find "$FAILED" -mmin -360 2>/dev/null || true)" ]; then
   printf 'Apple failed for this installer app in the last 6 hours. No app was added; the kit ships the Terminal steps.\n' >&2
   exit 3
 fi
-remember_failure() { mkdir -p "$CACHE_ROOT" 2>/dev/null && : > "$FAILED" 2>/dev/null || true; }
 # A new app needs the saved notary sign-in, read only now: a cached app above needs neither it nor the signing key.
 # While the Mac is locked (the nightly build) macOS hides both, so that is exit 3 (Terminal steps, reported), never a
 # silent skip. Never open a credential prompt or save credentials here.
@@ -86,6 +207,16 @@ if ! limit 120 xcrun notarytool history --keychain-profile "$PROFILE" --output-f
   printf 'The notary sign-in "%s" could not be read (macOS hides it while the Mac is locked). No app was added; the kit ships the Terminal steps.\n' "$PROFILE" >&2
   exit 3
 fi
+# Taking the pending folder is the lock: a second run that gets here while this one builds stops with exit 3.
+if ! mkdir -p "$CACHE_ROOT" 2>/dev/null; then
+  printf 'The installer cache folder could not be made. No app was added; the kit ships the Terminal steps.\n' >&2
+  exit 3
+fi
+if ! mkdir "$PENDING" 2>/dev/null; then
+  printf 'Another run is sending this installer app to Apple right now. No app was added; the kit ships the Terminal steps.\n' >&2
+  exit 3
+fi
+OWN_PENDING=1
 
 # From here every failed step means no app (exit 3). An ERR trap, not `step || exit 3`: bash turns `set -e` off
 # inside anything called that way.
@@ -118,24 +249,21 @@ PLIST
 limit 120 codesign --force --options runtime --timestamp --entitlements "$WORK/entitlements.plist" --sign "$IDENTITY" "$APP" </dev/null
 limit 120 codesign --verify --deep --strict "$APP" </dev/null
 ditto -c -k --keepParent "$APP" "$WORK/installer.zip"
-limit 1320 xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --wait --timeout 20m --output-format json </dev/null > "$WORK/notary.json"
-if ! grep -Eq '"status"[[:space:]]*:[[:space:]]*"Accepted"' "$WORK/notary.json"; then
+# Send without waiting: Apple's answer comes on a later run (or the quick check below).
+limit 600 xcrun notarytool submit "$WORK/installer.zip" --keychain-profile "$PROFILE" --output-format json </dev/null > "$WORK/notary.json"
+ID="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{8\}-[0-9a-fA-F]\{4\}-[0-9a-fA-F]\{4\}-[0-9a-fA-F]\{4\}-[0-9a-fA-F]\{12\}\)".*/\1/p' "$WORK/notary.json" | head -n 1 || true)"
+if [ -z "$ID" ]; then
   remember_failure
-  printf 'Apple did not approve the installer app. No app was added to the kit.\n' >&2
+  printf 'Apple gave no submission number for the installer app. No app was added to the kit.\n' >&2
   exit 3
 fi
-limit 300 xcrun stapler staple "$APP" </dev/null
-limit 120 xcrun stapler validate "$APP" </dev/null
-limit 120 spctl -a -vv --type execute "$APP" </dev/null
-# Keep a copy for the next kits. A cache problem never costs this kit its app.
-{ mkdir -p "$CACHE_ROOT" && rm -rf "$CACHE_ROOT/$KEY.tmp.$$" && mkdir "$CACHE_ROOT/$KEY.tmp.$$" \
-  && /usr/bin/ditto "$APP" "$CACHE_ROOT/$KEY.tmp.$$/$NAME.app" </dev/null \
-  && rm -rf "$CACHE_ROOT/$KEY" && mv "$CACHE_ROOT/$KEY.tmp.$$" "$CACHE_ROOT/$KEY"; } >/dev/null 2>&1 || rm -rf "$CACHE_ROOT/$KEY.tmp.$$" || true
-if ! mv "$APP" "$KIT/$NAME.app"; then
-  rm -rf "$KIT/$NAME.app"
-  printf 'The installer app could not be moved into the kit. No app was added.\n' >&2
-  exit 3
-fi
-trap - ERR
-rm -f "$FAILED" || true
-printf 'Signed installer app added to the kit.\n'
+# Remember the send (the signed app and its submission number) so the next run, or the quick check below, can ask Apple.
+/usr/bin/ditto "$APP" "$PENDING/$NAME.app" </dev/null
+printf '{"id":"%s","submitted":%s}\n' "$ID" "$(date +%s)" > "$PENDING/pending.json.tmp"
+mv "$PENDING/pending.json.tmp" "$PENDING/pending.json"
+# The send is safe now: a problem from here is exit 3 without marking a failure, and the pending folder stays.
+trap 'printf "The installer app could not be checked with Apple. No app was added to the kit.\n" >&2; exit 3' ERR
+# One quick question right away, so a fast Apple still ships in this same run.
+check_pending
+waiting_line "$ID" 0 ''
+exit 3
