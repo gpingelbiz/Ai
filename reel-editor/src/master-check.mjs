@@ -325,6 +325,17 @@ function preflightRules(plan, result, gate) {
   ];
 }
 
+/** The source-freeze rule: freeze.json from the edit's freeze check (src/freeze.mjs) in the reel folder. */
+export function freezeRule(workDir) {
+  const f = optionalJSON(path.join(workDir, "freeze.json"));
+  if (!f) return rule("source-freeze", "block", [], "Source frozen-picture check: not checked (no freeze.json).");
+  const spans = (f.frozen || []).map(([s, e]) => `${Number(s).toFixed(1)}-${Number(e).toFixed(1)}s`).join(", ");
+  if (f.verdict === "frozen") return rule("source-freeze", "block", [`Frozen source picture at ${spans}. Cut the stretch, or rerun with --freeze-ok after a person has watched it.`], "");
+  if (f.verdict === "overridden") return rule("source-freeze", "block", [], `Frozen source picture at ${spans}: overridden (--freeze-ok), a person watched it.`);
+  if (f.verdict === "unchecked") return rule("source-freeze", "warn", [`Source frozen-picture check did not run: ${f.reason || "unchecked"}.`], "");
+  return rule("source-freeze", "block", [], f.verdict === "off" ? "Source frozen-picture check: not checked (turned off)." : "No frozen picture in the source.");
+}
+
 export const failedMasterRules = (result) => result.rules.filter((r) => !r.ok && r.severity === "block");
 function verdict(rules) {
   return { status: rules.some((r) => !r.ok && r.severity === "block") ? "fail" : rules.some((r) => r.fixed) ? "fixed" : "pass", rules };
@@ -463,6 +474,7 @@ export async function runMasterCheck(workDir, { video, fix = false, preflight, r
     bannedRule(plan, workDir, shiftedSpeech),
     rule("private-details", "warn", timedMatches(shiftedSpeech, PRIVATE).map((hit) => `Greg to review ${hit}.`), "No family details, travel plans or time-sensitive dates detected in the spoken words."),
     fullScreen, ...preflightRules(plan, preflight, savedGate()),
+    freezeRule(workDir),
   ].map((r) => {
     if (r.ok && fixes.has(r.id)) return { ...r, fixed: true, detail: `${fixes.get(r.id)}\n${r.detail}` };
     if (!r.ok && attempted.has(r.id)) return { ...r, detail: `${r.detail}\n${attempted.get(r.id)}` };
