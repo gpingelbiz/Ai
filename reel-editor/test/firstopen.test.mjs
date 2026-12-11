@@ -8,64 +8,7 @@ import { personalizeStartHere, personalizeSetupGuide } from "../src/brandkit.mjs
 import { copyApp } from "../scripts/release.mjs";
 import { fileHash } from "../src/release.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
-
-function temporary(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "firstopen-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  return root;
-}
-function put(file, body, mode = 0o644) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, body, { mode });
-}
-function run(cmd, args, env) {
-  return spawnSync(cmd, args, { cwd: PKG_ROOT, env, encoding: "utf8" });
-}
-function kitAt(root, studio) {
-  const kit = path.join(root, `Zack and Kat's "Reels" $kit`);
-  fs.mkdirSync(path.join(kit, "Brand"), { recursive: true });
-  const name = studio ? "Install Reels" : "Install Reel Editor";
-  fs.copyFileSync(path.join(PKG_ROOT, "kit", `${name}.command`), path.join(kit, `${name}.command`));
-  put(path.join(kit, "release.json"), "{}");
-  for (const file of ["my-brand.json", "brand.json"]) put(path.join(kit, "Brand", file), "{}");
-  return { kit, name };
-}
-function signingTools(t, { identity = true, profile = true, accepted = true, fail = "" } = {}) {
-  const root = temporary(t), bin = path.join(root, "bin"), log = path.join(root, "calls.jsonl");
-  const fake = `#!${process.execPath}
-import fs from 'node:fs';
-import path from 'node:path';
-import { execFileSync } from 'node:child_process';
-const tool = path.basename(process.argv[1]), args = process.argv.slice(2);
-fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({tool, args}) + '\\n');
-if (tool === 'security') console.log(${JSON.stringify(identity ? '  1) ABCDEF "Developer ID Application: Test (TEAM)"\n  1 valid identities found' : '  0 valid identities found')});
-if (tool === 'xcrun' && args[0] === 'notarytool') {
-  if (args[1] === 'history') process.exit(${profile ? 0 : 1});
-  console.log(${JSON.stringify(JSON.stringify({ status: accepted ? "Accepted" : "Invalid" }))});
-}
-if (tool === 'osacompile') {
-  const app = args[args.indexOf('-o') + 1];
-  fs.mkdirSync(app, {recursive: true});
-  fs.copyFileSync(args.at(-1), path.join(app, 'source.applescript'));
-}
-if (tool === 'codesign' && args.includes('--entitlements')) fs.copyFileSync(args[args.indexOf('--entitlements') + 1], path.join(args.at(-1), 'signed-entitlements.plist'));
-if (tool === 'ditto') {
-  if (args.includes('--norsrc')) execFileSync('/usr/bin/ditto', args);
-  else fs.writeFileSync(args.at(-1), 'fake zip');
-}
-if (tool === ${JSON.stringify(fail)}) process.exit(1);
-// FAKE_FAIL_ONCE=<tool> fails that tool's first call only (a stale cached app, then a good rebuild).
-if (process.env.FAKE_HANG === tool) { const end = Date.now() + 30000; while (Date.now() < end) {} }
-const once = process.env.FAKE_FAIL_ONCE, marker = process.env.FAKE_LOG + '.failed-once';
-if (once === tool && !fs.existsSync(marker)) { fs.writeFileSync(marker, ''); process.exit(1); }
-`;
-  for (const tool of ["security", "xcrun", "codesign", "osacompile", "plutil", "ditto", "spctl"]) put(path.join(bin, tool), fake, 0o755);
-  // The cache stays in the test's temp folder: npm test runs inside the nightly release build and must never put a
-  // fake app in the real cache.
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, FAKE_LOG: log, REEL_NOTARY_PROFILE: "reel saved profile", REEL_INSTALLER_CACHE: path.join(root, "installer-cache") };
-  const calls = () => fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse) : [];
-  return { root, env, calls };
-}
+import { temporary, put, run, kitAt, signingTools } from "./fixtures/installer-tools.mjs";
 
 for (const studio of [false, true]) {
   test(`guides lead with Terminal and illustrate the matching Install file: studio=${studio}`, () => {
@@ -117,14 +60,19 @@ for (const studio of [false, true]) {
     assert.deepEqual(c.map(x => [x.tool, ...x.args.slice(0, x.tool === "xcrun" ? 2 : 1)]), [
       ["security", "find-identity"], ["xcrun", "notarytool", "history"], ["osacompile", "-o"],
       ["plutil", "-replace"], ["plutil", "-replace"], ["codesign", "--force"], ["codesign", "--verify"], ["ditto", "-c"],
-      ["xcrun", "notarytool", "submit"], ["xcrun", "stapler", "staple"], ["xcrun", "stapler", "validate"], ["spctl", "-a"],
+      ["xcrun", "notarytool", "submit"], ["xcrun", "notarytool", "info"], ["xcrun", "stapler", "staple"], ["xcrun", "stapler", "validate"], ["spctl", "-a"],
+      ["codesign", "--verify"], ["xcrun", "stapler", "validate"], ["spctl", "-a"],
     ]);
     assert.deepEqual(c[0].args, ["find-identity", "-v", "-p", "codesigning"]);
     const stagedApp = c[2].args[1];
     assert.deepEqual(c[5].args, ["--force", "--options", "runtime", "--timestamp", "--entitlements", path.join(path.dirname(stagedApp), "entitlements.plist"), "--sign", "Developer ID Application: Test (TEAM)", stagedApp]);
-    assert.deepEqual(c[8].args, ["notarytool", "submit", path.join(path.dirname(stagedApp), "installer.zip"), "--keychain-profile", "reel saved profile", "--wait", "--timeout", "20m", "--output-format", "json"]);
-    assert.deepEqual(c[9].args, ["stapler", "staple", stagedApp]);
-    assert.deepEqual(c[11].args, ["-a", "-vv", "--type", "execute", stagedApp]);
+    assert.deepEqual(c[8].args, ["notarytool", "submit", path.join(path.dirname(stagedApp), "installer.zip"), "--keychain-profile", "reel saved profile", "--output-format", "json"]);
+    assert.ok(!c[8].args.includes("--wait") && !c[8].args.includes("--timeout"), "the send never waits for Apple");
+    assert.deepEqual(c[9].args, ["notarytool", "info", "11111111-2222-3333-4444-555555555555", "--keychain-profile", "reel saved profile", "--output-format", "json"]);
+    assert.equal(c[10].args[0], "stapler");
+    assert.equal(c[10].args[1], "staple");
+    assert.match(c[10].args[2], /pending-app/);
+    assert.equal(c[12].tool, "spctl");
     assert.deepEqual(c[4].args, ["-replace", "NSAppleEventsUsageDescription", "-string", "Opens Terminal to install Reels in your account.", `${stagedApp}/Contents/Info.plist`]);
     assert.match(fs.readFileSync(path.join(app, "signed-entitlements.plist"), "utf8"), /<key>com.apple.security.automation.apple-events<\/key><true\/>/);
     const source = fs.readFileSync(path.join(app, "source.applescript"), "utf8");
@@ -187,7 +135,7 @@ for (const options of [{ accepted: false }, { fail: "codesign" }, { fail: "spctl
     assert.equal(result.status, 3, "a signing or Apple failure is exit 3, so the kit still ships");
     assert.ok(!fs.readdirSync(kit).some(f => f.endsWith(".app")));
     const cached = fs.existsSync(path.join(root, "installer-cache")) ? fs.readdirSync(path.join(root, "installer-cache")) : [];
-    assert.ok(cached.every(f => f.endsWith(".failed")), `no unapproved app is cached: ${cached}`);
+    assert.ok(cached.every(f => f.endsWith(".failed") || f.endsWith(".failed.log.json")), `no unapproved app is cached: ${cached}`);
   });
 }
 
@@ -238,7 +186,7 @@ test("unset REEL_NOTARY_PROFILE means the pingel-notary profile; the test runner
   delete plain.NODE_TEST_CONTEXT;
   assert.equal(run("/bin/bash", ["scripts/make-installer-app.sh", kit], plain).status, 0);
   const profiles = calls().filter(c => c.tool === "xcrun" && c.args[0] === "notarytool").map(c => c.args[c.args.indexOf("--keychain-profile") + 1]);
-  assert.deepEqual(profiles, ["pingel-notary", "pingel-notary"]);
+  assert.deepEqual(profiles, ["pingel-notary", "pingel-notary", "pingel-notary"]);
   const { root: r2, env: e2, calls: c2 } = signingTools(t), { kit: k2 } = kitAt(r2, false);
   const underTest = { ...e2, NODE_TEST_CONTEXT: "child" };
   delete underTest.REEL_NOTARY_PROFILE;
@@ -272,7 +220,7 @@ test("a cached copy that fails its checks is rebuilt and the cache refreshed", (
   const before = calls().length;
   const rebuilt = run("/bin/bash", ["scripts/make-installer-app.sh", second.kit], { ...env, FAKE_FAIL_ONCE: "spctl" });
   assert.equal(rebuilt.status, 0, rebuilt.stderr);
-  assert.match(rebuilt.stdout, /^Signed installer app added to the kit\.$/m);
+  assert.match(rebuilt.stdout, /^Apple approved the installer app \(submission /m);
   assert.ok(calls().slice(before).some(c => c.tool === "xcrun" && c.args[1] === "submit"), "Apple checked the rebuild");
   assert.ok(fs.existsSync(path.join(second.kit, `${second.name}.app`)));
   const cache = path.join(root, "installer-cache");
