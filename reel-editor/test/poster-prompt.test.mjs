@@ -159,7 +159,7 @@ test("poster prompt: free text sits in single quotes, the one-line rule is there
     [posterPrompt(gregTarget({ home }), { home }), "node "],
   ];
   for (const [text, prefix] of cases) {
-    assert.match(text, /Free text placeholders \(ERROR_REASON[^)]*\): write one line under 200 characters that starts with 'Metricool: ' \(or 'Story: ' or 'Trial: ' where that fits\), replace every ' with ’ and never use double quotes, \$ or backticks\./);
+    assert.match(text, /Free text placeholders \(ERROR_REASON[^)]*\): write one line under 200 characters that starts with 'Metricool: ' \(or 'Story: ' or 'Trial: ' where that fits\), keep the name of the network the error is about \(TikTok, Facebook, LinkedIn, YouTube\) in it, replace every ' with ’ and never use double quotes, \$ or backticks\./);
     let seen = 0;
     for (const line of commandLines(text, prefix)) {
       for (const m of line.matchAll(/\b(ERROR_REASON|WHY)\b/g)) { seen++; assert.equal(line[m.index - 1], "'", line); assert.equal(line[m.index + m[0].length], "'", line); }
