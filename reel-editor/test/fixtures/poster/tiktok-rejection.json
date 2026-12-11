@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "INVALID_POST",
+    "message": "TikTok title is required"
+  }
+}

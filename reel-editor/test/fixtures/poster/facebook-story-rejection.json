@@ -1,0 +1,6 @@
+{
+  "error": {
+    "code": "INVALID_POST",
+    "message": "Facebook story: this video cannot be published as a story"
+  }
+}
