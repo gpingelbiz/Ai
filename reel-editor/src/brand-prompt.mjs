@@ -1,13 +1,28 @@
 import os from "node:os";
 import { studioPaths } from "./content-studio.mjs";
 
-/** The paths the site shows before anyone has installed: the same places a fresh kit uses. */
+/** Reel Editor only kit: the files live in ~/.reel. */
 export const DEFAULT_BRAND_PATHS = {
   reelPreset: "~/.reel/my-brand.json",
   fonts: "~/.reel/fonts",
   voice: "~/.reel/voice.md",
   dictionary: "~/.reel/dictionary.json",
   guide: "~/Content Studio/brand/brand-guide.md",
+};
+
+/** Content Studio kit: the reel engine reads the preset, voice and dictionary from ~/Content Studio/brand (studio-reels.mjs). */
+export const DEFAULT_STUDIO_BRAND_PATHS = {
+  reelPreset: "~/Content Studio/brand/my-brand.json",
+  fonts: "~/Content Studio/brand/fonts",
+  voice: "~/Content Studio/brand/voice.md",
+  dictionary: "~/Content Studio/brand/dictionary.json",
+  guide: "~/Content Studio/brand/brand-guide.md",
+};
+
+/** A path written so the shell reads it as one word and still expands ~ (spaces need quotes; ~ must stay outside them). */
+export const shellPath = (p) => {
+  if (!/[\s"'$`\\]/.test(p)) return p;
+  return p.startsWith("~/") ? `~/"${p.slice(2)}"` : `"${p}"`;
 };
 
 /** This Mac's real paths from studioPaths(), with the home folder written as ~ so the prompt reads the same everywhere. */
@@ -46,7 +61,7 @@ When I have answered, write these files from my answers:
 4. ${p.dictionary}: my business name, my program names and how they are spelled.
 5. My brand guide at ${p.guide}: fill in each section from my answers. Where I have not answered yet, leave the words NOT FILLED IN YET in that section. Only take those words out after I tell you the guide is complete.
 
-Last, run: reel brand ${p.reelPreset} --check
+Last, run: reel brand ${shellPath(p.reelPreset)} --check
 Fix anything it flags, then show me what changed in each file and what is still open.`;
 }
 

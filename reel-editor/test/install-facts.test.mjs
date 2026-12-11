@@ -30,7 +30,9 @@ test("the brand prompt asks first, backs up, uses only the client's answers, the
   assert.match(prompt, /ask me questions/i);
   assert.match(prompt, /Use only my answers/);
   assert.match(prompt, /my answers/);
-  assert.ok(prompt.includes("reel brand ~/.reel/my-brand.json --check"));
+  assert.ok(prompt.includes('reel brand ~/"Content Studio/brand/my-brand.json" --check'));
+  for (const f of ["my-brand.json", "fonts", "voice.md", "dictionary.json", "brand-guide.md"]) assert.ok(prompt.includes(`~/Content Studio/brand/${f}`), f);
+  assert.ok(!prompt.includes("~/.reel"));
   assert.ok(prompt.includes("NOT FILLED IN YET"));
   for (const f of ["my-brand.json", "fonts", "voice.md", "dictionary.json", "brand-guide.md"]) assert.ok(prompt.includes(f), f);
   assert.ok(facts.brand.plainChoice.length > 10);
@@ -41,6 +43,12 @@ test("the prompt never tells Claude to fetch instagram.com, scrape or read their
   assert.doesNotMatch(prompt, /instagram\.com|https?:\/\//i);
   assert.doesNotMatch(prompt, /scrape|crawl|download (?:my|their) (?:site|website)/i);
   assert.match(prompt, /Do not read my Instagram, my website/);
+});
+
+test("the Reel Editor only prompt keeps the ~/.reel paths", () => {
+  const prompt = installFacts({ studio: false }).brand.prompt;
+  assert.ok(prompt.includes("reel brand ~/.reel/my-brand.json --check"));
+  for (const f of ["my-brand.json", "fonts", "voice.md", "dictionary.json"]) assert.ok(prompt.includes(`~/.reel/${f}`), f);
 });
 
 test("no dashes with spaces and never Yo, in the page text and the prompt", () => {
@@ -54,7 +62,7 @@ test("this Mac's paths come from studioPaths and the home folder reads as ~", ()
   const p = brandPathsFor("/tmp/some studio");
   const prompt = renderBrandPrompt(p);
   assert.ok(prompt.includes("/tmp/some studio/brand/my-brand.json"));
-  assert.ok(prompt.includes("reel brand /tmp/some studio/brand/my-brand.json --check"));
+  assert.ok(prompt.includes('reel brand "/tmp/some studio/brand/my-brand.json" --check'));
 });
 
 test("scripts/install-facts.mjs --studio prints the same facts as JSON", () => {

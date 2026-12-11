@@ -1,5 +1,5 @@
 import { signupsFor } from "./signups.mjs";
-import { DEFAULT_BRAND_PATHS, PLAIN_CHOICE, brandPathsFor, renderBrandPrompt } from "./brand-prompt.mjs";
+import { DEFAULT_BRAND_PATHS, DEFAULT_STUDIO_BRAND_PATHS, PLAIN_CHOICE, brandPathsFor, renderBrandPrompt } from "./brand-prompt.mjs";
 
 /**
  * What the install page on the site shows: needs, accounts, steps and the brand prompt. The accounts are the same
@@ -27,7 +27,7 @@ export function installFacts({ studio = true, paths = null } = {}) {
       "When it finishes, the setup page opens in your browser.",
     ],
     brand: {
-      prompt: renderBrandPrompt(paths || DEFAULT_BRAND_PATHS),
+      prompt: renderBrandPrompt(paths || (studio ? DEFAULT_STUDIO_BRAND_PATHS : DEFAULT_BRAND_PATHS)),
       plainChoice: PLAIN_CHOICE,
     },
     help: {
