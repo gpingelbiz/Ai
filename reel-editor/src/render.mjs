@@ -62,42 +62,72 @@ export async function check(projectDir) {
 
 /** Hidden folders a render writes into before its file is moved into place: `.render-tmp-<pid>-<ms>-<random>`. */
 export const RENDER_TMP = ".render-tmp-";
-const STALE_AFTER_MS = 24 * 3600 * 1000;
 
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
 };
 
-/** A render folder a crashed run left behind: its process is gone, or it is a day old (a reused process number). Never one a live render is using. */
+/** A render folder a crashed run left behind: the process that made it is gone. A live process's folder is never touched, whatever its age. */
 function sweepStaleRenderFolders(dir) {
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return; }
   for (const name of names) {
-    const m = name.match(/^\.render-tmp-(\d+)-(\d+)-/);
-    if (!m) continue;
-    const pid = Number(m[1]);
-    if (pid === process.pid || (alive(pid) && Date.now() - Number(m[2]) < STALE_AFTER_MS)) continue;
+    const m = name.match(/^\.render-tmp-(\d+)-\d+-/);
+    if (!m || Number(m[1]) === process.pid || alive(Number(m[1]))) continue;
     fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
+}
+
+// While a render is running, Ctrl-C (SIGINT) or a stop (SIGTERM) removes its folder before the process ends: no `finally`
+// runs on a signal. One listener per signal serves every render in this process and is taken off again when the last one
+// ends, so renders never pile listeners up. SIGKILL, a crash or a power cut cannot be caught; the next render into that
+// folder sweeps what they leave.
+const running = new Set();
+let listeners = null;
+function listen() {
+  if (listeners) return;
+  listeners = {};
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    listeners[signal] = () => {
+      unlisten();
+      for (const dir of running) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+      running.clear();
+      // With nothing else listening the signal now does what it would have done without us (end the process by that signal).
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    process.on(signal, listeners[signal]);
+  }
+}
+function unlisten() {
+  if (!listeners) return;
+  for (const [signal, listener] of Object.entries(listeners)) process.off(signal, listener);
+  listeners = null;
 }
 
 /**
  * Make `output` only from a finished file. `produce(file)` writes into a hidden folder beside `output` (same disk, so the
  * move is one atomic rename and a folder watcher never sees a half-written file); the move happens only when it
- * returned and left bytes behind. A render that fails, is killed or leaves nothing never touches the last good file at
- * `output`, and its folder is removed either way. Two renders to one path each get their own folder; the last to finish wins.
+ * returned and left bytes behind. A render that fails, ends with a SIGINT or SIGTERM to this process, or leaves nothing
+ * never touches the last good file at `output`, and its folder is removed. Two renders to one path each get their own
+ * folder; the last to finish wins. A symlink at `output` is written through, as before: the file it points to is replaced.
  */
 export async function keepLastGood(output, produce, { label = "render" } = {}) {
-  const dir = path.dirname(output);
+  let target = output;
+  try { if (fs.lstatSync(output).isSymbolicLink()) target = fs.realpathSync(output); } catch {}
+  const dir = path.dirname(target);
   fs.mkdirSync(dir, { recursive: true });
   sweepStaleRenderFolders(dir);
   const tmpDir = fs.mkdtempSync(path.join(dir, `${RENDER_TMP}${process.pid}-${Date.now()}-`));
-  const tmp = path.join(tmpDir, path.basename(output));
+  const tmp = path.join(tmpDir, path.basename(target));
+  running.add(tmpDir);
+  listen();
   try {
     await produce(tmp);
     if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`${label} produced no file at ${output}`);
-    fs.renameSync(tmp, output);
+    fs.renameSync(tmp, target);
   } finally {
+    running.delete(tmpDir);
+    if (!running.size) unlisten();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
   return output;

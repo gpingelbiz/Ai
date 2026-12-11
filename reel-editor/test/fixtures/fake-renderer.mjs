@@ -7,7 +7,8 @@
 //   killed        writes a few bytes, then kills itself with SIGKILL
 //   empty         writes a zero-byte file and exits 0
 //   nofile        exits 0 and writes nothing
-// `ms` waits first, so two calls can overlap.
+// `ms` waits first, so two calls can overlap. `partial: true` writes a few bytes before the wait, like a render that is
+// part-way through when it is stopped. <project>/started appears once it is up (and has written those bytes).
 import fs from "node:fs";
 import path from "node:path";
 
@@ -16,6 +17,8 @@ const output = args[args.indexOf("-o") + 1];
 const project = args[1];
 const config = JSON.parse(fs.readFileSync(path.join(project, "fake.json"), "utf8"));
 fs.appendFileSync(path.join(project, "calls.jsonl"), JSON.stringify({ pid: process.pid, args }) + "\n");
+if (config.partial) fs.writeFileSync(output, "PARTIAL");
+fs.writeFileSync(path.join(project, "started"), "");
 await new Promise((resolve) => setTimeout(resolve, config.ms || 0));
 
 if (config.mode === "ok") fs.writeFileSync(output, config.text);
