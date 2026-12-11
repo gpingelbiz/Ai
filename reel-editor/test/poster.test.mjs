@@ -256,11 +256,15 @@ test("poster: a rejection about a short title drops TikTok, not YouTube; two nam
   assert.equal(dropNetwork(plan.regular, "YT category invalid").dropped, "youtube");
 });
 
-test("poster: threads is allowed in the studio's networks and the plan ignores it", () => {
+test("poster: threads is allowed in the studio's networks and rides along on the regular post with no data block", () => {
   const conf = { client: "x", metricool: { networks: ["instagram", "threads"] } };
   assert.deepEqual(checkPoster(conf), []);
   const plan = postPlan(item(), posterConfig(conf));
-  assert.deepEqual(plan.regular.providers, [{ network: "instagram" }]);
+  assert.deepEqual(plan.regular.providers, [{ network: "instagram" }, { network: "threads" }]);
+  assert.equal(plan.regular.threadsData, undefined);
+  assert.deepEqual(plan.dropOrder, ["threads"]);
+  assert.deepEqual(postPlan(item({ entry: "a #igonly" }), posterConfig(conf)).regular.providers, [{ network: "instagram" }]);
+  assert.equal(dropNetwork(plan.regular, "Threads is not connected").dropped, "threads");
 });
 
 test("poster: titles are cut on whole characters, never through an emoji", () => {
