@@ -53,10 +53,12 @@ export function verifyFeed(bytes, sigBytes, { keys = FEED_KEYS, product = PRODUC
 /**
  * What a served feed proves, as one of four states (2026-12-11). Pure: bytes in, answer out, nothing read or written.
  *   valid     signed by a pinned key, this product and channel, not expired ({ feed, days } = days since signedAt)
- *   expired   signed by a pinned key, this product and channel, but past `expires` (the normal case for a re-sign)
+ *   expired   signed by a pinned key, this product and channel, and `expires` is a date that parses and is not in the
+ *             future (the normal case for a re-sign). An `expires` that cannot be read is invalid, never expired.
  *   unsigned  there is no signature (null, missing or empty)
  *   invalid   anything else: an unreadable signature, a key that is not pinned, bytes that do not match the signature,
- *             another product or channel, a revision below minRevision, an unreadable feed ({ reason } says which)
+ *             another product or channel, a revision below minRevision, an unreadable feed, no readable signing or
+ *             expiry date ({ reason } says which)
  * The publisher may only renew a feed it can name as valid or expired; invalid is never renewed.
  */
 export function feedState(bytes, sigBytes, opts = {}) {
@@ -68,5 +70,6 @@ export function feedState(bytes, sigBytes, opts = {}) {
   if (!Number.isFinite(signedAt)) return { state: "invalid", reason: "The update information has no readable signing date." };
   const days = Math.max(0, Math.floor((now - signedAt) / 86400000));
   const expires = Date.parse(feed.expires);
-  return { state: Number.isFinite(expires) && expires > now ? "valid" : "expired", feed, days };
+  if (!Number.isFinite(expires)) return { state: "invalid", reason: "The update information has no readable expiry date." };
+  return { state: expires > now ? "valid" : "expired", feed, days };
 }

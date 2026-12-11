@@ -153,6 +153,33 @@ test("feedState: tampered bytes, a key that is not pinned, a garbage or unknown-
   assert.equal(stateOf(old, sig(old, B.privateKey)).state, "invalid", "an expired feed signed by a stranger is invalid, not expired");
 });
 
+test("feedState: a signed feed whose expiry date cannot be read is invalid, and expired means a date that parses and is in the past", (t) => {
+  const good = feed({ now: daysAgo(1) });
+  const mutate = (fn) => { const o = JSON.parse(good); fn(o); return Buffer.from(JSON.stringify(o, null, 2) + "\n"); };
+  const variants = {
+    "an expiry that is not a date": mutate((o) => { o.expires = "never"; }),
+    "an empty expiry": mutate((o) => { o.expires = ""; }),
+    "a null expiry": mutate((o) => { o.expires = null; }),
+    "no expiry at all": mutate((o) => { delete o.expires; }),
+    "an object for an expiry": mutate((o) => { o.expires = {}; }),
+  };
+  const dir = tmp(t);
+  for (const [name, bytes] of Object.entries(variants)) {
+    const r = stateOf(bytes, sig(bytes));
+    assert.equal(r.state, "invalid", name);
+    assert.match(r.reason, /expiry/, `${name} says why`);
+    const file = path.join(dir, "stable.json"), sigFile = path.join(dir, "stable.json.sig");
+    fs.writeFileSync(file, bytes); fs.writeFileSync(sigFile, sig(bytes));
+    assert.equal(feedAge(file, sigFile, { keys: KEYS }), "invalid", `${name} (feed-age)`);
+    assert.throws(() => feedInfo(file, sigFile, { keys: KEYS }), /names nothing that can be trusted/, `${name} (feed-info)`);
+  }
+  // A date that parses decides: strictly in the future is valid, the same instant or earlier is expired.
+  const expires = Date.parse(JSON.parse(good).expires);
+  assert.equal(stateOf(good, sig(good), { now: expires - 1 }).state, "valid");
+  assert.equal(stateOf(good, sig(good), { now: expires }).state, "expired");
+  assert.equal(stateOf(good, sig(good), { now: expires + 1 }).state, "expired");
+});
+
 test("feedAge and feedInfo read the files: a number, expired, unsigned or invalid; id, digest and revision only for a verified feed", (t) => {
   const dir = tmp(t);
   const put = (name, data) => { const f = path.join(dir, name); fs.writeFileSync(f, data); return f; };
