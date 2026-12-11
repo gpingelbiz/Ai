@@ -8,7 +8,7 @@ import { PKG_ROOT } from "../src/util.mjs";
 import { fileHash, releaseID, verifyRelease, readReleaseManifest, sameRelease } from "../src/release.mjs";
 import { isMain } from "../src/util.mjs";
 import { readPolicy, dropPackages, licenceGate, SBOM_NAME, LICENCES_NAME } from "./licence-gate.mjs";
-import { FEED_KEYS, feedBytes, signatureFile, verifyFeed } from "../src/release-sign.mjs";
+import { FEED_KEYS, feedBytes, feedState, signatureFile, verifyFeed } from "../src/release-sign.mjs";
 import { signingKey } from "./signing-key.mjs";
 
 const json = (file, value) => fs.writeFileSync(file, JSON.stringify(value, null, 2) + "\n");
@@ -258,19 +258,43 @@ export function stableFeed({ app = PKG_ROOT, id, out, revision = Math.floor(Date
   return { bytes, sig };
 }
 
+/** Read a served stable.json and its signature file and say what they prove (see feedState). A missing signature file is "unsigned"; a feed that cannot be read is "invalid". */
+function readFeedState(file, sigFile, opts) {
+  let bytes, sig = null;
+  try { bytes = fs.readFileSync(file); } catch { return { state: "invalid", reason: "The update information could not be read." }; }
+  try { sig = fs.readFileSync(sigFile); } catch (error) { if (error?.code !== "ENOENT") return { state: "invalid", reason: "The update signature could not be read." }; }
+  return feedState(bytes, sig, opts);
+}
+
+/**
+ * What `release.mjs feed-age <stable.json> <sig>` prints, always one word: the days since the feed was signed (valid),
+ * or expired (signed by our key, past its date: the normal re-sign case), unsigned (no signature file) or invalid
+ * (anything else wrong). Only the pinned keys count; there is no way to pass others on the command line.
+ */
+export function feedAge(file, sigFile, opts = {}) {
+  const { state, days } = readFeedState(file, sigFile, opts);
+  return state === "valid" ? String(days) : state;
+}
+
+/** `<id> <sha256> <revision>` of a valid or expired feed; throws (so the command prints nothing) for any other state. */
+export function feedInfo(file, sigFile, opts = {}) {
+  const { state, feed } = readFeedState(file, sigFile, opts);
+  if (state !== "valid" && state !== "expired") throw new Error(`The stable.json is ${state}, so it names nothing that can be trusted.`);
+  if (!releaseID(feed.id) || typeof feed.sha256 !== "string" || !/^[a-f0-9]{64}$/i.test(feed.sha256) || !Number.isSafeInteger(feed.revision) || feed.revision <= 0) throw new Error("The signed stable.json is incomplete.");
+  return `${feed.id} ${feed.sha256.toLowerCase()} ${feed.revision}`;
+}
+
 export function main(args = process.argv.slice(2)) {
   const [action, ...rest] = args;
-  // kit-sync: does the served feed verify (and name this id)? How many days since it was signed (or "unsigned")?
+  // kit-sync: does the served feed verify (and name this id)? How old is it (a number, expired, unsigned or invalid)? Which release does a verified one name?
   if (action === "verify-feed" && rest.length === 3) {
     const [id, file, sigFile] = rest;
     const feed = verifyFeed(fs.readFileSync(file), fs.readFileSync(sigFile));
     if (feed.id !== id) throw new Error(`The served stable.json names ${feed.id}, not ${id}.`);
     return console.log(`stable.json verifies: ${feed.id}, revision ${feed.revision}, expires ${feed.expires}`);
   }
-  if (action === "feed-age" && rest.length === 2) {
-    try { const feed = verifyFeed(fs.readFileSync(rest[0]), fs.readFileSync(rest[1])); return console.log(Math.floor((Date.now() - Date.parse(feed.signedAt)) / 86400000)); }
-    catch { return console.log("unsigned"); }
-  }
+  if (action === "feed-age" && rest.length === 2) return console.log(feedAge(rest[0], rest[1]));
+  if (action === "feed-info" && rest.length === 2) return console.log(feedInfo(rest[0], rest[1]));
   const options = new Map();
   let id;
   for (let i = 0; i < rest.length; i++) {

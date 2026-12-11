@@ -27,8 +27,12 @@ export function signatureFile(bytes, privateKey, keyId) {
   return Buffer.from(JSON.stringify({ schema: 1, keyId, algorithm: "ed25519", signature: sign(null, bytes, privateKey).toString("base64") }) + "\n");
 }
 
-/** Check signed feed bytes; returns the parsed feed or throws a plain sentence. Nothing is trusted before this. */
-export function verifyFeed(bytes, sigBytes, { keys = FEED_KEYS, product = PRODUCT, channel = CHANNEL, now = Date.now(), minRevision = 0 } = {}) {
+/**
+ * Check signed feed bytes; returns the parsed feed or throws a plain sentence. Nothing is trusted before this.
+ * `allowExpired` skips the expiry check and nothing else (key, signature, product, channel and revision still apply);
+ * it exists so the publisher can tell "signed by our key but past its date" from "not signed by us" (feedState).
+ */
+export function verifyFeed(bytes, sigBytes, { keys = FEED_KEYS, product = PRODUCT, channel = CHANNEL, now = Date.now(), minRevision = 0, allowExpired = false } = {}) {
   let sig;
   try { sig = JSON.parse(sigBytes); } catch { throw new Error("The update signature could not be read. Nothing was installed."); }
   const key = sig?.schema === 1 && sig.algorithm === "ed25519" && typeof sig.signature === "string" ? keys[sig.keyId] : undefined;
@@ -39,7 +43,30 @@ export function verifyFeed(bytes, sigBytes, { keys = FEED_KEYS, product = PRODUC
   const feed = JSON.parse(bytes);
   if (feed.product !== product || feed.channel !== channel) throw new Error("The update information is for a different product or channel. Nothing was installed.");
   if (!Number.isSafeInteger(feed.revision) || feed.revision < minRevision) throw new Error("The update information is older than one this Mac already saw. Nothing was installed.");
-  const expires = Date.parse(feed.expires);
-  if (!Number.isFinite(expires) || expires <= now) throw new Error("The update information has expired. Nothing was installed; the next signed update will fix this.");
+  if (!allowExpired) {
+    const expires = Date.parse(feed.expires);
+    if (!Number.isFinite(expires) || expires <= now) throw new Error("The update information has expired. Nothing was installed; the next signed update will fix this.");
+  }
   return feed;
+}
+
+/**
+ * What a served feed proves, as one of four states (2026-12-11). Pure: bytes in, answer out, nothing read or written.
+ *   valid     signed by a pinned key, this product and channel, not expired ({ feed, days } = days since signedAt)
+ *   expired   signed by a pinned key, this product and channel, but past `expires` (the normal case for a re-sign)
+ *   unsigned  there is no signature (null, missing or empty)
+ *   invalid   anything else: an unreadable signature, a key that is not pinned, bytes that do not match the signature,
+ *             another product or channel, a revision below minRevision, an unreadable feed ({ reason } says which)
+ * The publisher may only renew a feed it can name as valid or expired; invalid is never renewed.
+ */
+export function feedState(bytes, sigBytes, opts = {}) {
+  if (sigBytes == null || String(sigBytes).trim() === "") return { state: "unsigned" };
+  let feed;
+  try { feed = verifyFeed(bytes, sigBytes, { ...opts, allowExpired: true }); } catch (error) { return { state: "invalid", reason: error.message }; }
+  const now = opts.now ?? Date.now();
+  const signedAt = Date.parse(feed.signedAt);
+  if (!Number.isFinite(signedAt)) return { state: "invalid", reason: "The update information has no readable signing date." };
+  const days = Math.max(0, Math.floor((now - signedAt) / 86400000));
+  const expires = Date.parse(feed.expires);
+  return { state: Number.isFinite(expires) && expires > now ? "valid" : "expired", feed, days };
 }

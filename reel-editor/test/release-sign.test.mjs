@@ -4,9 +4,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { generateKeyPairSync, createHash } from "node:crypto";
-import { feedBytes, signatureFile, verifyFeed, FEED_KEYS } from "../src/release-sign.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { feedBytes, feedState, signatureFile, verifyFeed, FEED_KEYS } from "../src/release-sign.mjs";
 import { stableRelease } from "../src/release-feed.mjs";
-import { stableFeed } from "../scripts/release.mjs";
+import { stableFeed, feedAge, feedInfo } from "../scripts/release.mjs";
 import { signingKey } from "../scripts/signing-key.mjs";
 
 // Throwaway keys only; the real signing key lives in Greg's MacBook Keychain.
@@ -78,4 +80,131 @@ test("the signing key comes only from the Keychain, and a locked or missing Keyc
   assert.equal(calls[0][0], "/usr/bin/security");
   assert.deepEqual(calls[0].slice(1, 2), ["find-generic-password"]);
   assert.ok(Object.keys(FEED_KEYS).includes("reel-2026-11-28"));
+});
+
+// Renewal safety (2026-12-11): the publisher may only renew a feed it can name as valid or expired.
+const DAY = 86400000;
+const daysAgo = (n) => new Date(Date.now() - n * DAY);
+const stateOf = (bytes, sigBytes, opts = {}) => feedState(bytes, sigBytes, { keys: KEYS, ...opts });
+
+test("allowExpired skips the expiry check and nothing else", () => {
+  const old = feed({ now: daysAgo(60) });
+  assert.throws(() => verifyFeed(old, sig(old), { keys: KEYS }), /expired/);
+  assert.equal(verifyFeed(old, sig(old), { keys: KEYS, allowExpired: true }).id, ID);
+  assert.throws(() => verifyFeed(Buffer.from(old.toString().replace('"a', '"b')), sig(old), { keys: KEYS, allowExpired: true }), /does not match its signature/);
+  assert.throws(() => verifyFeed(old, sig(old, B.privateKey), { keys: KEYS, allowExpired: true }), /does not match its signature/);
+  assert.throws(() => verifyFeed(old, sig(old), { keys: KEYS, allowExpired: true, minRevision: 101 }), /older than one this Mac already saw/);
+  const other = Buffer.from(old.toString().replace('"reel-editor"', '"ai-projects"'));
+  assert.throws(() => verifyFeed(other, sig(other), { keys: KEYS, allowExpired: true }), /different product or channel/);
+});
+
+test("feedState: a fresh signed feed is valid and reports its age in whole days", () => {
+  const bytes = feed({ now: daysAgo(3) });
+  const r = stateOf(bytes, sig(bytes));
+  assert.equal(r.state, "valid");
+  assert.equal(r.days, 3);
+  assert.equal(r.feed.id, ID);
+  assert.equal(stateOf(feed(), sig(feed())).days, 0);
+});
+
+test("feedState: signed by the pinned key but past its date is expired, not invalid (the normal re-sign case)", () => {
+  const bytes = feed({ now: daysAgo(60) });
+  const r = stateOf(bytes, sig(bytes));
+  assert.equal(r.state, "expired");
+  assert.equal(r.feed.id, ID);
+  assert.equal(r.days, 60);
+  const short = feed({ now: daysAgo(2), days: 1 });
+  assert.equal(stateOf(short, sig(short)).state, "expired", "a feed that ran out yesterday");
+});
+
+test("feedState: a missing or empty signature is unsigned", () => {
+  const bytes = feed();
+  assert.equal(stateOf(bytes, null).state, "unsigned");
+  assert.equal(stateOf(bytes, undefined).state, "unsigned");
+  assert.equal(stateOf(bytes, Buffer.alloc(0)).state, "unsigned");
+  assert.equal(stateOf(bytes, Buffer.from(" \n")).state, "unsigned");
+});
+
+test("feedState: tampered bytes, a key that is not pinned, a garbage or unknown-key signature, another product or channel, a rollback and an unreadable feed are all invalid", () => {
+  const bytes = feed();
+  const cases = {
+    "tampered bytes": [Buffer.from(bytes.toString().replace('"a', '"b')), sig(bytes)],
+    "a different release id": [Buffer.from(bytes.toString().replace(ID, "2026.11.29.9")), sig(bytes)],
+    "signed with the wrong private key": [bytes, sig(bytes, B.privateKey, "key-a")],
+    "an unpinned key id": [bytes, sig(bytes, B.privateKey, "key-b")],
+    "garbage signature": [bytes, Buffer.from("forged")],
+    "valid json, wrong shape": [bytes, Buffer.from('{"schema":2}')],
+    "a bad signature value": [bytes, Buffer.from(JSON.stringify({ schema: 1, keyId: "key-a", algorithm: "ed25519", signature: "AAAA" }))],
+    "another product": (() => { const o = Buffer.from(bytes.toString().replace('"reel-editor"', '"ai-projects"')); return [o, sig(o)]; })(),
+    "another channel": (() => { const o = Buffer.from(bytes.toString().replace('"stable"', '"beta"')); return [o, sig(o)]; })(),
+    "a feed that is not json": (() => { const o = Buffer.from("<html>not found</html>"); return [o, sig(o)]; })(),
+    "a feed that is JSON null": (() => { const o = Buffer.from("null"); return [o, sig(o)]; })(),
+    "no signing date": (() => { const o = Buffer.from(bytes.toString().replace(/"signedAt": "[^"]*"/, '"signedAt": "x"')); return [o, sig(o)]; })(),
+  };
+  for (const [name, [b, s]] of Object.entries(cases)) {
+    const r = stateOf(b, s);
+    assert.equal(r.state, "invalid", name);
+    assert.ok(r.reason, `${name} says why`);
+  }
+  assert.equal(stateOf(bytes, sig(bytes), { minRevision: 101 }).state, "invalid", "an older revision than one already seen");
+  assert.equal(feedState(bytes, sig(bytes)).state, "invalid", "with the real pinned keys, a throwaway key never counts");
+  const old = feed({ now: daysAgo(60) });
+  assert.equal(stateOf(Buffer.from(old.toString().replace('"a', '"b')), sig(old)).state, "invalid", "an expired feed with tampered bytes is invalid, not expired");
+  assert.equal(stateOf(old, sig(old, B.privateKey)).state, "invalid", "an expired feed signed by a stranger is invalid, not expired");
+});
+
+test("feedAge and feedInfo read the files: a number, expired, unsigned or invalid; id, digest and revision only for a verified feed", (t) => {
+  const dir = tmp(t);
+  const put = (name, data) => { const f = path.join(dir, name); fs.writeFileSync(f, data); return f; };
+  const fresh = feed({ now: daysAgo(5), revision: 321 }), stale = feed({ now: daysAgo(60), revision: 123 });
+  const freshFile = put("fresh.json", fresh), freshSig = put("fresh.sig", sig(fresh));
+  const staleFile = put("stale.json", stale), staleSig = put("stale.sig", sig(stale));
+  const opts = { keys: KEYS };
+  assert.equal(feedAge(freshFile, freshSig, opts), "5");
+  assert.equal(feedAge(staleFile, staleSig, opts), "expired");
+  assert.equal(feedAge(freshFile, path.join(dir, "missing.sig"), opts), "unsigned");
+  assert.equal(feedAge(freshFile, put("empty.sig", ""), opts), "unsigned");
+  assert.equal(feedAge(freshFile, put("junk.sig", "forged"), opts), "invalid");
+  assert.equal(feedAge(freshFile, staleSig, opts), "invalid", "another feed's signature");
+  assert.equal(feedAge(put("tampered.json", fresh.toString().replace('"a', '"b')), freshSig, opts), "invalid");
+  assert.equal(feedAge(freshFile, put("wrong-key.sig", sig(fresh, B.privateKey)), opts), "invalid");
+  assert.equal(feedAge(path.join(dir, "missing.json"), freshSig, opts), "invalid", "an unreadable feed");
+  assert.equal(feedAge(freshFile, dir, opts), "invalid", "an unreadable signature path");
+  assert.equal(feedInfo(freshFile, freshSig, opts), `${ID} ${SHA} 321`);
+  assert.equal(feedInfo(staleFile, staleSig, opts), `${ID} ${SHA} 123`, "an expired feed still names its release");
+  for (const bad of [[freshFile, path.join(dir, "missing.sig")], [freshFile, path.join(dir, "junk.sig")], [freshFile, staleSig], [path.join(dir, "missing.json"), freshSig]]) {
+    assert.throws(() => feedInfo(...bad, opts), /names nothing that can be trusted/);
+  }
+  const odd = feed({ now: daysAgo(1) });
+  const wrongShape = Buffer.from(odd.toString().replace(`"${ID}"`, '"../../escape"'));
+  assert.throws(() => feedInfo(put("odd.json", wrongShape), put("odd.sig", sig(wrongShape)), opts), /incomplete/, "a signed feed with a bad release id gives nothing");
+});
+
+test("the release.mjs feed-age and feed-info commands use only the pinned keys, print one word and, for feed-info, nothing on failure", (t) => {
+  const dir = tmp(t), cli = path.join(path.dirname(fileURLToPath(import.meta.url)), "../scripts/release.mjs");
+  const run = (...a) => spawnSync(process.execPath, [cli, ...a], { encoding: "utf8", env: { ...process.env, REEL_CHECKIN: "0" } });
+  const bytes = feed(), f = path.join(dir, "stable.json"), s = path.join(dir, "stable.json.sig");
+  fs.writeFileSync(f, bytes);
+  let r = run("feed-age", f, s);
+  assert.deepEqual([r.status, r.stdout], [0, "unsigned\n"], "no signature file");
+  fs.writeFileSync(s, "");
+  r = run("feed-age", f, s);
+  assert.deepEqual([r.status, r.stdout], [0, "unsigned\n"], "an empty signature file");
+  fs.writeFileSync(s, sig(bytes));
+  r = run("feed-age", f, s);
+  assert.deepEqual([r.status, r.stdout], [0, "invalid\n"], "signed by a key the real pinned set does not hold");
+  fs.writeFileSync(s, "garbage");
+  r = run("feed-age", f, s);
+  assert.deepEqual([r.status, r.stdout], [0, "invalid\n"]);
+  r = run("feed-age", path.join(dir, "gone.json"), s);
+  assert.deepEqual([r.status, r.stdout], [0, "invalid\n"], "always exit 0, even for an unreadable feed");
+  const stranger = path.join(dir, "stranger.sig");
+  fs.writeFileSync(stranger, sig(bytes));
+  for (const sigFile of [s, path.join(dir, "none.sig"), stranger]) {
+    r = run("feed-info", f, sigFile);
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout, "", "nothing on stdout for an unverified feed");
+    assert.match(r.stderr, /names nothing that can be trusted/);
+  }
+  assert.ok(Object.keys(FEED_KEYS).includes("reel-2026-11-28"), "the pinned set is the one the CLI used");
 });
