@@ -194,3 +194,18 @@ test("poster prompt: a refused done is rerun, a null slot ends only the reel loo
   const none = kit(t, { storyClip: false });
   assert.doesNotMatch(routinePrompt(none.studio, { home: none.home }), /pass only the REEL/);
 });
+
+test("poster prompt: REEL_ID is defined, free text keeps the network name, and the row filter needs both a reel grid and a trial grid", (t) => {
+  const both = kit(t, { reelHours: ["13:00", "15:00"], reelsPerDay: 2, trialHours: ["08:00"] });
+  const reelsOnly = kit(t, { reelHours: ["13:00", "15:00"], reelsPerDay: 2 });
+  const greg = posterPrompt(gregTarget({ home: both.home }), { home: both.home });
+  for (const text of [routinePrompt(both.studio, { home: both.home }), routinePrompt(reelsOnly.studio, { home: reelsOnly.home }), greg]) {
+    assert.match(text, /REEL_ID is the 32-character id field of each ready item in scan\./);
+    assert.match(text, /keep the name of the network the error is about \(TikTok, Facebook, LinkedIn, YouTube\) in it/);
+  }
+  assert.match(greg, /WHY is the item's why: keep it as one line with the same quote rules, but no prefix\./);
+  assert.doesNotMatch(routinePrompt(both.studio, { home: both.home }), /WHY is the item's why/);
+  assert.match(routinePrompt(both.studio, { home: both.home }), /pass only the REEL, TRIAL_REEL rows/);
+  assert.match(greg, /pass only the REEL, TRIAL_REEL and YOUTUBE rows/);
+  assert.doesNotMatch(routinePrompt(reelsOnly.studio, { home: reelsOnly.home }), /pass only the REEL|keeping only its/);
+});
