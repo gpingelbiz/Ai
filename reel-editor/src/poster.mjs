@@ -289,14 +289,16 @@ export function postPlan(item, cfg) {
   };
   if (igOnly) notes.push("Instagram only (#igonly)");
   else {
+    // Facebook carries the same title as TikTok (a title the reel already has for TikTok wins over the file name).
+    const socialTitle = cut((item.tiktok && typeof item.tiktok === "object" && item.tiktok.title) || title);
     if (nets.has("tiktok")) {
       if (text.length <= TIKTOK_MAX_CAPTION) {
         const given = item.tiktok && typeof item.tiktok === "object" ? item.tiktok : { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: ai };
-        regular.tiktokData = { ...given, title: cut(given.title || title) };
+        regular.tiktokData = { ...given, title: socialTitle };
         regular.networks.push("tiktok");
       } else notes.push("no TikTok: the caption is over 2,200 characters");
     }
-    if (nets.has("facebook")) { regular.facebookData = { type: "REEL", title }; regular.networks.push("facebook"); }
+    if (nets.has("facebook")) { regular.facebookData = { type: "REEL", title: socialTitle }; regular.networks.push("facebook"); }
     if (c.youtubeShorts) {
       const eligible = !!item.youtube || item.short === true;
       if (eligible && !named(item, /#no-?(?:youtube|yt)\b/i)) {

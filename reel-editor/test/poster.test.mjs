@@ -157,6 +157,7 @@ test("poster: the TikTok title is the file name, 90 characters at most, and one 
   const given = postPlan(item({ tiktok: { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: true, title: "Mine" } }), greg);
   assert.equal(given.regular.tiktokData.title, "Mine");
   assert.equal(given.regular.tiktokData.isAigc, true);
+  assert.deepEqual(given.regular.facebookData, { type: "REEL", title: "Mine" }, "Facebook keeps the same title as TikTok");
   const kit = postPlan(item(), posterConfig({ metricool: { networks: ["instagram", "tiktok"] } }));
   assert.equal(kit.regular.tiktokData.title, "Clip 1 - Two years later", "a kit's TikTok gets the title too");
   assert.equal(postPlan(item({ text: "x".repeat(2201) }), greg).regular.tiktokData, undefined);
