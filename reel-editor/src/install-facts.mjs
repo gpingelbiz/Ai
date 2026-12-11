@@ -21,7 +21,7 @@ export function installFacts({ studio = true, paths = null } = {}) {
     },
     install: [
       "Open the zip you downloaded. It unzips into a folder.",
-      "Double click Install Reels.app. If your Mac asks to allow something, say yes.",
+      "Double click Install Reels.app. If it asks to control Terminal or for the kit folder, allow it. Never change your security settings.",
       "If the app will not open, use the Terminal steps instead: open Terminal, type bash and a space, drag Install Reels.command into the window, then press Return.",
       "The install takes 20 to 40 minutes and about 2 GB. Leave your Mac on.",
       "When it finishes, the setup page opens in your browser.",
