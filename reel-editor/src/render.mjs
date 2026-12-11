@@ -60,14 +60,57 @@ export async function check(projectDir) {
   return { errors: errors.length, warnings };
 }
 
-export async function render(projectDir, output, { quality = "looks", fps } = {}) {
-  const bin = hyperframesBin();
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  const args = [...bin.slice(1), "render", projectDir, "-o", output, "-q", quality];
-  if (fps) args.push("-f", String(fps));
-  // GPU encoding on a Mac (VideoToolbox): same look, faster final encode. REEL_SW_ENCODE=1 keeps libx264.
-  if (process.platform === "darwin" && process.env.REEL_SW_ENCODE !== "1") args.push("--gpu");
-  await run(bin[0], args, { env: renderEnv() });
-  if (!fs.existsSync(output) || fs.statSync(output).size === 0) throw new Error(`render produced no file at ${output}`);
+/** Hidden folders a render writes into before its file is moved into place: `.render-tmp-<pid>-<ms>-<random>`. */
+export const RENDER_TMP = ".render-tmp-";
+const STALE_AFTER_MS = 24 * 3600 * 1000;
+
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+};
+
+/** A render folder a crashed run left behind: its process is gone, or it is a day old (a reused process number). Never one a live render is using. */
+function sweepStaleRenderFolders(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const m = name.match(/^\.render-tmp-(\d+)-(\d+)-/);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid || (alive(pid) && Date.now() - Number(m[2]) < STALE_AFTER_MS)) continue;
+    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+}
+
+/**
+ * Make `output` only from a finished file. `produce(file)` writes into a hidden folder beside `output` (same disk, so the
+ * move is one atomic rename and a folder watcher never sees a half-written file); the move happens only when it
+ * returned and left bytes behind. A render that fails, is killed or leaves nothing never touches the last good file at
+ * `output`, and its folder is removed either way. Two renders to one path each get their own folder; the last to finish wins.
+ */
+export async function keepLastGood(output, produce, { label = "render" } = {}) {
+  const dir = path.dirname(output);
+  fs.mkdirSync(dir, { recursive: true });
+  sweepStaleRenderFolders(dir);
+  const tmpDir = fs.mkdtempSync(path.join(dir, `${RENDER_TMP}${process.pid}-${Date.now()}-`));
+  const tmp = path.join(tmpDir, path.basename(output));
+  try {
+    await produce(tmp);
+    if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`${label} produced no file at ${output}`);
+    fs.renameSync(tmp, output);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
   return output;
+}
+
+/** `bin` is the renderer command as hyperframesBin() gives it (a command and any leading arguments); a test hands in a fake. */
+export async function render(projectDir, output, { quality = "looks", fps, bin = hyperframesBin() } = {}) {
+  const cmd = [].concat(bin);
+  return keepLastGood(output, async (tmp) => {
+    const args = [...cmd.slice(1), "render", projectDir, "-o", tmp, "-q", quality];
+    if (fps) args.push("-f", String(fps));
+    // GPU encoding on a Mac (VideoToolbox): same look, faster final encode. REEL_SW_ENCODE=1 keeps libx264.
+    if (process.platform === "darwin" && process.env.REEL_SW_ENCODE !== "1") args.push("--gpu");
+    await run(cmd[0], args, { env: renderEnv() });
+  });
 }
