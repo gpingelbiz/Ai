@@ -72,6 +72,7 @@ export const STUDIO_DEFAULTS = {
   health: { pingUrl: "" },
   metricool: { brand: "", blogId: "", networks: ["instagram"], connector: "" },
   publish: { mode: "schedule" },
+  autoPost: "off",
   hosting: { route: "tunnel", folder: "" },
   ai: { label: "auto", broll: "auto" },
   sandcastles: false,
@@ -84,6 +85,13 @@ export const STUDIO_DEFAULTS = {
 export const FORMATS = ["carousel", "static"];
 export const HOSTING_ROUTES = ["tunnel", "drive", "dropbox"];
 export const PUBLISH_MODES = ["schedule", "draft", "off"];
+export const AUTO_POST_MODES = ["off", "draft", "on"];
+/** What each Auto post choice says on the setup page, word for word. */
+export const AUTO_POST_LABELS = {
+  off: "Off. You drag each finished reel into Publish.",
+  draft: "Drafts. Each finished reel goes to Metricool as a draft for you to look at.",
+  on: "On. Each finished reel posts on its own.",
+};
 export const NETWORKS = ["instagram", "facebook", "linkedin", "threads", "tiktok"];
 
 const merge = (base, over) => {
@@ -133,6 +141,7 @@ export function checkStudio(config, { publishing = true } = {}) {
   if (!HOSTING_ROUTES.includes(c.hosting?.route)) out.push(`hosting.route is ${HOSTING_ROUTES.join(", ")}`);
   if (c.hosting?.route !== "tunnel" && !String(c.hosting?.folder || "").trim()) out.push(`hosting.folder: the ${c.hosting.route === "drive" ? "Google Drive" : "Dropbox"} folder the images go to`);
   if (!PUBLISH_MODES.includes(c.publish?.mode)) out.push(`publish.mode is ${PUBLISH_MODES.join(", ")}`);
+  if (!AUTO_POST_MODES.includes(c.autoPost)) out.push(`autoPost is ${AUTO_POST_MODES.join(", ")} (off: you drag each reel into Publish; draft: each finished reel goes to Metricool as a draft; on: each finished reel posts on its own)`);
   if (publishing && c.publish?.mode !== "off" && !String(c.metricool?.blogId || "").trim()) out.push("metricool.blogId is missing (run the installer again to pick the Metricool brand)");
   const nets = c.metricool?.networks || [];
   if (!nets.length || nets.some((n) => !NETWORKS.includes(n))) out.push(`metricool.networks lists where posts go: ${NETWORKS.join(", ")}`);
@@ -302,7 +311,7 @@ export function initStudio(dir, { config = {}, brandFrom = null } = {}) {
   const existing = fs.existsSync(paths.config) ? readJSON(paths.config) : {};
   // Defaults at creation are separate from runtime defaults: old configs with no trial key keep normal reels.
   const defaults = structuredClone(STUDIO_DEFAULTS);
-  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; }
+  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; }
   const next = merge(merge(defaults, existing), config);
   if (next.reels.rawIntake !== false) ensureDir(paths.rawReels);
   writeJSON(paths.config, { _how: "Your reels and posts settings. Edit and save; the next run uses them. Times are in timezone. Re-run the installer to change the Metricool brand or the image route.", ...next });

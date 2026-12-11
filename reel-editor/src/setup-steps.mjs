@@ -5,7 +5,7 @@ import readline from "node:readline";
 import { ReadStream, WriteStream } from "node:tty";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { initStudio, withDefaults, parseTime, hhmm, NETWORKS } from "./content-studio.mjs";
+import { initStudio, withDefaults, parseTime, hhmm, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
 import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
 import { KEY_NAMES, hasKey, saveKey, removeKey, validateCredential } from "./credentials.mjs";
 import { cloudflaredBin } from "./publish-folder.mjs";
@@ -128,12 +128,19 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
     {
       id: "schedule", title: "Posting and photo times", optional: false, skip: false,
       async check(state) {
-        const answer = { posting: config().publish.mode, slots: config().slots };
+        const answer = { posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost };
         return state.steps.schedule?.status === "done" ? done(answer) : needs("Choose whether to keep posting off or turn it on.", { answer });
       },
       async run(state, answer) {
-        if (!["off", "Turn on posting", "keep"].includes(answer.posting)) return needs("Choose Keep posting off or Turn on posting.");
         const changes = {};
+        if (answer.autoPost !== undefined) {
+          if (!AUTO_POST_MODES.includes(answer.autoPost)) return needs("Choose Off, Drafts or On for Auto post.");
+          if (answer.autoPost !== "off" && config().publish.mode === "off" && answer.posting !== "Turn on posting") return needs("Turn on posting first, then choose Drafts or On.");
+          if (answer.autoPost !== "off" && (state.steps.claude?.status !== "done" || state.steps.metricool?.status !== "done")) return needs("Check Claude and choose your Metricool brand before choosing Drafts or On.");
+          changes.autoPost = answer.autoPost;
+        }
+        if (answer.posting === undefined && answer.autoPost !== undefined) answer = { ...answer, posting: "keep" };
+        if (!["off", "Turn on posting", "keep"].includes(answer.posting)) return needs("Choose Keep posting off or Turn on posting.");
         if (answer.posting === "Turn on posting") {
           if (state.steps.claude?.status !== "done" || state.steps.metricool?.status !== "done") return needs("Check Claude and choose your Metricool brand before turning on posting.");
           changes.publish = { mode: "schedule" };
@@ -151,7 +158,7 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
           changes.slots = slots;
         }
         patch(changes);
-        return done({ posting: config().publish.mode, slots: config().slots });
+        return done({ posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost });
       },
     },
     ...Object.keys(KEY_NAMES).map((service) => ({
@@ -252,7 +259,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
     reload();
     const current = config();
     const photos = expand(path.isAbsolute(current.photos) || current.photos.startsWith("~/") ? current.photos : path.join(studioRoot, current.photos), home);
-    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret }) => ({ id, title, optional, skip, secret: !!secret, status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, slots: current.slots, photos, hosting: current.hosting };
+    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret }) => ({ id, title, optional, skip, secret: !!secret, status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting };
   };
   return {
     steps, stateFile, studioRoot, snapshot,

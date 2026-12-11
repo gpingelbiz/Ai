@@ -332,3 +332,89 @@ test("filing: the story clip made in a reel's folder goes with the reel and is n
   fs.writeFileSync(path.join(left, "caption.txt"), "Cap.");
   assert.deepEqual(scan({ root }).filter((i) => i.video), []);
 });
+
+// ---- Auto post (client kits): the marker the auto mover leaves, and the CLIENT REEL note ----
+
+function autoFolder({ marker = { mode: "draft" }, meta = { isAiGenerated: false, preflight: "ok" }, name = "Reel auto" } = {}) {
+  const root = tmp(), folder = path.join(root, name);
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "My reel.mp4"), "x"); old(path.join(folder, "My reel.mp4"));
+  fs.writeFileSync(path.join(folder, "caption.txt"), "A safe caption.");
+  if (meta) fs.writeFileSync(path.join(folder, ".reel.json"), JSON.stringify(meta));
+  if (marker) fs.writeFileSync(path.join(folder, ".auto-post.json"), JSON.stringify(marker));
+  return { root, folder, entry: name };
+}
+
+test("auto post: a client reel with the Drafts marker is a draft with an auto post reason; On posts like any clean reel", () => {
+  const f = autoFolder();
+  const draft = readItem(f.entry, { root: f.root, client: true });
+  assert.equal(draft.draft, true);
+  assert.match(draft.why, /auto post is set to Drafts/);
+  fs.writeFileSync(path.join(f.folder, ".auto-post.json"), JSON.stringify({ mode: "on" }));
+  const on = readItem(f.entry, { root: f.root, client: true });
+  assert.equal(on.draft, false);
+  assert.equal(on.why, "");
+});
+
+test("auto post: the marker is ignored off client studios, and a client reel without a marker is unchanged", () => {
+  const f = autoFolder();
+  const plain = autoFolder({ marker: null, name: "Reel plain" });
+  assert.equal(readItem(f.entry, { root: f.root }).draft, false, "Greg's Publish folder never reads the marker");
+  assert.equal(readItem(plain.entry, { root: plain.root, client: true }).draft, false);
+  const a = readItem(plain.entry, { root: plain.root }), b = readItem(plain.entry, { root: plain.root, client: false });
+  assert.deepEqual(a, b);
+  assert.equal(a.problem, undefined);
+});
+
+test("auto post: a missing .reel.json forces a draft even in On mode", () => {
+  const f = autoFolder({ marker: { mode: "on" }, meta: null });
+  const item = readItem(f.entry, { root: f.root, client: true });
+  assert.equal(item.draft, true);
+  assert.match(item.why, /check file is missing/);
+});
+
+test("auto post: a gate hold, a failed preflight and a failed master check each draft an On reel", () => {
+  const hold = autoFolder({ marker: { mode: "on" }, meta: { preflight: "ok", textcheck: { verdict: "hold", notes: ["gate-air: a long pause"] } } });
+  assert.equal(readItem(hold.entry, { root: hold.root, client: true }).draft, true);
+  const preflight = autoFolder({ marker: { mode: "on" }, meta: { preflight: "fail" } });
+  assert.equal(readItem(preflight.entry, { root: preflight.root, client: true }).draft, true);
+  const master = autoFolder({ marker: { mode: "on" } });
+  fs.writeFileSync(path.join(master.folder, "master-check.json"), JSON.stringify({ status: "fail", rules: [{ id: "loudness", ok: false, severity: "block" }] }));
+  const item = readItem(master.entry, { root: master.root, client: true });
+  assert.equal(item.draft, true);
+  assert.match(item.why, /master check failed/);
+});
+
+test("a CLIENT REEL - DO NOT POST note makes a folder a problem, for client and non client", () => {
+  const f = autoFolder({ marker: null });
+  fs.writeFileSync(path.join(f.folder, "CLIENT REEL - DO NOT POST.txt"), "Still working on it.");
+  for (const client of [true, false]) {
+    const item = readItem(f.entry, { root: f.root, client });
+    assert.match(item.problem, /CLIENT REEL - DO NOT POST/);
+    assert.equal(item.draft, undefined);
+  }
+});
+
+test("a loose video whose delivered folder has the CLIENT REEL note is a problem too", () => {
+  const root = tmp(), desk = tmp(), folder = path.join(desk, "2026-12-11 Reel 1");
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, "Dragged.mp4"), "same bytes"); fs.writeFileSync(path.join(folder, "caption.txt"), "A safe caption.");
+  fs.writeFileSync(path.join(root, "Dragged.mp4"), "same bytes"); old(path.join(root, "Dragged.mp4"));
+  assert.equal(readItem("Dragged.mp4", { root, sourceRoots: [desk], client: true }).draft, false);
+  fs.writeFileSync(path.join(folder, "CLIENT REEL - DO NOT POST.txt"), "Still working on it.");
+  for (const client of [true, false]) assert.match(readItem("Dragged.mp4", { root, sourceRoots: [desk], client }).problem, /CLIENT REEL/);
+});
+
+test("a YouTube folder with the CLIENT REEL note is a problem too, never a post", () => {
+  const root = tmp(), folder = path.join(root, "YouTube 1");
+  fs.mkdirSync(folder);
+  for (const f of ["Long video.mp4", "description.txt", "titles.txt"]) fs.writeFileSync(path.join(folder, f), "x");
+  old(path.join(folder, "Long video.mp4"));
+  fs.writeFileSync(path.join(folder, "CLIENT REEL - DO NOT POST.txt"), "Still working on it.");
+  for (const client of [true, false]) {
+    const item = readItem("YouTube 1", { root, client });
+    assert.match(item.problem, /CLIENT REEL - DO NOT POST/);
+    assert.equal(item.kind, undefined);
+    assert.equal(item.draft, undefined);
+  }
+});
