@@ -21,10 +21,11 @@ export const STUDIO_USAGE = `Your reels and posts (your folders and posting sett
   reel studio health [--studio <dir>]                                    check daily run, logins, failed posts and waiting reels
   reel studio status [--studio <dir>]                                    settings check, last posts, photo pool
   reel studio posts scan|make|wait|ready|serve|stop|done|fail|finish [--studio <dir>]
-  reel studio publish scan|slot|claim|serve|stop|done|fail|release [--studio <dir>]        commands for the Claude desktop publishing routine
+  reel studio publish scan|slot|claim|serve|info|trial|story|stop|done|fail|release [--studio <dir>]  commands for the Claude desktop publishing routine
   reel studio routine-receipt --nonce <n> --tasks '<json>' [--studio <dir>]  save the checked routine details
   reel studio verify-routines [--studio <dir>]                          check both routines are set up and have run
   reel studio verify-routines [--studio <dir>]                           check the saved routine details
+  reel studio refresh-routines [--studio <dir>]                         point the routines at the launcher and the current prompt
   reel studio heartbeat start|discover|done|fail <task> [reason] | check   record or check a routine run
   reel studio storage [--yes] [--studio <dir>]                          show storage use; --yes removes old finished work
   reel studio reels [--studio <dir>]                                     edit and schedule the clips in Raw Reels
@@ -177,6 +178,7 @@ export async function studioSupportCommand(cmd, rest, { loadModule = (file) => i
   const studio = loadStudio(named >= 0 ? rest[named + 1] : undefined);
   const args = named >= 0 ? rest : [...rest, "--studio", studio.paths.root];
   if (cmd === "routine-receipt") return (await loadModule("./studio-routine.mjs")).routineReceiptCommand(args);
+  if (cmd === "refresh-routines") return (await loadModule("./studio-routine.mjs")).refreshRoutines({ home: os.homedir(), studioRoot: studio.paths.root });
   if (cmd === "verify-routines") return (await loadModule("./studio-routine.mjs")).verifyRoutines(studio.paths.root);
   if (cmd === "heartbeat") return (await loadModule("./heartbeat.mjs")).heartbeatCommand(args);
   const { cleanupStorage, storageSummary } = await loadModule("./storage.mjs");
@@ -187,10 +189,10 @@ export async function studioSupportCommand(cmd, rest, { loadModule = (file) => i
 export async function studioCommand(args) {
   const [cmd, ...rest] = args;
   if (!cmd || cmd === "help" || cmd === "--help") return console.log(STUDIO_USAGE);
-  if (["routine-receipt", "verify-routines", "heartbeat", "storage"].includes(cmd)) {
+  if (["routine-receipt", "verify-routines", "refresh-routines", "heartbeat", "storage"].includes(cmd)) {
     const result = await studioSupportCommand(cmd, rest);
     // routine-receipt and heartbeat print their own line; the others print their result.
-    if (cmd === "verify-routines" || cmd === "storage") console.log(cmd === "storage" ? result.summary : JSON.stringify(result, null, 2));
+    if (cmd === "verify-routines" || cmd === "refresh-routines" || cmd === "storage") console.log(cmd === "storage" ? result.summary : JSON.stringify(result, null, 2));
     return;
   }
   if (cmd === "posts") return (await import("./studio-posts.mjs")).postsCommand(rest);
