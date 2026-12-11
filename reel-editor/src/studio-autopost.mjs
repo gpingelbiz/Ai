@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { studioPaths, studioDir, withDefaults, studioLog } from "./content-studio.mjs";
-import { AUTO_POST_MARKER, CLIENT_REEL_NOTE } from "./publish-folder.mjs";
+import { AUTO_POST_MARKER, CLIENT_REEL_NOTE, readItem } from "./publish-folder.mjs";
 import { publishClaims } from "./studio-publish.mjs";
 import { clientStatus, clientNotify } from "./client-status.mjs";
 import { ensureDir, readJSON as readStrict, writeJSON } from "./util.mjs";
@@ -21,6 +21,17 @@ const readJSON = (file, fallback) => { try { return readStrict(file); } catch (e
 
 export const AUTO_POST_JOBS = ["reel", "broll", "runway", "stitch", "long"];
 export const REMINDER_DAYS = 14;
+const STUCK_MINUTES = 10;
+
+// What the client reads when a reel stayed where it was. Plain words; each says what to do.
+const TEXT = {
+  metricool: "Auto post is waiting for Metricool setup. Open the setup page to finish it.",
+  already: "This reel was already sent once, so it stayed on your Desktop. Drag it into Publish if you want it posted again.",
+  duplicate: "This video is already in Publish or Made, so it stayed on your Desktop. Drag it into Publish if you want it posted again.",
+  claim: "This reel is being posted right now, so it stayed on your Desktop. Drag it into Publish later if you want it posted again.",
+  stuck: "Auto post stopped part way through this reel, so it stayed on your Desktop. Drag it into Publish yourself.",
+  failedBefore: "Auto post could not move this reel last time, so it stayed on your Desktop. Drag it into Publish yourself.",
+};
 const VIDEO = /\.(mp4|mov|m4v)$/i;
 const SKIP_VIDEO = /^(b-roll \d+|clip \d+ - cover|story-clip\.)/i;
 const clipNumber = (name) => name.match(/^(?:CHECK FAILED - )?Clip (\d+) - /i)?.[1] || null;
@@ -121,7 +132,13 @@ const clipFiles = (dir, k) => fs.readdirSync(dir).filter((f) => f.startsWith(`Cl
  */
 export function autoPostFolder({ folder, raw, mode, studio, env = process.env, now = new Date(), rename = fs.renameSync, notify = clientNotify } = {}) {
   const out = { moved: [], skipped: [], failed: [] };
-  const skip = (reason, name) => { out.skipped.push({ name: name || null, reason }); return out; };
+  const notices = [];
+  const skip = (reason, name, text) => { out.skipped.push({ name: name || null, reason }); if (text && !notices.includes(text)) notices.push(text); return out; };
+  // One STATUS line and one notification for everything a run left on the Desktop.
+  const tell = (paths, text, action) => {
+    clientStatus(paths, "autopost-skipped", text, now, { action });
+    notify("Reel stayed on your Desktop", text);
+  };
   if (env.REEL_CLIENT_MODE !== "1") return skip("not a client kit");
   if (!AUTO_POST_JOBS.includes(mode)) return skip(`${mode} does not move`);
   const paths = studioPaths(studio || studioDir(null, env));
@@ -130,6 +147,11 @@ export function autoPostFolder({ folder, raw, mode, studio, env = process.env, n
   try { config = withDefaults(readJSON(paths.config)); } catch { return skip("studio.json cannot be read"); }
   if (!["draft", "on"].includes(config.autoPost)) return skip("auto post is off");
   if (config.publish?.mode === "off") return skip("posting is off");
+  if (!String(config.metricool?.blogId || "").trim()) {
+    skip("Metricool is not set up");
+    tell(paths, TEXT.metricool, "Open the setup page and choose your Metricool brand.");
+    return out;
+  }
   folder = path.resolve(folder);
   if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) return skip("no delivery folder");
   if (insideDir(paths.root, folder)) return skip("the folder is already in the studio");
@@ -150,16 +172,23 @@ export function autoPostFolder({ folder, raw, mode, studio, env = process.env, n
   ensureDir(autopostDir(paths));
   for (const unit of units) {
     const ledger = path.join(autopostDir(paths), `${unit.key}.json`);
-    if (fs.existsSync(ledger)) { skip("already moved once", unit.name); continue; }
+    if (fs.existsSync(ledger)) {
+      const saved = readJSON(ledger, {});
+      const age = now.getTime() - (fs.statSync(ledger).mtimeMs || 0);
+      if (saved.state === "moving" && age > STUCK_MINUTES * 60000) skip("a move was left unfinished", unit.name, TEXT.stuck);
+      else if (saved.state === "failed") skip("already moved once", unit.name, TEXT.failedBefore);
+      else skip("already moved once", unit.name, TEXT.already);
+      continue;
+    }
     const videos = unit.clip ? [unit.video] : videosIn(folder);
     if (!videos.length) { skip("no video in the folder", unit.name); continue; }
-    if (videos.some((v) => known.has(`${v}|${fs.statSync(path.join(folder, v)).size}`))) { skip("the same video is already in Publish or Made", unit.name); continue; }
-    if (claims.some((c) => videos.includes(c.video) || c.entry === unit.name)) { skip("a posting claim names it", unit.name); continue; }
+    if (videos.some((v) => known.has(`${v}|${fs.statSync(path.join(folder, v)).size}`))) { skip("the same video is already in Publish or Made", unit.name, TEXT.duplicate); continue; }
+    if (claims.some((c) => videos.includes(c.video) || c.entry === unit.name)) { skip("a posting claim names it", unit.name, TEXT.claim); continue; }
 
     const dest = path.join(paths.publish, uniqueName(paths.publish, unit.name));
     const marker = { mode: config.autoPost, key: unit.key, movedAt: now.toISOString(), from: folder, raw: rawName };
     try { fs.writeFileSync(ledger, JSON.stringify({ ...marker, state: "moving", dest }, null, 2) + "\n", { flag: "wx" }); }
-    catch (e) { if (e.code === "EEXIST") { skip("already moved once", unit.name); continue; } throw e; }
+    catch (e) { if (e.code === "EEXIST") { skip("already moved once", unit.name, TEXT.already); continue; } throw e; }
 
     const markerFile = path.join(folder, AUTO_POST_MARKER);
     try {
@@ -167,7 +196,10 @@ export function autoPostFolder({ folder, raw, mode, studio, env = process.env, n
       if (unit.clip) moveClip(folder, clipFiles(folder, unit.clip), dest, marker, paths, rename);
       else { writeJSON(markerFile, marker); moveFolder(folder, dest, paths, rename); }
       writeJSON(ledger, { ...marker, state: "moved", dest });
-      out.moved.push({ name: path.basename(dest), dest });
+      // What will Publish do with it? A held or failed reel, or a text check hold, is saved as a draft whatever the setting.
+      let draft = true;
+      try { const item = readItem(path.basename(dest), { root: paths.publish, client: true, settle: 0 }); draft = !!(item && (item.draft || item.problem || item.waiting)); } catch {}
+      out.moved.push({ name: path.basename(dest), dest, draft });
       for (const v of videos) known.add(`${v}|${fs.statSync(path.join(dest, v)).size}`);
     } catch (e) {
       if (!unit.clip) fs.rmSync(markerFile, { force: true });
@@ -181,8 +213,11 @@ export function autoPostFolder({ folder, raw, mode, studio, env = process.env, n
   if (out.moved.length) {
     // The words "draft" and "check" would count as needs-action in the status; this line is good news, so say it plainly.
     const names = out.moved.map((m) => m.name).join(", ");
-    clientStatus(paths, "autopost", `Queued for Metricool: ${names}.`, now, { action: "All good" });
-    notify("Reel on its way", config.autoPost === "draft" ? `${names} goes to Metricool as a draft.` : `${names} goes out on its own.`);
+    const drafts = out.moved.filter((m) => m.draft).map((m) => m.name).join(", ");
+    const live = out.moved.filter((m) => !m.draft).map((m) => m.name).join(", ");
+    const draftWords = (who) => `${who} will be saved as a draft for you to look at.`;
+    clientStatus(paths, "autopost", `Queued for Metricool: ${names}.${drafts ? ` ${draftWords(drafts)}` : ""}`, now, { action: "All good" });
+    notify("Reel on its way", [live && `${live} goes out on its own.`, drafts && draftWords(drafts)].filter(Boolean).join(" "));
     if (config.autoPost === "draft") {
       try { fs.writeFileSync(path.join(autopostDir(paths), "started.json"), JSON.stringify({ at: now.toISOString() }) + "\n", { flag: "wx" }); } catch {}
     }
@@ -191,6 +226,7 @@ export function autoPostFolder({ folder, raw, mode, studio, env = process.env, n
     clientStatus(paths, "autopost", `Auto post could not move ${out.failed.map((f) => f.name).join(", ")}. Drag its folder into Publish yourself.`, now, { action: "Drag the reel folder into Publish." });
     notify("Reel not moved", `Drag ${out.failed[0].name} into Publish yourself.`);
   }
+  if (notices.length) tell(paths, notices.join(" "), "Drag the reel folder into Publish if you want it posted.");
   autoPostReminder(paths, config, now);
   return out;
 }

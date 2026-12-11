@@ -136,10 +136,15 @@ notify() { local t m; t=$(printf '%s%s' "${REEL_CLIENT:+$REEL_CLIENT: }" "$1" | 
 
 # Auto post (client kits only): the finished reel moves into the studio's Publish folder by itself when the studio's
 # autoPost setting says so. Greg's own Macs never set REEL_CLIENT_MODE, so they never get here. Never fails the job.
-autopost() { # delivered folder
+AUTOPOST_DEST=""
+autopost() { # delivered folder; sets AUTOPOST_DEST to where it went (the Publish folder) when it moved
+  AUTOPOST_DEST=""
   [ "${REEL_CLIENT_MODE:-0}" = 1 ] || return 0
   case "$MODE" in reel|broll|runway|stitch|long) ;; *) return 0;; esac
-  node "${REEL_AUTOPOST_SCRIPT:-$HERE/autopost.mjs}" --folder "$1" --raw "$FILE" --mode "$MODE" >> "$log" 2>&1 || true
+  local out
+  out="$(node "${REEL_AUTOPOST_SCRIPT:-$HERE/autopost.mjs}" --folder "$1" --raw "$FILE" --mode "$MODE" 2>>"$log")" || out=""
+  [ -z "$out" ] || echo "$(date '+%F %T') autopost $out" >> "$log"
+  AUTOPOST_DEST="$(printf '%s' "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const m=JSON.parse(s).moved||[];if(m.length)process.stdout.write(process.argv[1]==="long"?require("path").dirname(m[0].dest):m[0].dest)}catch(e){}})' "$MODE" 2>/dev/null)" || AUTOPOST_DEST=""
 }
 
 # Publish metadata next to a delivered reel (read by the Publish folder, src/publish-folder.mjs): whether the reel
@@ -427,6 +432,7 @@ if [ "$MODE" = long ]; then
   echo "$(date '+%F %T') done  $folder ($made clips)" >> "$log"
   notify "$label ready" "$made clip$([ "$made" = 1 ] || echo s) from $base"
   autopost "$folder"
+  [ -z "$AUTOPOST_DEST" ] || folder="$AUTOPOST_DEST"
   printf '{"ok":true,"input":"%s","output":"%s","name":"%s","clips":%s}\n' "$FILE" "$folder" "$name" "$made"
   exit 0
 fi
@@ -596,7 +602,10 @@ fi
 # Proof and receipt images stay in the drop folder next to their source clip.
 
 # A delivered reel (not a carousel) goes on to Publish when Auto post is set up.
-if [ "$MODE" != carousel ]; then autopost "$folder"; fi
+if [ "$MODE" != carousel ]; then
+  autopost "$folder"
+  [ -z "$AUTOPOST_DEST" ] || dest="$AUTOPOST_DEST/$(basename "$dest")"
+fi
 
 if [ "$MODE" = carousel ]; then deliver_caption; fi
 printf '{"ok":true,"input":"%s","output":"%s","name":"%s","hook":"%s"}\n' "$FILE" "$dest" "$name" "$hook"

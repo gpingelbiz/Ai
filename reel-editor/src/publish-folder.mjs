@@ -177,6 +177,9 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
     dir = full;
     const files = fs.readdirSync(full).filter((f) => !f.startsWith("."));
     // A folder `reel youtube` delivered posts as a YouTube video (Greg 2026-11-29), never as an Instagram reel.
+    noted = files.some((f) => f.toLowerCase() === CLIENT_REEL_NOTE.toLowerCase());
+    // The note wins over every kind of folder, a YouTube one included.
+    if (noted) return { entry, dir, video: null, problem: `${CLIENT_REEL_NOTE}: this reel is not to be posted` };
     if (!client && isYouTubeFolder(files)) return readYouTubeItem(entry, full, files, { root, now, settle });
     const videos = files.filter((f) => VIDEO.test(f) && !SKIP_VIDEO.test(f)).sort().map((f) => path.join(full, f));
     // Failed clips stay in a shared Clips folder without holding up its other videos.
@@ -185,7 +188,6 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
     const prefix = video && clipPrefix(video);
     const cap = files.find((f) => prefix && f === `${prefix} - caption.txt`) || files.find((f) => /^caption\.txt$/i.test(f)) || files.find((f) => /caption.*\.txt$/i.test(f));
     captionFile = cap ? path.join(full, cap) : null;
-    noted = files.some((f) => f.toLowerCase() === CLIENT_REEL_NOTE.toLowerCase());
   } else if (VIDEO.test(entry)) {
     video = full;
     const sidecarRoot = path.dirname(full);

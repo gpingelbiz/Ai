@@ -404,3 +404,17 @@ test("a loose video whose delivered folder has the CLIENT REEL note is a problem
   fs.writeFileSync(path.join(folder, "CLIENT REEL - DO NOT POST.txt"), "Still working on it.");
   for (const client of [true, false]) assert.match(readItem("Dragged.mp4", { root, sourceRoots: [desk], client }).problem, /CLIENT REEL/);
 });
+
+test("a YouTube folder with the CLIENT REEL note is a problem too, never a post", () => {
+  const root = tmp(), folder = path.join(root, "YouTube 1");
+  fs.mkdirSync(folder);
+  for (const f of ["Long video.mp4", "description.txt", "titles.txt"]) fs.writeFileSync(path.join(folder, f), "x");
+  old(path.join(folder, "Long video.mp4"));
+  fs.writeFileSync(path.join(folder, "CLIENT REEL - DO NOT POST.txt"), "Still working on it.");
+  for (const client of [true, false]) {
+    const item = readItem("YouTube 1", { root, client });
+    assert.match(item.problem, /CLIENT REEL - DO NOT POST/);
+    assert.equal(item.kind, undefined);
+    assert.equal(item.draft, undefined);
+  }
+});

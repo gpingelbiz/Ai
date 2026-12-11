@@ -49,7 +49,7 @@ if (cmd === "clips") {
   const fake = path.join(home, "fake-autopost.mjs");
   fs.writeFileSync(fake, `import fs from "node:fs"; fs.appendFileSync(${JSON.stringify(calls)}, process.argv.slice(2).join(" ") + "\\n");\n`);
   const studio = path.join(home, "Content Studio");
-  const paths = initStudio(studio, { config: { client: "Test Client", autoPost, publish: { mode: "schedule" } } });
+  const paths = initStudio(studio, { config: { client: "Test Client", autoPost, publish: { mode: "schedule" }, metricool: { brand: "Test", blogId: "123", networks: ["instagram"] } } });
   const done = path.join(home, "Reels", "done"), rawDir = path.join(home, "Reels", "raw");
   fs.mkdirSync(rawDir, { recursive: true });
   const env = {
@@ -128,4 +128,16 @@ test("client mode with Auto post off leaves the reel where it is", (t) => {
   f.run("reel", "take.mov", { REEL_CLIENT_MODE: "1" });
   assert.deepEqual(f.inPublish(), []);
   assert.equal(f.inDone().length, 1);
+});
+
+test("the final JSON line names the Publish path when Auto post moved the reel, and the Desktop path when it did not", (t) => {
+  const f = setup(t);
+  const json = (r) => JSON.parse(r.stdout.trim().split("\n").at(-1));
+  const moved = json(f.run("reel", "take.mov", { REEL_CLIENT_MODE: "1" }));
+  assert.ok(moved.output.startsWith(f.paths.publish), moved.output);
+  assert.ok(fs.existsSync(moved.output), "the printed video exists");
+  const long = json(f.run("long", "talk.mov", { REEL_CLIENT_MODE: "1" }));
+  assert.equal(long.output, f.paths.publish);
+  const stayed = json(f.run("reel", "greg.mov", { REEL_AUTOPOST_SCRIPT: f.fake }));
+  assert.ok(stayed.output.includes(path.join("Reels", "done")), stayed.output);
 });

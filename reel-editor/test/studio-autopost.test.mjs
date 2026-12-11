@@ -14,7 +14,7 @@ function setup(t, autoPost = "draft") {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "autopost-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const root = path.join(home, "Content Studio");
-  const paths = initStudio(root, { config: { client: "Test Client", autoPost, publish: { mode: "schedule" } } });
+  const paths = initStudio(root, { config: { client: "Test Client", autoPost, publish: { mode: "schedule" }, metricool: { brand: "Test", blogId: "123", networks: ["instagram"] } } });
   const done = path.join(home, "Reels", "done");
   fs.mkdirSync(done, { recursive: true });
   const notes = [];
@@ -159,7 +159,9 @@ test("the queued STATUS line is not needs-action, in Drafts or On", (t) => {
     assert.match(f.status(), /autopost: Queued for Metricool: Reel 1\./);
     const status = JSON.parse(fs.readFileSync(path.join(f.paths.state, "status", "posting.json"), "utf8"));
     assert.equal(status.autopost.action, "All good");
-    assert.doesNotMatch(status.autopost.message, /draft|check|wait|fail|needs|held|hold/i);
+    // A clean reel in On says nothing about drafts; in Drafts it says it will be saved as one.
+    if (mode === "on") assert.doesNotMatch(status.autopost.message, /draft|check|wait|fail|needs|held|hold/i);
+    else assert.match(status.autopost.message, /will be saved as a draft for you to look at/);
   }
 });
 
@@ -192,4 +194,85 @@ test("day 14 of Drafts adds a reminder line, once a day, and never switches the 
   assert.equal(autoPostReminder(f.paths, config, new Date("2026-12-16T13:00:00Z")), true);
   assert.equal(autoPostReminder(f.paths, { ...config, autoPost: "on" }, new Date("2027-01-30T00:00:00Z")), false);
   assert.equal(JSON.parse(fs.readFileSync(f.paths.config, "utf8")).autoPost, "draft");
+});
+
+const setConfig = (f, change) => fs.writeFileSync(f.paths.config, JSON.stringify({ ...JSON.parse(fs.readFileSync(f.paths.config, "utf8")), ...change }));
+const lastStatus = (f, job) => JSON.parse(fs.readFileSync(path.join(f.paths.state, "status", "posting.json"), "utf8"))[job];
+
+test("without a Metricool brand nothing moves; one status line and one notification say to finish setup", (t) => {
+  const f = setup(t), dir = f.reel("Reel 1");
+  setConfig(f, { metricool: { brand: "", blogId: "", networks: ["instagram"] } });
+  const r = f.run({ folder: dir, raw: f.raw("t.mov"), mode: "reel" });
+  assert.equal(r.moved.length, 0);
+  assert.ok(fs.existsSync(dir));
+  assert.equal(f.publish().length, 0);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].message, /Auto post is waiting for Metricool setup\. Open the setup page to finish it\./);
+  assert.match(f.status(), /Auto post is waiting for Metricool setup/);
+  assert.equal(fs.existsSync(path.join(f.paths.state, "autopost")), false, "no ledger is written, so the reel moves once setup is done");
+  setConfig(f, { metricool: { brand: "T", blogId: "9", networks: ["instagram"] } });
+  assert.equal(f.run({ folder: dir, raw: f.raw("t.mov"), mode: "reel" }).moved.length, 1);
+});
+
+test("every skip except #hold and the CLIENT REEL note tells the client in plain words", (t) => {
+  // already sent once
+  let f = setup(t);
+  f.run({ folder: f.reel("Reel 1", { bytes: "one" }), raw: f.raw("t.mov"), mode: "reel" });
+  f.notes.length = 0;
+  const again = f.reel("Reel 2", { video: "Other.mp4", bytes: "two" });
+  f.run({ folder: again, raw: f.raw("t copy.mov"), mode: "reel" });
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].message, /already sent once, so it stayed on your Desktop\. Drag it into Publish if you want it posted again\./);
+  assert.match(f.status(), /already sent once/);
+  assert.doesNotMatch(f.notes[0].message, /\bYo\b| - /);
+  // same video already in Publish
+  f = setup(t);
+  fs.writeFileSync(path.join(f.paths.publish, "Same.mp4"), "same");
+  f.run({ folder: f.reel("Reel 1", { video: "Same.mp4", bytes: "same" }), raw: f.raw("t.mov"), mode: "reel" });
+  assert.match(f.notes[0].message, /already in Publish or Made, so it stayed on your Desktop/);
+  // a claim
+  f = setup(t);
+  const ledger = path.join(f.paths.publish, "ledger"); fs.mkdirSync(ledger, { recursive: true });
+  const id = "b".repeat(32);
+  fs.writeFileSync(path.join(ledger, `${id}.claim.json`), JSON.stringify({ id, owner: "run", entry: "Other", video: "My reel.mp4", state: "awaiting-receipt" }));
+  f.run({ folder: f.reel("Reel 1"), raw: f.raw("t.mov"), mode: "reel" });
+  assert.match(f.notes[0].message, /being posted right now/);
+  // intended skips stay quiet
+  f = setup(t);
+  f.run({ folder: f.reel("Reel 1"), raw: f.raw("take #hold.mov"), mode: "reel" });
+  assert.equal(f.notes.length, 0);
+});
+
+test("a move left in 'moving' for more than ten minutes gets its own line; a fresh one does not", (t) => {
+  const f = setup(t), dir = f.reel("Reel 1"), raw = f.raw("t.mov");
+  const ledger = path.join(f.paths.state, "autopost"); fs.mkdirSync(ledger, { recursive: true });
+  const file = path.join(ledger, `${rawKey(raw)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ state: "moving" }));
+  const old = new Date(Date.now() - 30 * 60000); fs.utimesSync(file, old, old);
+  const r = f.run({ folder: dir, raw, mode: "reel" });
+  assert.equal(r.moved.length, 0);
+  assert.match(f.notes[0].message, /stopped part way through this reel.*Drag it into Publish yourself\./);
+  assert.match(f.status(), /stopped part way/);
+  fs.writeFileSync(file, JSON.stringify({ state: "failed" })); f.notes.length = 0;
+  f.run({ folder: dir, raw, mode: "reel" });
+  assert.match(f.notes[0].message, /could not move this reel last time/);
+});
+
+test("a held, check failed or text check hold reel is described as a draft, even in On", (t) => {
+  const f = setup(t, "on");
+  const clean = f.reel("Reel 1", { video: "Clean.mp4", bytes: "clean" });
+  f.run({ folder: clean, raw: f.raw("a.mov", "raw a"), mode: "reel" });
+  assert.match(f.notes.at(-1).message, /Reel 1 goes out on its own\./);
+  assert.doesNotMatch(f.status(), /draft/);
+  const failed = f.reel("Reel 2", { video: "CHECK FAILED - Bad.mp4", bytes: "bad" });
+  f.run({ folder: failed, raw: f.raw("b.mov", "raw b"), mode: "reel" });
+  assert.match(f.notes.at(-1).message, /Reel 2 will be saved as a draft for you to look at\./);
+  assert.doesNotMatch(f.notes.at(-1).message, /on its own/);
+  assert.match(f.status(), /Reel 2 will be saved as a draft/);
+  assert.equal(lastStatus(f, "autopost").action, "All good");
+  const held = f.reel("Reel 3", { video: "Held.mp4", bytes: "held" });
+  fs.writeFileSync(path.join(held, ".reel.json"), JSON.stringify({ preflight: "ok", textcheck: { verdict: "hold", notes: ["gate-air: a pause"] } }));
+  fs.writeFileSync(path.join(held, "Why it's held.txt"), "a long pause");
+  f.run({ folder: held, raw: f.raw("c.mov", "raw c"), mode: "reel" });
+  assert.match(f.notes.at(-1).message, /Reel 3 will be saved as a draft/);
 });
