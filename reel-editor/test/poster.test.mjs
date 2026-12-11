@@ -246,3 +246,51 @@ test("poster: postInfo builds the createScheduledPost body", () => {
   assert.equal(info.draft, false);
   assert.equal(info.tiktokData.title, "Clip 1 - Two years later");
 });
+
+test("poster: a rejection about a short title drops TikTok, not YouTube; two names drop the first named", () => {
+  const plan = postPlan(item({ youtube: { title: "T", type: "short" } }), greg);
+  assert.equal(dropNetwork(plan.regular, "TikTok title is too short").dropped, "tiktok");
+  assert.equal(dropNetwork(plan.regular, "Shorts are not allowed here"), null, "a bare 'short' names no network");
+  assert.equal(dropNetwork(plan.regular, "LinkedIn and TikTok rejected the video").dropped, "linkedin");
+  assert.equal(dropNetwork(plan.regular, "TikTok and LinkedIn rejected the video").dropped, "tiktok");
+  assert.equal(dropNetwork(plan.regular, "YT category invalid").dropped, "youtube");
+});
+
+test("poster: threads is allowed in the studio's networks and the plan ignores it", () => {
+  const conf = { client: "x", metricool: { networks: ["instagram", "threads"] } };
+  assert.deepEqual(checkPoster(conf), []);
+  const plan = postPlan(item(), posterConfig(conf));
+  assert.deepEqual(plan.regular.providers, [{ network: "instagram" }]);
+});
+
+test("poster: titles are cut on whole characters, never through an emoji", () => {
+  const hook = "h".repeat(89);
+  assert.equal(tiktokTitle(`/a/${hook}😀tail.mp4`), `${hook}😀`);
+  const plan = postPlan(item({ video: `/a/${hook}😀tail.mp4` }), greg);
+  assert.equal(plan.regular.tiktokData.title, `${hook}😀`);
+  assert.equal(plan.regular.facebookData.title, `${hook}😀`);
+  assert.equal(postPlan(item({ tiktok: { title: `${hook}😀😀` } }), greg).regular.tiktokData.title, `${hook}😀`);
+});
+
+test("poster: daysAhead is exactly that many days", () => {
+  const cfg = { ...greg, daysAhead: 2, reelsPerDay: 1, reelHours: ["13:00"] };
+  const full = [reel("2026-12-14", 13), reel("2026-12-15", 13)];
+  assert.equal(reelGridSlot({ now: NOW, scheduled: full, cfg }), null, "2 days checked, both full");
+  assert.equal(reelGridSlot({ now: NOW, scheduled: [full[0]], cfg }).day, "2026-12-15");
+  const tr = { ...greg, daysAhead: 2, trialHours: ["07:00"], trialsPerDay: 1 };
+  const t = trialGridSlot({ now: NOW, scheduled: [{ day: "2026-12-15", hour: 7, minute: 0, type: "TRIAL_REEL" }, { day: "2026-12-16", hour: 7, minute: 0, type: "TRIAL_REEL" }], from: "2026-12-14", cfg: tr });
+  assert.deepEqual([t.day, t.full], ["2026-12-17", true], "window is 15th and 16th; the day after it is 17th");
+  const yt = youtubeSlot({ now: NOW, scheduled: [{ day: "2026-12-14", hour: 14, minute: 0, type: "YOUTUBE" }, { day: "2026-12-15", hour: 14, minute: 0, type: "YOUTUBE" }], cfg: { ...greg, daysAhead: 2 } });
+  assert.equal(yt, null);
+  assert.equal(greg.daysAhead, 21);
+});
+
+test("poster: a time inside the spring-forward gap moves to the first valid time after it", () => {
+  const w = wallTime("America/Chicago", "2027-03-14", 2, 30);
+  assert.deepEqual([w.day, w.hour, w.minute, w.offset], ["2027-03-14", 3, 0, "-05:00"]);
+  assert.equal(w.date, "2027-03-14T03:00:00-05:00");
+  assert.equal(w.utc, Date.parse("2027-03-14T08:00:00Z"));
+  assert.equal(wallTime("America/Chicago", "2027-03-14", 3, 0).date, "2027-03-14T03:00:00-05:00");
+  assert.equal(wallTime("America/Chicago", "2027-03-14", 1, 59).date, "2027-03-14T01:59:00-06:00");
+  assert.equal(wallTime("America/Phoenix", "2027-03-14", 2, 30).date, "2027-03-14T02:30:00-07:00");
+});

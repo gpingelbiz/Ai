@@ -50,10 +50,11 @@ export const PROFILES = {
   },
 };
 
-const NETWORKS = ["instagram", "tiktok", "facebook", "linkedin", "youtube"];
+const NETWORKS = ["instagram", "tiktok", "facebook", "linkedin", "youtube", "threads"]; // threads is allowed in a studio.json; the poster makes no Threads post yet
 const MIN_LEAD_MS = 2 * 3600000;
 const TIKTOK_MAX_CAPTION = 2200;
 const TITLE_MAX = 90;
+const cut = (s, n = TITLE_MAX) => [...String(s)].slice(0, n).join("");
 
 const merge = (base, over) => {
   if (Array.isArray(base) || Array.isArray(over)) return over ?? base;
@@ -136,6 +137,15 @@ export function wallTime(tz, day, hour, minute = 0) {
   let utc = guess - off * 60000;
   const again = zoneOffsetMinutes(tz, utc);
   if (again !== off) { off = again; utc = guess - off * 60000; }
+  if (zoneOffsetMinutes(tz, utc) !== off) {
+    // The clocks skip this time (spring forward): use the first valid time after the gap.
+    let t = guess - zoneOffsetMinutes(tz, guess - 86400000) * 60000;
+    off = zoneOffsetMinutes(tz, t);
+    while (zoneOffsetMinutes(tz, t - 60000) === off) t -= 60000;
+    utc = t;
+    const g = new Date(utc + off * 60000);
+    day = g.toISOString().slice(0, 10); hour = g.getUTCHours(); minute = g.getUTCMinutes();
+  }
   const hh = String(hour).padStart(2, "0"), mm = String(minute).padStart(2, "0");
   const dateTime = `${day}T${hh}:${mm}:00`;
   const offset = fmtOffset(off);
@@ -178,7 +188,7 @@ export function reelGridSlot({ now = new Date(), tz, scheduled = [], posts = [],
     return s ? finish(s.day, s.hour, 0) : null;
   }
   const { day: today } = zonedNow(zone, now);
-  for (let k = 0; k <= c.daysAhead; k++) {
+  for (let k = 0; k < c.daysAhead; k++) {
     const day = addDays(today, k);
     const rows = onDay(scheduled, day).filter((p) => p.type === "REEL");
     if (rows.filter((p) => !p.draft).length >= c.reelsPerDay) continue;
@@ -213,7 +223,7 @@ export function trialGridSlot({ now = new Date(), tz, scheduled = [], posts = []
   const first = c.trialNextDay ? addDays(from || today, 1) : (from || today);
   const cap = c.trialsPerDay == null ? grid.length : Math.min(c.trialsPerDay, grid.length);
   const usable = grid.filter((t) => !never.has(t.h));
-  for (let k = 0; k <= c.daysAhead; k++) {
+  for (let k = 0; k < c.daysAhead; k++) {
     const day = addDays(first, k);
     const rows = onDay(scheduled, day).filter((p) => p.type === "TRIAL_REEL");
     if (rows.filter((p) => !p.draft).length >= cap) continue;
@@ -224,7 +234,7 @@ export function trialGridSlot({ now = new Date(), tz, scheduled = [], posts = []
       return done(day, t.h, t.m);
     }
   }
-  return usable.length ? done(addDays(first, c.daysAhead + 1), usable[0].h, usable[0].m, { full: true }) : null;
+  return usable.length ? done(addDays(first, c.daysAhead), usable[0].h, usable[0].m, { full: true }) : null;
 }
 
 /** The long YouTube slot: youtubeHour (Greg: 14:00), one non-draft long video a day. null when long YouTube is off. */
@@ -234,7 +244,7 @@ export function youtubeSlot({ now = new Date(), tz, scheduled = [], cfg } = {}) 
   const t = c.youtubeHour == null ? null : parseTime(c.youtubeHour);
   if (!t) return null;
   const { day: today } = zonedNow(zone, now);
-  for (let k = 0; k <= c.daysAhead; k++) {
+  for (let k = 0; k < c.daysAhead; k++) {
     const day = addDays(today, k);
     if (onDay(scheduled, day).some((p) => p.type === "YOUTUBE" && !p.draft)) continue;
     const s = wallTime(zone, day, t.h, t.m);
@@ -251,7 +261,7 @@ const named = (item, re) => nameList(item).some((n) => re.test(n));
 
 /** The TikTok title: the video's file name without its extension, 90 characters at most. */
 export function tiktokTitle(video = "") {
-  return path.basename(String(video)).replace(/\.(mp4|mov|m4v)$/i, "").trim().slice(0, TITLE_MAX);
+  return cut(path.basename(String(video)).replace(/\.(mp4|mov|m4v)$/i, "").trim());
 }
 
 /**
@@ -282,7 +292,7 @@ export function postPlan(item, cfg) {
     if (nets.has("tiktok")) {
       if (text.length <= TIKTOK_MAX_CAPTION) {
         const given = item.tiktok && typeof item.tiktok === "object" ? item.tiktok : { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: ai };
-        regular.tiktokData = { ...given, title: String(given.title || title).slice(0, TITLE_MAX) };
+        regular.tiktokData = { ...given, title: cut(given.title || title) };
         regular.networks.push("tiktok");
       } else notes.push("no TikTok: the caption is over 2,200 characters");
     }
@@ -329,24 +339,27 @@ export function postPlan(item, cfg) {
   return { title, igOnly, regular, trial, story, dropOrder, notes };
 }
 
-const ERROR_NAMES = { youtube: /youtube|shorts?\b/i, tiktok: /tik\s?tok/i, facebook: /facebook/i, linkedin: /linked\s?in/i };
+const ERROR_NAMES = { youtube: /youtube|\byt\b/i, tiktok: /tik\s?tok/i, facebook: /facebook/i, linkedin: /linked\s?in/i };
 const DATA_KEY = { youtube: "youtubeData", tiktok: "tiktokData", facebook: "facebookData", linkedin: "linkedinData" };
 
 /**
  * Metricool rejected the post. Drop only the network the error names, once: returns {part, dropped} with that
  * network gone, or null when the error names none of them or it was already dropped (the caller then tries
- * Instagram only with instagramOnly()). `already` lists networks dropped earlier for this post.
+ * Instagram only with instagramOnly()). When the error names more than one, the one named first goes.
+ * `already` lists networks dropped earlier for this post.
  */
 export function dropNetwork(part, error, already = []) {
   const message = String(error?.message ?? error ?? "");
-  for (const net of ["youtube", "tiktok", "facebook", "linkedin"]) {
-    if (!ERROR_NAMES[net].test(message) || !part.networks.includes(net) || already.includes(net)) continue;
-    const next = { ...part, networks: part.networks.filter((n) => n !== net) };
-    delete next[DATA_KEY[net]];
-    next.providers = next.networks.map((network) => ({ network }));
-    return { part: next, dropped: net };
-  }
-  return null;
+  const named = Object.keys(ERROR_NAMES)
+    .map((net) => ({ net, at: message.search(ERROR_NAMES[net]) }))
+    .filter((x) => x.at >= 0 && part.networks.includes(x.net) && !already.includes(x.net))
+    .sort((a, b) => a.at - b.at);
+  if (!named.length) return null;
+  const net = named[0].net;
+  const next = { ...part, networks: part.networks.filter((n) => n !== net) };
+  delete next[DATA_KEY[net]];
+  next.providers = next.networks.map((network) => ({ network }));
+  return { part: next, dropped: net };
 }
 
 /** The last resort: the same post on Instagram only. */
