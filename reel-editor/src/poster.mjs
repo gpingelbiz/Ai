@@ -50,7 +50,7 @@ export const PROFILES = {
   },
 };
 
-const NETWORKS = ["instagram", "tiktok", "facebook", "linkedin", "youtube", "threads"]; // threads is allowed in a studio.json; the poster makes no Threads post yet
+const NETWORKS = ["instagram", "tiktok", "facebook", "linkedin", "youtube", "threads"]; // threads is allowed in a studio.json; it rides along on the regular post with no data block
 const MIN_LEAD_MS = 2 * 3600000;
 const TIKTOK_MAX_CAPTION = 2200;
 const TITLE_MAX = 90;
@@ -289,14 +289,16 @@ export function postPlan(item, cfg) {
   };
   if (igOnly) notes.push("Instagram only (#igonly)");
   else {
+    // Facebook carries the same title as TikTok (a title the reel already has for TikTok wins over the file name).
+    const socialTitle = cut((item.tiktok && typeof item.tiktok === "object" && item.tiktok.title) || title);
     if (nets.has("tiktok")) {
       if (text.length <= TIKTOK_MAX_CAPTION) {
         const given = item.tiktok && typeof item.tiktok === "object" ? item.tiktok : { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: ai };
-        regular.tiktokData = { ...given, title: cut(given.title || title) };
+        regular.tiktokData = { ...given, title: socialTitle };
         regular.networks.push("tiktok");
       } else notes.push("no TikTok: the caption is over 2,200 characters");
     }
-    if (nets.has("facebook")) { regular.facebookData = { type: "REEL", title }; regular.networks.push("facebook"); }
+    if (nets.has("facebook")) { regular.facebookData = { type: "REEL", title: socialTitle }; regular.networks.push("facebook"); }
     if (c.youtubeShorts) {
       const eligible = !!item.youtube || item.short === true;
       if (eligible && !named(item, /#no-?(?:youtube|yt)\b/i)) {
@@ -305,6 +307,8 @@ export function postPlan(item, cfg) {
       } else if (!eligible) notes.push("no YouTube Short: the reel is not eligible");
     }
     if (nets.has("linkedin")) { regular.linkedinData = item.linkedin || { previewIncluded: true, type: "POST" }; regular.networks.push("linkedin"); }
+    // Threads goes along with no data block of its own (as kit reels send it today).
+    if (nets.has("threads")) regular.networks.push("threads");
   }
   regular.providers = regular.networks.map((network) => ({ network }));
 
@@ -335,12 +339,12 @@ export function postPlan(item, cfg) {
       };
     }
   }
-  const dropOrder = ["youtube", "tiktok", "facebook", "linkedin"].filter((n) => regular.networks.includes(n));
+  const dropOrder = ["youtube", "tiktok", "facebook", "linkedin", "threads"].filter((n) => regular.networks.includes(n));
   return { title, igOnly, regular, trial, story, dropOrder, notes };
 }
 
-const ERROR_NAMES = { youtube: /youtube|\byt\b/i, tiktok: /tik\s?tok/i, facebook: /facebook/i, linkedin: /linked\s?in/i };
-const DATA_KEY = { youtube: "youtubeData", tiktok: "tiktokData", facebook: "facebookData", linkedin: "linkedinData" };
+const ERROR_NAMES = { youtube: /youtube|\byt\b/i, tiktok: /tik\s?tok/i, facebook: /facebook/i, linkedin: /linked\s?in/i, threads: /\bthreads\b/i };
+const DATA_KEY = { youtube: "youtubeData", tiktok: "tiktokData", facebook: "facebookData", linkedin: "linkedinData", threads: "threadsData" };
 
 /**
  * Metricool rejected the post. Drop only the network the error names, once: returns {part, dropped} with that

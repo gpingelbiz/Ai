@@ -65,7 +65,8 @@ test("done preserves the draft gate even without a draft argument", (t) => {
 test("slots enforce regular day and two hours, include local daily slots, trial is independent", (t) => {
   const s = fixture(t, { slots: [{ time: "10:00", format: "static" }] });
   const input = { taken: ["2026-11-08"], busy: { "2026-11-09": [12] }, bestByDay: { "2026-11-09": [10, 12, 14] } };
-  assert.deepEqual(publishSlot(s, input, { now }), { day: "2026-11-09", hour: 14 });
+  const slot = publishSlot(s, input, { now });
+  assert.deepEqual([slot.day, slot.hour, slot.minute], ["2026-11-09", 14, 0]);
   const trial = publishSlot(s, { ...input, trialCopy: true, notBefore: "2026-11-08" }, { now });
   assert.equal(trial.day, "2026-11-08");
 });

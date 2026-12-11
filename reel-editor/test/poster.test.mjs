@@ -157,6 +157,7 @@ test("poster: the TikTok title is the file name, 90 characters at most, and one 
   const given = postPlan(item({ tiktok: { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: true, title: "Mine" } }), greg);
   assert.equal(given.regular.tiktokData.title, "Mine");
   assert.equal(given.regular.tiktokData.isAigc, true);
+  assert.deepEqual(given.regular.facebookData, { type: "REEL", title: "Mine" }, "Facebook keeps the same title as TikTok");
   const kit = postPlan(item(), posterConfig({ metricool: { networks: ["instagram", "tiktok"] } }));
   assert.equal(kit.regular.tiktokData.title, "Clip 1 - Two years later", "a kit's TikTok gets the title too");
   assert.equal(postPlan(item({ text: "x".repeat(2201) }), greg).regular.tiktokData, undefined);
@@ -256,11 +257,15 @@ test("poster: a rejection about a short title drops TikTok, not YouTube; two nam
   assert.equal(dropNetwork(plan.regular, "YT category invalid").dropped, "youtube");
 });
 
-test("poster: threads is allowed in the studio's networks and the plan ignores it", () => {
+test("poster: threads is allowed in the studio's networks and rides along on the regular post with no data block", () => {
   const conf = { client: "x", metricool: { networks: ["instagram", "threads"] } };
   assert.deepEqual(checkPoster(conf), []);
   const plan = postPlan(item(), posterConfig(conf));
-  assert.deepEqual(plan.regular.providers, [{ network: "instagram" }]);
+  assert.deepEqual(plan.regular.providers, [{ network: "instagram" }, { network: "threads" }]);
+  assert.equal(plan.regular.threadsData, undefined);
+  assert.deepEqual(plan.dropOrder, ["threads"]);
+  assert.deepEqual(postPlan(item({ entry: "a #igonly" }), posterConfig(conf)).regular.providers, [{ network: "instagram" }]);
+  assert.equal(dropNetwork(plan.regular, "Threads is not connected").dropped, "threads");
 });
 
 test("poster: titles are cut on whole characters, never through an emoji", () => {

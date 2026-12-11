@@ -311,7 +311,7 @@ export function initStudio(dir, { config = {}, brandFrom = null } = {}) {
   const existing = fs.existsSync(paths.config) ? readJSON(paths.config) : {};
   // Defaults at creation are separate from runtime defaults: old configs with no trial key keep normal reels.
   const defaults = structuredClone(STUDIO_DEFAULTS);
-  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; }
+  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; defaults.poster = { storyClip: true }; }
   const next = merge(merge(defaults, existing), config);
   if (next.reels.rawIntake !== false) ensureDir(paths.rawReels);
   writeJSON(paths.config, { _how: "Your reels and posts settings. Edit and save; the next run uses them. Times are in timezone. Re-run the installer to change the Metricool brand or the image route.", ...next });
