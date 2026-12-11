@@ -177,7 +177,7 @@ test("poster parity: Facebook gets the same title as TikTok (prompt and postPlan
   assert.ok(plan.regular.tiktokData.title);
 });
 
-test("poster parity: Facebook keeps TikTok's title even when the reel already carries its own TikTok title", { todo: "BUG poster.mjs: facebookData.title is the file-name title, tiktokData.title is given.title when the item has one; the Mini says Facebook gets the same title as tiktokData.title. Not reachable today (readItem never sets a tiktok title), so it is not fixed here." }, () => {
+test("poster parity: Facebook keeps TikTok's title even when the reel already carries its own TikTok title", () => {
   const plan = postPlan(item({ video: "/x/File Name.mp4", tiktok: { privacyOption: "PUBLIC_TO_EVERYONE", isAigc: false, title: "A custom title" } }), CFG);
   assert.equal(plan.regular.tiktokData.title, "A custom title");
   assert.equal(plan.regular.facebookData.title, plan.regular.tiktokData.title);
