@@ -118,3 +118,15 @@ test("live setup binds a free loopback port and exits on Finish", async (t) => {
   await page.finished;
   assert.equal(page.server.listening, false);
 });
+test("the schedule step offers the three Auto post choices with the exact words", async (t) => {
+  const { setup } = fixture(t), handler = createSetupHandler(setup, { token, origin });
+  const html = (await request(handler, { url: `/?token=${token}` })).body;
+  for (const label of [
+    "Off. You drag each finished reel into Publish.",
+    "Drafts. Each finished reel goes to Metricool as a draft for you to look at.",
+    "On. Each finished reel posts on its own.",
+  ]) assert.ok(html.includes(label), label);
+  const { AUTO_POST_LABELS } = await import("../src/content-studio.mjs");
+  for (const label of Object.values(AUTO_POST_LABELS)) assert.ok(html.includes(label), `page matches AUTO_POST_LABELS: ${label}`);
+  assert.equal(JSON.parse((await request(handler)).body).autoPost, "draft");
+});

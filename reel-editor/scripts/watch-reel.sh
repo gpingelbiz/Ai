@@ -134,6 +134,14 @@ fi
 # Mac notification (shows on the Mini; harmless when there is no GUI session).
 notify() { local t m; t=$(printf '%s%s' "${REEL_CLIENT:+$REEL_CLIENT: }" "$1" | tr '"' "'"); m=$(printf '%s' "$2" | tr '"' "'"); osascript -e "display notification \"$m\" with title \"$t\"" >/dev/null 2>&1 || true; }
 
+# Auto post (client kits only): the finished reel moves into the studio's Publish folder by itself when the studio's
+# autoPost setting says so. Greg's own Macs never set REEL_CLIENT_MODE, so they never get here. Never fails the job.
+autopost() { # delivered folder
+  [ "${REEL_CLIENT_MODE:-0}" = 1 ] || return 0
+  case "$MODE" in reel|broll|runway|stitch|long) ;; *) return 0;; esac
+  node "${REEL_AUTOPOST_SCRIPT:-$HERE/autopost.mjs}" --folder "$1" --raw "$FILE" --mode "$MODE" >> "$log" 2>&1 || true
+}
+
 # Publish metadata next to a delivered reel (read by the Publish folder, src/publish-folder.mjs): whether the reel
 # has AI B-roll or an AI voice (Instagram's AI label, src/ai-label.mjs), the preflight result and anything obvious the
 # reviewer saw.
@@ -418,6 +426,7 @@ if [ "$MODE" = long ]; then
   done < <(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const f=(s)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");(j.clips||[]).forEach((c,i)=>{if(c.output)console.log([i+1,c.output,(c.hook||"").replace(/\t/g," "),c.score,f(c.start)+"-"+f(c.end),(c.why||"").replace(/\t|\n/g," "),c.problems?(c.problems.length?"Edges: "+c.problems.map((p)=>p.message).join("; "):"Edges: clean start and finish"):""].join("\t"))})' "$work/clips.json" 2>/dev/null || true)
   echo "$(date '+%F %T') done  $folder ($made clips)" >> "$log"
   notify "$label ready" "$made clip$([ "$made" = 1 ] || echo s) from $base"
+  autopost "$folder"
   printf '{"ok":true,"input":"%s","output":"%s","name":"%s","clips":%s}\n' "$FILE" "$folder" "$name" "$made"
   exit 0
 fi
@@ -585,6 +594,9 @@ else
 fi
 
 # Proof and receipt images stay in the drop folder next to their source clip.
+
+# A delivered reel (not a carousel) goes on to Publish when Auto post is set up.
+if [ "$MODE" != carousel ]; then autopost "$folder"; fi
 
 if [ "$MODE" = carousel ]; then deliver_caption; fi
 printf '{"ok":true,"input":"%s","output":"%s","name":"%s","hook":"%s"}\n' "$FILE" "$dest" "$name" "$hook"

@@ -32,7 +32,7 @@ function describe(id, answer) {
   if (id === 'metricool' && answer.brand) return `${answer.brand}: ${answer.networks.join(', ')}. Time zone: ${answer.timezone}.`;
   if (id === 'photos') return answer.folder || '';
   if (id === 'media') return answer.route === 'tunnel' ? 'Directly from this Mac.' : `${answer.route === 'drive' ? 'Google Drive' : 'Dropbox'}: ${answer.folder}`;
-  if (id === 'schedule') return `Posting is ${answer.posting === 'off' ? 'off' : 'on'}. Photo times: ${answer.slots?.map((s) => `${s.format} at ${s.time}`).join(', ') || 'None'}.`;
+  if (id === 'schedule') return `Posting is ${answer.posting === 'off' ? 'off' : 'on'}. Auto post: ${({off:'Off',draft:'Drafts',on:'On'})[answer.autoPost] || 'Off'}. Photo times: ${answer.slots?.map((s) => `${s.format} at ${s.time}`).join(', ') || 'None'}.`;
   if (answer.saved) return answer.verified ? 'Key saved and checked.' : 'Key already saved. It has not been checked here.';
   if (answer.removed) return 'Key removed.';
   if (answer.configured) return 'Health ping address saved.';
@@ -105,6 +105,12 @@ function render(state) {
       node('p', `Photo times: ${state.slots.length ? state.slots.map((s) => `${s.format} at ${s.time}`).join(', ') : 'None'}. Finish your brand guide before adding photo posts.`, section);
       button(section, 'Keep posting off', () => send(step.id, {posting:'off'}));
       button(section, 'Turn on posting', () => send(step.id, {posting:'Turn on posting'}));
+      node('h3', 'Auto post', section);
+      node('p', 'Choose what happens to each finished reel.', section);
+      [['off','Off. You drag each finished reel into Publish.'],['draft','Drafts. Each finished reel goes to Metricool as a draft for you to look at.'],['on','On. Each finished reel posts on its own.']].forEach(([value, label]) => {
+        const choice = button(section, label, () => send(step.id, {autoPost:value}));
+        if (state.autoPost === value) { choice.setAttribute('aria-pressed', 'true'); choice.style.fontWeight = '700'; }
+      });
       const advanced = node('details', '', section); node('summary', 'Choose photo post times', advanced);
       const guide = field(advanced, 'I have finished my brand guide', 'checkbox');
       const carousel = field(advanced, 'Carousel time, or leave empty for none', 'text', state.slots.find((s) => s.format === 'carousel')?.time || '');

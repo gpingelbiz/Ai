@@ -20,6 +20,10 @@ import { isYouTubeFolder, readYouTube, probe, shortEligible, shortTitle, youtube
 export const ROOT = process.env.REEL_PUBLISH_DIR || path.join(os.homedir(), "Reels", "publish");
 export const SCHEDULED = "Scheduled";
 export const FAILED = "Not posted";
+/** A note in a delivered folder that says it must never post (a client's reel Greg is still working on). */
+export const CLIENT_REEL_NOTE = "CLIENT REEL - DO NOT POST.txt";
+/** Left by Auto post (src/studio-autopost.mjs) in the Publish folder it made; read for client studios only. */
+export const AUTO_POST_MARKER = ".auto-post.json";
 const VIDEO = /\.(mp4|mov|m4v)$/i;
 // story-clip.mp4 is the short story cut the publish run makes inside a reel's folder: the reel's own file, never a
 // reel. Counted as a video, it left the folder behind when the reel was filed (as "a Clips folder with more videos
@@ -157,12 +161,16 @@ export function publishMasterCheck(video, source = {}) {
   return { reason, masterFile: files[0] || null, checkFile: noteFailure || notes[0] || null };
 }
 
+function readAutoPost(dir) {
+  try { const marker = JSON.parse(fs.readFileSync(path.join(dir, AUTO_POST_MARKER), "utf8")); return marker && typeof marker === "object" ? marker : null; } catch { return null; }
+}
+
 /** One dropped item: a folder or a loose video. Returns null when it holds no usable video yet. */
 export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000, sourceRoots = SOURCE_ROOTS, client = false } = {}) {
   const full = path.join(root, entry);
   let st;
   try { st = fs.statSync(full); } catch { return null; }
-  let video = null, captionFile = null, dir = null, metaFrom = null, textcheckFrom = null, source;
+  let video = null, captionFile = null, dir = null, metaFrom = null, textcheckFrom = null, source, noted = false;
   let metaPath = null;
   if (st.isDirectory()) {
     if (entry === SCHEDULED || entry === FAILED || entry.startsWith(".")) return null;
@@ -177,6 +185,7 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
     const prefix = video && clipPrefix(video);
     const cap = files.find((f) => prefix && f === `${prefix} - caption.txt`) || files.find((f) => /^caption\.txt$/i.test(f)) || files.find((f) => /caption.*\.txt$/i.test(f));
     captionFile = cap ? path.join(full, cap) : null;
+    noted = files.some((f) => f.toLowerCase() === CLIENT_REEL_NOTE.toLowerCase());
   } else if (VIDEO.test(entry)) {
     video = full;
     const sidecarRoot = path.dirname(full);
@@ -192,7 +201,9 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
       metaFrom = source.meta;
       textcheckFrom = source.textcheck;
     }
+    noted = !!source && fs.existsSync(path.join(source.dir, CLIENT_REEL_NOTE));
   } else return null;
+  if (noted) return { entry, dir, video, problem: `${CLIENT_REEL_NOTE}: this reel is not to be posted` };
   if (!video) return { entry, dir, video: null, problem: "no video in it" };
   // Still copying in: wait until the file has not changed for a minute.
   const vst = fs.statSync(video);
@@ -229,8 +240,12 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   const notes = meta.obvious ? [meta.obvious] : [];
   if (!caption.caption) { draft = true; why = "there is no caption"; }
   if (client) { why = reelDraftWhy({ text: postText(caption), textcheck, preflight: meta.preflight }); draft = !!why; }
+  // A reel Auto post moved in: in Drafts mode it only ever drafts; without its check file it drafts either way.
+  const auto = client && dir ? readAutoPost(dir) : null;
   if (!client) warnings.push(...policyProblems(postText(caption)).map((p) => p.reason));
   if (master.reason) { draft = true; why = master.reason; }
+  if (auto && !draft && !metaPath) { draft = true; why = "auto post: the reel's check file is missing"; }
+  if (auto && !draft && auto.mode === "draft") { draft = true; why = "auto post is set to Drafts, so it waits for you in Metricool"; }
   const trial = trialReel({ entry, dir, video, captionRaw, meta, root });
   const trialCopy = !client && wantsTrialCopy({ draft, trial, skip: !trial && publicReel({ entry, dir, video, captionRaw, meta }) });
   const text = postText(caption);

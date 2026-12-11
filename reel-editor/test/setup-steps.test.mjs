@@ -233,3 +233,21 @@ test("new setup creates the Desktop links once and preserves the client's brand 
   createSetup({ ...f.options, brandFrom });
   assert.equal(fs.readFileSync(path.join(f.studioRoot, "brand/voice.md"), "utf8"), "my own voice");
 });
+test("auto post choice: new setups start on Drafts, the choice needs posting on first, and saves with the step", async (t) => {
+  const f = fixture(t), setup = f.make();
+  assert.equal(f.config().autoPost, "draft");
+  assert.equal(setup.snapshot().autoPost, "draft");
+  await setup.answer("claude", { action: "check" });
+  await setup.answer("metricool", brandAnswer);
+  const message = (snapshot) => snapshot.steps.find((s) => s.id === "schedule").message;
+  assert.match(message(await setup.answer("schedule", { autoPost: "on" })), /Turn on posting first/);
+  assert.equal(f.config().autoPost, "draft");
+  assert.match(message(await setup.answer("schedule", { autoPost: "sometimes" })), /Off, Drafts or On/);
+  await f.make().answer("schedule", { posting: "Turn on posting", autoPost: "on" });
+  assert.equal(f.config().publish.mode, "schedule");
+  assert.equal(f.config().autoPost, "on");
+  const saved = await f.make().answer("schedule", { autoPost: "off" });
+  assert.equal(f.config().autoPost, "off");
+  assert.equal(f.config().publish.mode, "schedule", "choosing Off for Auto post leaves posting alone");
+  assert.equal(saved.steps.find((s) => s.id === "schedule").answer.autoPost, "off");
+});

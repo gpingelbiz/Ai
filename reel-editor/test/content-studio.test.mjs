@@ -910,3 +910,20 @@ test("kit setup gates intake and posting agents without changing legacy studio d
     assert.match(source, /slots: \[\], publish: \{ mode: "off" \}/);
   } finally { fs.rmSync(path.dirname(dir), { recursive: true, force: true }); }
 });
+
+test("autoPost: off by default, checked as off, draft or on, and a new studio starts on draft", () => {
+  assert.equal(withDefaults({}).autoPost, "off");
+  assert.equal(withDefaults({ autoPost: "on" }).autoPost, "on");
+  const base = { client: "Test", metricool: { brand: "T", blogId: "1", networks: ["instagram"] } };
+  for (const ok of ["off", "draft", "on"]) assert.deepEqual(checkStudio({ ...base, autoPost: ok }), [], ok);
+  assert.match(checkStudio({ ...base, autoPost: "maybe" }).join("\n"), /autoPost is off, draft, on/);
+  const dir = path.join(tmp(), "Content Studio");
+  initStudio(dir, { config: { client: "New Client" } });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "studio.json"), "utf8")).autoPost, "draft");
+  // An older studio.json keeps its own answer: re-running the installer never switches it.
+  const old = path.join(tmp(), "Content Studio");
+  fs.mkdirSync(old, { recursive: true });
+  fs.writeFileSync(path.join(old, "studio.json"), JSON.stringify({ client: "Old Client" }));
+  initStudio(old, {});
+  assert.equal(JSON.parse(fs.readFileSync(path.join(old, "studio.json"), "utf8")).autoPost, "off");
+});
