@@ -106,11 +106,12 @@ link(p.studio, path.join(p.desktop, "Content Studio"));
 
 if (!args.includes("--no-agent")) {
   // The client's agent wakes the shared watcher with Greg's own folder settings, read from his installed agent.
+  // It only fires on a change in the client's folders; the every-minute pass belongs to Greg's agent alone.
   const main = path.join(os.homedir(), "Library", "LaunchAgents", "com.pingel.reel-watch.plist");
   let env = {};
   const r = spawnSync("plutil", ["-extract", "EnvironmentVariables", "json", "-o", "-", main], { encoding: "utf8" });
   if (r.status === 0) env = JSON.parse(r.stdout);
-  else console.log("note: the main watcher is not installed; the client agent uses the default folders");
+  else console.log("note: the main watcher is not installed; the client agent uses the default folders and only runs when a client folder changes (scripts/install-watcher.sh adds the every-minute pass, stitch folders need it)");
   const plist = path.join(os.homedir(), "Library", "LaunchAgents", `${p.label}.plist`);
   fs.writeFileSync(plist, agentPlist({ label: p.label, script: path.join(PKG_ROOT, "scripts", "watch-folder.sh"), env, watch: p.drops.map((d) => d.dir), log: path.join(p.root, "watch-launchd.log") }));
   const lint = spawnSync("plutil", ["-lint", plist], { encoding: "utf8" });

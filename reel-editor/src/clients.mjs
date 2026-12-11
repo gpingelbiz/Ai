@@ -82,6 +82,9 @@ const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
  * The client's launchd agent: it only wakes the one shared watcher (watch-folder.sh, with Greg's own folder
  * settings, so it scans everything under one lock and jobs never run two at a time) when a client drop folder
  * changes. Greg's own agent is never touched.
+ * WatchPaths only: no StartInterval and no RunAtLoad. Greg's own agent (com.pingel.reel-watch) already polls every
+ * 60 s and scans every ~/Reels/clients/* folder under the same lock, which also covers the stitch folders' quiet-time
+ * recheck. A second poller only fought it for that lock (2026-12-11: "line 73: operand expected" every minute).
  */
 export function agentPlist({ label, script, env, watch, log }) {
   const vars = Object.entries(env).map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`).join("\n");
@@ -102,7 +105,6 @@ ${vars}
   <key>WatchPaths</key>
   <array>${watch.map((w) => `<string>${xml(w)}</string>`).join("")}</array>
   <key>RunAtLoad</key><false/>
-  <key>StartInterval</key><integer>60</integer>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>StandardOutPath</key><string>${xml(log)}</string>
   <key>StandardErrorPath</key><string>${xml(log)}</string>

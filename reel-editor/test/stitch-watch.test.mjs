@@ -99,7 +99,8 @@ test("shell scanner reaches stitch jobs with hosted client settings and leaves l
 test("hosted folders and interval are installed, client kits keep their original folder contract", (t) => {
   const f = setup(t), p = clientPaths({ name: "Test" }, { REEL_CLIENTS: f.home, REEL_CLIENTS_DESKTOP: path.join(f.home, "Desktop") });
   assert.ok(p.drops.some((d) => d.label === "Raw - Stitch Clips")); assert.equal(DROP_FOLDERS.some(([dir]) => dir === "raw-stitch"), false);
-  assert.match(agentPlist({ label: "x", script: "/s", env: {}, watch: p.drops.map((d) => d.dir), log: "/l" }), /StartInterval<\/key><integer>60/);
+  // The client agent wakes on a change only; Greg's agent below is the one minute pass that rechecks every stitch folder.
+  assert.doesNotMatch(agentPlist({ label: "x", script: "/s", env: {}, watch: p.drops.map((d) => d.dir), log: "/l" }), /StartInterval/);
   for (const clientMode of ["0", "1"]) {
     const r = spawnSync("/bin/bash", [path.join(PKG_ROOT, "scripts/install-watcher.sh"), "--dry-run"], { env: { ...process.env, HOME: f.home, REEL_CLIENT_MODE: clientMode }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);

@@ -67,10 +67,13 @@ failure_note() {
 }
 
 # One scanner at a time: launchd fires on every change and a hand-run must not race it on the same clip.
-# A lock older than 3 hours is a crashed run and is taken over.
+# A lock older than 3 hours is a crashed run and is taken over. A lock that vanished between the mkdir and the stat
+# (the other run just finished) reads as fresh: exit and let the next change or interval scan.
 LOCK="$SEEN/.lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
-  if [ "$(( $(date +%s) - $(filemtime "$LOCK") ))" -gt 10800 ]; then rmdir "$LOCK" 2>/dev/null; mkdir "$LOCK" 2>/dev/null || exit 0; else exit 0; fi
+  LOCK_MTIME="$(filemtime "$LOCK" 2>/dev/null)" || exit 0
+  case "$LOCK_MTIME" in ''|*[!0-9]*) exit 0 ;; esac
+  if [ "$(( $(date +%s) - LOCK_MTIME ))" -gt 10800 ]; then rmdir "$LOCK" 2>/dev/null; mkdir "$LOCK" 2>/dev/null || exit 0; else exit 0; fi
 fi
 trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 # A weekly update is switching the editor (src/client-update.mjs holds this while it swaps releases): edit nothing
