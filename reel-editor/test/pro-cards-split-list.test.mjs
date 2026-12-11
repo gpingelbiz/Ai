@@ -162,7 +162,9 @@ test("runEdit saves only the placed split card's overlapping pro captions on the
   }));
   const options = { preset, transcript, noRender: true, noCuts: true, noHook: true, noZooms: true, noBroll: true, noSounds: true, noFixWords: true, noAlign: true, noMirrorCheck: true, noEvidence: true };
   const edit = (name, y) => runEdit(footage, { ...options, out: path.join(dir, name) }, {
-    proDirection: { available: () => true, ask: async () => JSON.stringify({ overlays: [pick] }) },
+    // review: the card reader (src/card-reader.mjs) otherwise asks the real Claude, which dropped this card in
+    // roughly one run in three; this test is about the seam captions, so the reader passes every card through.
+    proDirection: { available: () => true, ask: async () => JSON.stringify({ overlays: [pick] }), review: async (cards) => ({ cards, report: [] }) },
     detectFaces: async (_, times) => ({ frames: times.map((time) => ({ t: time, faces: [{ x: 0.35, y, w: 0.3, h: 0.18 }] })) }),
   });
   const { plan, workDir } = await edit("high", 0.18);
