@@ -104,6 +104,8 @@ Usage
                                     Fixes what it can (moves captions, drops a card), re-renders, holds the rest
   reel photos | daily | studio ...  the Content Studio (a client's folder that makes and schedules their posts):
                                     reel studio help for the commands
+  reel publish routine --profile greg --print
+                                    print the publish prompt for Greg's Mini; writes nothing
   reel brand [preset|brand.json] [--css] [--check]
                                     resolved brand tokens as JSON, reusable CSS, or validation problems
   reel presets                      list presets
@@ -813,6 +815,10 @@ export async function main(argv, deps = {}) {
     case "studio": {
       const { studioCommand } = await import("./studio-cli.mjs");
       return studioCommand(rest);
+    }
+    case "publish": {
+      const { publishRoutineCommand } = await import("./studio-routine.mjs");
+      return publishRoutineCommand(rest);
     }
     case "doctor":
       if (rest.includes("--release-only")) { if (!releaseOnly()) process.exitCode = 1; return; }

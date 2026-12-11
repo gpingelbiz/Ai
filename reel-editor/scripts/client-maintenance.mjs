@@ -9,6 +9,7 @@ import { updateClient } from "../src/client-update.mjs";
 import { studioHealth } from "../src/studio-health.mjs";
 import { recordUpdate, sendCheckin } from "../src/checkin.mjs";
 import { ensureDir, readJSON, writeJSON, PKG_ROOT } from "../src/util.mjs";
+import { launcherPath } from "../src/launcher.mjs";
 import { isMain } from "../src/util.mjs";
 
 const xml = (v) => String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -65,6 +66,21 @@ export function offerContentTestApp({ home = os.homedir(), state = path.join(hom
   return { status: "installed" };
 }
 
+// After a good weekly update, point the routines at the launcher. This job still runs the OLD release's code, so the
+// launcher is spawned: the NEW release then renders the prompt. Whatever happens here never fails the update job.
+export function refreshAfterUpdate({ home = os.homedir(), state = path.join(home, ".reel", "maintenance"), run = spawnSync, result } = {}) {
+  const log = (line) => { try { ensureDir(state); fs.appendFileSync(path.join(state, "updates.log"), `${new Date().toISOString()} ${line}\n`); } catch {} };
+  try {
+    if (!["updated", "unchanged", "recovered"].includes(result?.status)) return { status: "skipped" };
+    const launcher = launcherPath({ home });
+    if (!launcher) return { status: "no-launcher" };
+    const r = run(launcher, ["studio", "refresh-routines"], { encoding: "utf8", timeout: 120000 });
+    if (r.status !== 0) { const why = String(r.stderr || r.error?.message || r.status).trim().slice(0, 300); log(`Routine refresh failed: ${why}`); return { status: "failed", error: why }; }
+    log(`Routine refresh: ${String(r.stdout || "").replace(/\s+/g, " ").trim().slice(0, 300)}`);
+    return { status: "refreshed" };
+  } catch (e) { log(`Routine refresh failed: ${e.message}`); return { status: "failed", error: e.message }; }
+}
+
 async function main() {
   const [job, ...args] = process.argv.slice(2);
   const option = (name) => { const i = args.indexOf(name); return i < 0 ? null : args[i + 1]; };
@@ -77,6 +93,7 @@ async function main() {
     try { recordUpdate(state, result); } catch {}
     await sendCheckin({ state, trigger: "update", updateResult: result });
     if (result.status === "failed") { process.exitCode = 1; return; }
+    refreshAfterUpdate({ state, result });
     try { const app = offerContentTestApp({ state }); if (app.status !== "already-offered") console.log(`content test app: ${app.status}${app.error ? ` (${app.error})` : ""}`); } catch (e) { console.log(`content test app: ${e.message}`); }
     return;
   }
