@@ -57,6 +57,42 @@ test("the client agent plist is valid and only watches the client's drop folders
   assert.deepEqual(j.WatchPaths, ["/c/raw", "/c/raw-broll"]);
   assert.equal(j.EnvironmentVariables.REEL_WATCH_RAW, "/r & d");
   assert.equal(j.RunAtLoad, false);
+  assert.equal(j.StartInterval, undefined, "only Greg's own agent polls; a client agent wakes on a change");
+});
+
+test("client add with its agent: one 60-second poller of watch-folder.sh on the Mac, the client's agent only watches its folders", () => {
+  const T = fs.mkdtempSync(path.join(os.tmpdir(), "reel-client-agent-"));
+  const bin = path.join(T, "bin"); fs.mkdirSync(bin);
+  // launchctl is a stand-in that only records: nothing reaches the real launchd.
+  fs.writeFileSync(path.join(bin, "launchctl"), `#!/bin/bash\nprintf '%s\\n' "$*" >> '${T}/launchctl.txt'\n`, { mode: 0o755 });
+  const agents = path.join(T, "Library", "LaunchAgents"); fs.mkdirSync(agents, { recursive: true });
+  const watcher = new URL("../scripts/watch-folder.sh", import.meta.url).pathname;
+  // Greg's own agent, as install-watcher.sh writes it: the one that polls every minute.
+  fs.writeFileSync(path.join(agents, "com.pingel.reel-watch.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>Label</key><string>com.pingel.reel-watch</string>
+<key>ProgramArguments</key><array><string>/bin/bash</string><string>${watcher}</string></array>
+<key>EnvironmentVariables</key><dict><key>REEL_WATCH_RAW</key><string>${T}/Reels/raw</string></dict>
+<key>WatchPaths</key><array><string>${T}/Reels/raw</string></array><key>RunAtLoad</key><true/><key>StartInterval</key><integer>60</integer>
+</dict></plist>
+`);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("REEL_")));
+  Object.assign(env, { HOME: T, PATH: `${bin}:/usr/bin:/bin`, REEL_CLIENTS: path.join(T, "clients"), REEL_CLIENTS_DESKTOP: path.join(T, "Desktop"), REEL_CACHE: path.join(T, "cache"), REEL_BROLL_RECENT: path.join(T, "recent.json") });
+  const file = path.join(T, "brand.json"); fs.writeFileSync(file, JSON.stringify(brand));
+  const r = spawnSync(process.execPath, [new URL("../scripts/client.mjs", import.meta.url).pathname, "add", file], { env, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const p = clientPaths(brand, env);
+  const read = (f) => JSON.parse(spawnSync("plutil", ["-convert", "json", "-o", "-", f], { encoding: "utf8" }).stdout);
+  const client = read(path.join(agents, `${p.label}.plist`));
+  assert.deepEqual(client.WatchPaths, p.drops.map((d) => d.dir));
+  assert.equal(client.StartInterval, undefined);
+  assert.equal(client.RunAtLoad, false);
+  assert.equal(client.EnvironmentVariables.REEL_WATCH_RAW, `${T}/Reels/raw`, "the client agent runs the watcher with Greg's folder settings");
+  const pollers = fs.readdirSync(agents).filter((f) => f.endsWith(".plist")).map((f) => [f, read(path.join(agents, f))])
+    .filter(([, j]) => j.StartInterval && (j.ProgramArguments || []).some((a) => a.endsWith("watch-folder.sh"))).map(([f]) => f);
+  assert.deepEqual(pollers, ["com.pingel.reel-watch.plist"]);
+  assert.match(fs.readFileSync(path.join(T, "launchctl.txt"), "utf8"), new RegExp(`bootstrap gui/\\d+ ${path.join(agents, p.label).replace(/[.]/g, "\\.")}\\.plist`));
+  fs.rmSync(T, { recursive: true, force: true });
 });
 
 test("the watcher edits Greg's drops as Greg and a client's drops with the client's settings, markers apart", () => {
