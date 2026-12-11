@@ -100,7 +100,7 @@ export function posterPrompt(target, options = {}) {
     greg ? "A reel with a failed check or no caption comes back from scan with draft true: schedule it as a draft, with no trial copy and no story clip." : "A draft stays a draft: no trial copy and no story clip.",
   ].filter(Boolean).join("\n");
 
-  const placeholders = `SLOT_JSON, TRIAL_SLOT_JSON, ${greg ? "SCHEDULED_JSON, YOUTUBE_ENTRY, UPLOAD, UPLOAD_THUMB, YOUTUBE_DATE, WHY, " : ""}REEL_ENTRY, LOCAL_DATE, TRIAL_DATE, OWNER, MEDIA_URL, STATIC_URL, STORY_URL, STORY_DATE, ERROR_REASON, DROPPED, PLANNER_URL, POST_ID, NETWORKS, TRIAL_PLANNER_URL, TRIAL_POST_ID, STORY_PLANNER_URL, STORY_POST_ID`;
+  const placeholders = `SLOT_JSON, TRIAL_SLOT_JSON, ${greg ? "SCHEDULED_JSON, YOUTUBE_ENTRY, UPLOAD, UPLOAD_THUMB, YOUTUBE_DATE, WHY, " : ""}REEL_ID, LOCAL_DATE, TRIAL_DATE, OWNER, MEDIA_URL, STATIC_URL, STORY_URL, STORY_DATE, ERROR_REASON, DROPPED, PLANNER_URL, POST_ID, NETWORKS, TRIAL_PLANNER_URL, TRIAL_POST_ID, STORY_PLANNER_URL, STORY_POST_ID`;
   const shapes = `Each scheduled entry is {"day":"YYYY-MM-DD","hour":H,"minute":M,"type":TYPE,"draft":true or false}. SLOT_JSON is {"scheduled":[...]}${grid ? "" : ` plus "taken" and "bestByDay"`}. TRIAL_SLOT_JSON is the same plus "trialCopy":true and "notBefore" set to the regular reel's day.`;
 
   const lines = [];
@@ -117,55 +117,56 @@ description: ${greg ? "Hourly at :45, 7 AM to 8 PM Phoenix. Schedules every reel
   }
   lines.push(facts);
   lines.push(`
-Use each command below as one verbatim Bash command, substituting only the uppercase argument placeholders (${placeholders}). ${shapes} Quote substituted arguments safely as single shell arguments. Never use cd, pipes, redirects, && or compound commands. Never write a post body or a data block yourself: the info command returns the exact date and info for every create.
+Use each command below as one verbatim Bash command, substituting only the uppercase argument placeholders (${placeholders}). ${shapes} Quote substituted arguments safely as single shell arguments. Never use cd, pipes, redirects, && or compound commands. Free text placeholders (ERROR_REASON${greg ? ", WHY" : ""}): write one line under 200 characters that starts with 'Metricool: ' (or 'Story: ' or 'Trial: ' where that fits), replace every ' with ’ and never use double quotes, $ or backticks. Never write a post body or a data block yourself: the info command returns the exact date and info for every create.
 `);
   lines.push(step(`Run:
 ${command("scan")}
 If ready is empty${greg ? " and youtube is empty" : ""}, reply "Nothing to publish", mention problems briefly, ${stopLine}. Make no connector calls. Anything in held waits for a person: never touch it.`));
-  lines.push(step(`Call Metricool getScheduledPosts once for brandId ${c.metricool.blogId}, timezone ${c.timezone}, fromDate now through ${days} days from now. Build scheduled as objects {day,hour,minute,type,draft} in that timezone. Include EVERY network and drafts. Use REEL only for a regular Instagram reel, TRIAL_REEL for a trial, STORY for an Instagram story, ${greg ? "YOUTUBE for a long YouTube video (a post on youtube only whose youtubeData type is video; a Short is not), " : ""}and POST for everything else. Set draft true for a draft.${grid ? " Keep draft reels as REEL with draft true." : ` Stories do not block feed slots. Build taken from non draft regular Instagram reel dates, or trial dates too when scan says trial true. Exclude draft reels from taken; represent them as POST in scheduled so their time still blocks.`}`));
+  lines.push(step(`Call Metricool getScheduledPosts once for brandId ${c.metricool.blogId}, timezone ${c.timezone}, fromDate now through ${days} days from now. Build scheduled as objects {day,hour,minute,type,draft} in that timezone. Include EVERY network and drafts. Use REEL only for a regular Instagram reel, TRIAL_REEL for a trial, STORY for an Instagram story, ${greg ? "YOUTUBE for a long YouTube video (a post on youtube only whose youtubeData type is video; a Short is not), " : ""}and POST for everything else. Set draft true for a draft.${grid ? ` Keep draft reels as REEL with draft true. In every slot command pass only the REEL, TRIAL_REEL${greg ? " and YOUTUBE" : ""} rows (the grid ignores the rest), to keep the command small.` : ` Stories do not block feed slots. Build taken from non draft regular Instagram reel dates, or trial dates too when scan says trial true. Exclude draft reels from taken; represent them as POST in scheduled so their time still blocks.`}`));
   lines.push(step(grid
     ? "No best time lookup is needed: the reel grid sets the hours."
     : `Call getBestTimeToPostByNetwork once for brandId ${c.metricool.blogId}, socialNetwork instagram, timezone ${c.timezone}, the same dates. Build bestByDay with dates and hours ranked best first.`));
   const reel = [];
   reel.push(`a. Run:
 ${command("slot", "'SLOT_JSON'")}
-The command also accounts for the local posts log, open claims and daily photo post times. If it returns null, report that there is no clear time, ${stopLine}. LOCAL_DATE is the dateTime it returns.
+The command also accounts for the local posts log, open claims and daily photo post times. If it returns null, report that there is no clear time and end only this reel loop: ${greg ? "go on to 4Y, then to the reply in step 5" : "go on to the reply in the last step, then write the final heartbeat"}. LOCAL_DATE is the dateTime it returns.
 b. Claim the reel for this run BEFORE anything is posted:
-${command("claim", "'REEL_ENTRY' --date 'LOCAL_DATE'")}
+${command("claim", "'REEL_ID' --date 'LOCAL_DATE'")}
 It returns an owner: use it as OWNER in every command below for this reel. If claim says the reel may already be scheduled, or that it is held, skip this reel, say so in your reply and continue with the next one. Never work around a claim.
 Then run:
-${command("serve", "'REEL_ENTRY' --owner 'OWNER'")}
-It returns a temporary https video link: MEDIA_URL. It may take two minutes. If it fails, run the fail command in h and go on to the next reel.
+${command("serve", "'REEL_ID' --owner 'OWNER'")}
+It prints a temporary https video link as a JSON string: MEDIA_URL is that link without the quotes. It may take two minutes. If it fails, run the stop command in e, then the fail command in h, and go on to the next reel.
 c. Run:
-${command("info", "'REEL_ENTRY' --part regular --media 'MEDIA_URL'")}
+${command("info", "'REEL_ID' --part regular --media 'MEDIA_URL'")}
 It returns date, info, networks and dropped.
 d. Call createScheduledPost with blogId ${c.metricool.blogId}, the date from c and the info from c exactly as returned. Do not change the caption, the data blocks or the networks, and do not add a call to action. Never retry a create call with an uncertain result. Only count success when the response media URL starts with https://static.metricool.com.
 If Metricool rejects the post with a clear error, run:
-${command("info", "'REEL_ENTRY' --part regular --media 'MEDIA_URL' --error 'ERROR_REASON' --dropped 'DROPPED'")}
+${command("info", "'REEL_ID' --part regular --media 'MEDIA_URL' --error 'ERROR_REASON' --dropped 'DROPPED'")}
 DROPPED is the dropped list from the last info answer, comma separated, or empty the first time. If the answer says retry is true, call createScheduledPost once more with its date and info, and repeat this while retry is true. If retry is false, the post failed: go to h.
 e. Always run this, including after a failure:
 ${command("stop")}`);
   if (trials) reel.push(`f. The trial copy. Only when reel.trialCopy is true, reel.draft is false, reel.post.trial is not null and the post from d was created on https://static.metricool.com:
 First run:
 ${command("slot", "'TRIAL_SLOT_JSON'")}
-If it returns null, skip the trial copy and record --trial-copy-failed 'no open trial time' in h. Otherwise TRIAL_DATE is its dateTime${trialGrid ? "; if it says full is true, say that the trial grid is full in your reply" : ""}. Then run:
-${command("trial", "'REEL_ENTRY' --owner 'OWNER' --date 'TRIAL_DATE'")}
+If it returns null, skip the trial copy and record --trial-copy-failed 'Trial: no open trial time' in h. Otherwise TRIAL_DATE is its dateTime${trialGrid ? "; if it says full is true, say that the trial grid is full in your reply" : ""}. Then run:
+${command("trial", "'REEL_ID' --owner 'OWNER' --date 'TRIAL_DATE'")}
 Then run:
-${command("info", "'REEL_ENTRY' --part trial --media 'STATIC_URL'")}
-STATIC_URL is the media URL from the first response in d; it must start with https://static.metricool.com/ or the trial command refuses it. Call createScheduledPost ONCE with its date and info exactly. Never retry it and never create a second trial copy. Add its time to scheduled as TRIAL_REEL, never to taken. If it fails or the result is unclear, keep the regular post and record the reason in h.`);
+${command("info", "'REEL_ID' --part trial --media 'STATIC_URL'")}
+STATIC_URL is the media URL from the createScheduledPost response that confirmed the regular post (after a retry the first response has none); it must start with https://static.metricool.com/ or the trial command refuses it. Call createScheduledPost ONCE with its date and info exactly. Never retry it and never create a second trial copy. Add its time to scheduled as TRIAL_REEL, never to taken. If it fails or the result is unclear, keep the regular post and record the reason in h.`);
   if (p.storyClip) reel.push(`g. The story clip. Only when reel.post.story is not null, reel.draft is false and the post from d was created on https://static.metricool.com:
 Run:
-${command("story", "'REEL_ENTRY' --owner 'OWNER'")}
-It cuts a short clip from the reel and returns a temporary link STORY_URL, a date STORY_DATE and dateTime. It may take two minutes. Then run:
-${command("info", "'REEL_ENTRY' --part story --media 'STORY_URL'")}
+${command("story", "'REEL_ID' --owner 'OWNER'")}
+It cuts a short clip from the reel and prints a temporary link STORY_URL (a JSON string; use it without the quotes), a date STORY_DATE and dateTime. It may take two minutes. Then run:
+${command("info", "'REEL_ID' --part story --media 'STORY_URL'")}
 Call createScheduledPost ONCE with its date and info exactly. If Metricool rejects it and the error names Facebook, run the same info command with --error 'ERROR_REASON' --dropped '' added and, when retry is true, call createScheduledPost once more. Never post the full reel as a story and never retry an unclear result. Then ALWAYS run:
 ${command("stop")}
-If the story command fails, post no story and record --story-clip-failed with the reason in h.`);
+If the story command fails, run the stop command above first, post no story and record --story-clip-failed with the reason in h.`);
   reel.push(`h. Record the result. If the post from d was created on https://static.metricool.com, run this one command:
-${command("done", "'REEL_ENTRY' --owner 'OWNER' --date 'LOCAL_DATE' --planner 'PLANNER_URL' --id 'POST_ID' --networks 'NETWORKS'")}
+${command("done", "'REEL_ID' --owner 'OWNER' --date 'LOCAL_DATE' --planner 'PLANNER_URL' --id 'POST_ID' --networks 'NETWORKS'")}
 NETWORKS is the networks list of the info answer that was created, comma separated. For every network the first info listed that is missing from NETWORKS, append --tiktok-failed, --facebook-failed, --youtube-failed or --linkedin-failed with 'ERROR_REASON', the error that dropped it.${trials ? ` When the trial copy was created append --trial-copy 'TRIAL_DATE' --trial-planner 'TRIAL_PLANNER_URL' --trial-id 'TRIAL_POST_ID'. When it failed or was unclear append --trial-copy-failed 'ERROR_REASON' --trial-date 'TRIAL_DATE' (leave --trial-date out when there was no date).` : ""}${p.storyClip ? ` When the story clip was created append --story-clip 'STORY_DATE' --story-id 'STORY_POST_ID' --story-planner 'STORY_PLANNER_URL', and --story-facebook-failed 'ERROR_REASON' when Facebook was dropped from it. When the story failed, was unclear, or was left out because the story command failed or was skipped, append --story-clip-failed 'ERROR_REASON'. Whenever reel.post.story is not null, done needs one story result.` : ""} These are arguments to that same single command. Draft status comes from scan and is preserved by done.
+If done is refused, read its message, add the missing flag or fix the value, and run done again. Never run fail after a confirmed post and never create the post again.
 If the first post failed, or its media was not confirmed on static.metricool.com, run:
-${command("fail", "'REEL_ENTRY' --owner 'OWNER' --why 'ERROR_REASON'")}
+${command("fail", "'REEL_ID' --owner 'OWNER' --why 'ERROR_REASON'")}
 Continue to the next reel: after fail, serve, trial and story are refused for that reel, so run none of them again. Never call done on an unconfirmed post. If you cannot tell whether a create worked, run neither done nor fail: the claim keeps the reel held for a person to check, which is what we want. Never run publish release; only a person does that.
 After a confirmed post add its slot to scheduled (REEL, with draft as in scan) so the next reel sees it.`);
   lines.push(step(`For EACH ready reel in order, one after another:\n${reel.join("\n")}`));
@@ -175,7 +176,7 @@ ${youtube("scan")}
 Use only its items with "kind":"youtube" whose entry is in the youtube list; read their text, youtube, firstComment, upload and uploadThumb from it. Ignore its other items. For EACH one, in order:
 a. Run:
 ${command("slot", `'{"youtube":true,"scheduled":SCHEDULED_JSON}'`)}
-SCHEDULED_JSON is the scheduled list from step 2, plus the long videos this run already scheduled as type YOUTUBE. It returns the next day at ${p.youtubeHour} (at most one long video a day); its date is the date for the create. If it returns null, report that there is no open day and stop 4Y.
+SCHEDULED_JSON is the scheduled list from step 2, plus the long videos this run already scheduled as type YOUTUBE (with \"draft\": true when that item is a draft), keeping only its REEL, TRIAL_REEL and YOUTUBE rows. It returns the next day at ${p.youtubeHour} (at most one long video a day); its date is the date for the create. If it returns null, report that there is no open day and stop 4Y.
 b. When the item has "needsFit": true, run this with the Bash timeout set to 600000:
 ${youtube("fit", "'YOUTUBE_ENTRY'")}
 It prints "upload" and "uploadThumb"; use those two instead of the scan's. If it fails, run the fail command in e.
@@ -468,51 +469,60 @@ export function refreshRoutines({ home, studioRoot, launcher, now = new Date() }
   const found = launcher || launcherPath({ home });
   const studio = loadStudio(studioRoot);
   const root = path.resolve(studio.paths.root);
-  const tasks = [];
+  const tasks = [], mine = [];
+  const dirOf = (id) => path.join(home, ".claude", "scheduled-tasks", id);
+  const skillText = (id) => { try { return fs.readFileSync(path.join(dirOf(id), "SKILL.md"), "utf8"); } catch { return ""; } };
+  // Which tasks are this studio's: the same rule setup uses (an owner file naming this folder, or an older task whose
+  // every studio command line ends with --studio <root>). Anything else is never touched.
   for (const { id } of ROUTINE_TASKS) {
-    const dir = path.join(home, ".claude", "scheduled-tasks", id);
-    const skill = path.join(dir, "SKILL.md"), ownerFile = path.join(dir, "reel-owner.json");
-    let owner = null;
+    const dir = dirOf(id), skill = path.join(dir, "SKILL.md");
     try {
-      if (fs.lstatSync(dir).isSymbolicLink() || fs.lstatSync(ownerFile).isSymbolicLink()) throw Object.assign(new Error("link"), { code: "LINK" });
-      owner = readRecord(ownerFile);
-    } catch { owner = null; }
-    if (!owner) { tasks.push({ id, status: "skipped", why: "no ownership record for this task" }); continue; }
-    if (path.resolve(String(owner.folder || "")) !== root || !owner.folder) { tasks.push({ id, status: "skipped", why: "task belongs to another folder" }); continue; }
-    try { if (fs.lstatSync(skill).isSymbolicLink()) { tasks.push({ id, status: "skipped", why: "task file is a link" }); continue; } } catch (e) { if (e.code !== "ENOENT") throw e; }
+      const stat = fs.lstatSync(dir);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) { tasks.push({ id, status: "skipped", why: "task folder is a link" }); continue; }
+    } catch (e) { if (e.code === "ENOENT") { tasks.push({ id, status: "skipped", why: "no task on this Mac" }); continue; } throw e; }
+    try { checkTaskFolder(skill, root, id); } catch { tasks.push({ id, status: "skipped", why: "task belongs to another folder or is unknown" }); continue; }
     if (!found) { tasks.push({ id, status: "skipped", why: "no launcher on this Mac" }); continue; }
-    const options = { launcher: found, home };
-    const prompt = id === "reel-publish" ? routinePrompt(studio, options) : dailyPostsPrompt(studio, options);
-    const changed = [path.join(studio.paths.state, `${id}-routine.md`), skill].map((file) => writeIfChanged(file, prompt));
-    tasks.push({ id, status: changed.some(Boolean) ? "updated" : "same" });
+    tasks.push({ id, status: "pending" });
+    mine.push(id);
   }
+  const settingsFile = path.join(home, ".claude", "settings.json");
+  let settings = {}, settingsOk = true;
+  try { settings = JSON.parse(fs.readFileSync(settingsFile, "utf8")); if (!settings || typeof settings !== "object" || Array.isArray(settings)) settingsOk = false; }
+  catch (e) { if (e.code !== "ENOENT") settingsOk = false; }
   const rules = { added: 0, removed: 0 };
-  const owned = tasks.some((t) => t.status === "updated" || t.status === "same");
-  if (owned && found) {
-    const file = path.join(home, ".claude", "settings.json");
-    let settings = null;
-    try { settings = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) { if (e.code === "ENOENT") settings = {}; }
-    if (settings && typeof settings === "object" && !Array.isArray(settings)) {
-      const before = Array.isArray(settings.permissions?.allow) ? settings.permissions.allow : [];
-      const kept = before.filter((rule) => !(typeof rule === "string" && OLD_RELEASE_RULE.test(rule)));
-      rules.removed = before.length - kept.length;
-      const options = { launcher: found, home };
-      const wanted = [`Bash(${publishPrefix(options)} *)`, `Bash(${publishPrefix(options).replace(/ publish$/, " posts")} *)`, `Bash(${studioPrefix(options)} heartbeat *)`];
-      const next = [...kept];
-      for (const rule of wanted) if (!next.includes(rule)) { next.push(rule); rules.added++; }
-      if (rules.added || rules.removed) writeJSON(file, { ...settings, permissions: { ...settings.permissions, allow: next } });
-    }
+  const done = () => ({ launcher: found || null, tasks, rules });
+  if (mine.length && !settingsOk) {
+    // New commands without an allow rule would make every unattended run stop and ask. Leave the routines as they are.
+    for (const task of tasks) if (task.status === "pending") Object.assign(task, { status: "skipped", why: "Claude settings file could not be read" });
+    try { clientStatus(studio.paths, "routine", "Posting setup needs a check. Paste the posting setup again in Claude.", now, { home }); } catch {}
+    return { ...done(), status: "skipped", why: "Claude settings file could not be read" };
+  }
+  for (const task of tasks) {
+    if (task.status !== "pending") continue;
+    const options = { launcher: found, home };
+    const prompt = task.id === "reel-publish" ? routinePrompt(studio, options) : dailyPostsPrompt(studio, options);
+    const changed = [path.join(studio.paths.state, `${task.id}-routine.md`), path.join(dirOf(task.id), "SKILL.md")].map((file) => writeIfChanged(file, prompt));
+    task.status = changed.some(Boolean) ? "updated" : "same";
+  }
+  if (mine.length) {
+    const before = Array.isArray(settings.permissions?.allow) ? settings.permissions.allow : [];
+    // An old rule stays while a task this run skipped still runs commands with that prefix.
+    const skippedText = tasks.filter((t) => t.status === "skipped").map((t) => skillText(t.id)).join("\n");
+    const stillUsed = (rule) => skippedText.includes(`${rule.slice(5).replace(/ studio (publish|posts|heartbeat) \*\)$/, "")} studio `);
+    const kept = before.filter((rule) => !(typeof rule === "string" && OLD_RELEASE_RULE.test(rule) && !stillUsed(rule)));
+    rules.removed = before.length - kept.length;
+    const options = { launcher: found, home };
+    const next = [...kept];
+    for (const rule of [`Bash(${publishPrefix(options)} *)`, `Bash(${publishPrefix(options).replace(/ publish$/, " posts")} *)`, `Bash(${studioPrefix(options)} heartbeat *)`]) if (!next.includes(rule)) { next.push(rule); rules.added++; }
+    if (rules.added || rules.removed) writeJSON(settingsFile, { ...settings, permissions: { ...settings.permissions, allow: next } });
   } else if (!found) {
     // Without a launcher the old routine keeps its release paths, which stop working two updates later.
-    const stale = ROUTINE_TASKS.some(({ id }) => {
-      const text = (() => { try { return fs.readFileSync(path.join(home, ".claude", "scheduled-tasks", id, "SKILL.md"), "utf8"); } catch { return ""; } })();
-      return [...text.matchAll(/\S+\/releases\/[^/ ]+\/bin\/reel\.mjs/g)].some((m) => !fs.existsSync(m[0].replace(/^'/, "")));
-    });
+    const stale = ROUTINE_TASKS.some(({ id }) => [...skillText(id).matchAll(/\S+\/releases\/[^/ ]+\/bin\/reel\.mjs/g)].some((m) => !fs.existsSync(m[0].replace(/^'/, ""))));
     if (stale && tasks.some((t) => t.why === "no launcher on this Mac")) {
       try { clientStatus(studio.paths, "routine", "Posting setup is out of date. Paste the posting setup again.", now, { home }); } catch {}
     }
   }
-  return { launcher: found || null, tasks, rules };
+  return done();
 }
 
 /** `reel publish routine --profile greg --print [--home <dir>] [--folder <dir>]`: print the Mini's prompt; nothing is written or changed. */

@@ -149,3 +149,48 @@ test("poster prompt: the launcher is preferred when it is named or found, and on
   fs.symlinkSync(path.join(home, "npm-reel"), launcher);
   assert.match(publishPrefix({ home }), /reel\.mjs studio publish$/);
 });
+
+test("poster prompt: free text sits in single quotes, the one-line rule is there, and reels are named by their id", (t) => {
+  const { home, studio } = kit(t, { reelHours: ["13:00", "15:00"], reelsPerDay: 2, trialHours: ["08:00"], storyClip: true });
+  const plain = kit(t, { storyClip: false });
+  const cases = [
+    [routinePrompt(studio, { home }), `${process.execPath} `],
+    [routinePrompt(plain.studio, { home: plain.home }), `${process.execPath} `],
+    [posterPrompt(gregTarget({ home }), { home }), "node "],
+  ];
+  for (const [text, prefix] of cases) {
+    assert.match(text, /Free text placeholders \(ERROR_REASON[^)]*\): write one line under 200 characters that starts with 'Metricool: ' \(or 'Story: ' or 'Trial: ' where that fits\), replace every ' with ’ and never use double quotes, \$ or backticks\./);
+    let seen = 0;
+    for (const line of commandLines(text, prefix)) {
+      for (const m of line.matchAll(/\b(ERROR_REASON|WHY)\b/g)) { seen++; assert.equal(line[m.index - 1], "'", line); assert.equal(line[m.index + m[0].length], "'", line); }
+      assert.doesNotMatch(line, /REEL_ENTRY/);
+    }
+    assert.ok(seen >= 2);
+    assert.doesNotMatch(text, /REEL_ENTRY/);
+    assert.match(text, /REEL_ID/);
+    assert.doesNotMatch(text, /--(trial-copy-failed|story-clip-failed) '[a-z]/);
+  }
+});
+
+test("poster prompt: a refused done is rerun, a null slot ends only the reel loop, stop follows every failed serve and story", (t) => {
+  const { home, studio } = kit(t, { reelHours: ["13:00", "15:00"], reelsPerDay: 2, trialHours: ["08:00"], storyClip: true });
+  const greg = posterPrompt(gregTarget({ home }), { home });
+  const kitText = routinePrompt(studio, { home });
+  for (const text of [greg, kitText]) {
+    assert.match(text, /If done is refused, read its message, add the missing flag or fix the value, and run done again\. Never run fail after a confirmed post and never create the post again\./);
+    assert.match(text, /end only this reel loop/);
+    assert.match(text, /run the stop command in e, then the fail command in h/);
+    assert.match(text, /run the stop command above first, post no story/);
+    assert.match(text, /MEDIA_URL is that link without the quotes/);
+    assert.match(text, /response that confirmed the regular post \(after a retry the first response has none\)/);
+    assert.match(text, /pass only the REEL, TRIAL_REEL/);
+  }
+  assert.match(greg, /go on to 4Y, then to the reply in step 5/);
+  assert.match(greg, /pass only the REEL, TRIAL_REEL and YOUTUBE rows/);
+  assert.match(greg, /with "draft": true when that item is a draft/);
+  assert.match(kitText, /then write the final heartbeat/);
+  assert.doesNotMatch(kitText, /YOUTUBE/);
+  // A kit with no grid keeps every row.
+  const none = kit(t, { storyClip: false });
+  assert.doesNotMatch(routinePrompt(none.studio, { home: none.home }), /pass only the REEL/);
+});
