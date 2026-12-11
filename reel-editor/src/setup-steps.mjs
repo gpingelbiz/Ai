@@ -5,7 +5,9 @@ import readline from "node:readline";
 import { ReadStream, WriteStream } from "node:tty";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { initStudio, withDefaults, parseTime, hhmm, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
+import { initStudio, withDefaults, parseTime, hhmm, studioPaths, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
+import { guideReady } from "./client-status.mjs";
+import { renderBrandPrompt, kitBrandPaths, PLAIN_CHOICE } from "./brand-prompt.mjs";
 import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
 import { KEY_NAMES, hasKey, saveKey, removeKey, validateCredential } from "./credentials.mjs";
 import { cloudflaredBin } from "./publish-folder.mjs";
@@ -32,6 +34,8 @@ const zoneOK = (zone) => { try { new Intl.DateTimeFormat("en", { timeZone: zone 
 const done = (answer, details = {}) => ({ ok: true, answer, ...details });
 const needs = (message, details = {}) => ({ ok: false, message, ...details });
 const command = (name, home) => process.env[`REEL_${name.toUpperCase()}_BIN`] || (fs.existsSync(path.join(home, ".local", "bin", name)) ? path.join(home, ".local", "bin", name) : name);
+/** The brand guide text, or empty when the file is missing. Photo posts and stories read this same file. */
+const readGuide = (studioRoot) => { try { return fs.readFileSync(studioPaths(studioRoot).guide, "utf8"); } catch { return ""; } };
 const serviceTitles = { elevenlabs: "ElevenLabs", runway: "Runway", pixabay: "Pixabay", pexels: "Pexels" };
 export const SETUP_LINKS = Object.freeze({
   claude: "https://claude.ai/", metricool: "https://claude.ai/settings/connectors",
@@ -126,6 +130,15 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
       },
     },
     {
+      id: "brand", title: "Your brand", optional: true, skip: true,
+      prompt: renderBrandPrompt(kitBrandPaths({ home, studioRoot })), plainChoice: PLAIN_CHOICE,
+      // Nothing in this step writes a file. Claude Code fills in the client's own files from the client's own answers.
+      async check() {
+        return guideReady(readGuide(studioRoot)) ? done({ guide: true }) : needs("Your brand guide still says NOT FILLED IN YET. Copy the prompt into Claude Code and answer its questions, then click Check. Or use the plain look for now.");
+      },
+      async run() { return this.check(); },
+    },
+    {
       id: "schedule", title: "Posting and photo times", optional: false, skip: false,
       async check(state) {
         const answer = { posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost };
@@ -146,7 +159,7 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
           changes.publish = { mode: "schedule" };
         } else if (answer.posting === "off") changes.publish = { mode: "off" };
         if (answer.slots !== undefined) {
-          if (!Array.isArray(answer.slots) || (answer.slots.length && answer.brandGuideComplete !== true)) return needs("Finish your brand guide before choosing photo post times.");
+          if (!Array.isArray(answer.slots) || (answer.slots.length && !guideReady(readGuide(studioRoot)))) return needs("Finish your brand guide in the Your brand step before choosing photo post times.");
           const slots = [];
           for (const slot of answer.slots) {
             const time = parseTime(slot.time);
@@ -259,7 +272,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
     reload();
     const current = config();
     const photos = expand(path.isAbsolute(current.photos) || current.photos.startsWith("~/") ? current.photos : path.join(studioRoot, current.photos), home);
-    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret }) => ({ id, title, optional, skip, secret: !!secret, status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting };
+    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)) };
   };
   return {
     steps, stateFile, studioRoot, snapshot,
@@ -357,7 +370,13 @@ export async function runTerminalSetup(setup, { ask, askSecret, write = console.
       } else answer = { route: "unlisted" };
     } else if (step.id === "schedule") {
       answer = { posting: await ask("Type off, keep, or Turn on posting:", "keep") };
-      if (/^yes$/i.test(await ask("Have you finished the brand guide and want to choose photo times? Type yes:", ""))) { answer.brandGuideComplete = true; answer.slots = await askDailySlots(ask, checked.slots); }
+      if (!checked.brandReady) write("Photo times open after your brand guide is filled in.");
+      else if (/^yes$/i.test(await ask("Choose photo times now? Type yes:", ""))) answer.slots = await askDailySlots(ask, checked.slots);
+    } else if (step.id === "brand") {
+      write("Copy this prompt into Claude Code (open Terminal, type claude, press Return, then paste it):");
+      write(view.prompt);
+      const choice = await ask("Type check when Claude has filled in your guide, or plain to use the plain look for now:", "plain");
+      answer = /^check$/i.test(choice) ? { action: "check" } : { action: "later" };
     } else if (step.id === "health") {
       const url = await ask("Your health ping address, or leave empty to skip:", "");
       answer = url ? { url } : { action: "skip" };
@@ -411,6 +430,7 @@ export async function setupCommand(args = [], { terminal = false } = {}) {
 }
 
 export function describeSetupAnswer(id, answer = {}) {
+  if (id === "brand") return answer.guide ? "Your brand guide is filled in." : "Plain look for now. You can add your brand any time.";
   if (answer.choice) return answer.choice === "later" ? "Add later." : "Skipped.";
   if (answer.signedIn) return "Signed in.";
   if (id === "metricool" && answer.brand) return `${answer.brand}: ${answer.networks.join(", ")}. Time zone: ${answer.timezone}.`;

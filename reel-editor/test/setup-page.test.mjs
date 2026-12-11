@@ -130,3 +130,16 @@ test("the schedule step offers the three Auto post choices with the exact words"
   for (const label of Object.values(AUTO_POST_LABELS)) assert.ok(html.includes(label), `page matches AUTO_POST_LABELS: ${label}`);
   assert.equal(JSON.parse((await request(handler)).body).autoPost, "draft");
 });
+test("the page shows the Your brand prompt with a Copy button and the plain look choice", async (t) => {
+  const { setup } = fixture(t), handler = createSetupHandler(setup, { token, origin });
+  const html = (await request(handler, { url: `/?token=${token}` })).body;
+  for (const text of ["navigator.clipboard.writeText", "Copy the prompt", "Use the plain look for now, add my brand later"]) assert.ok(html.includes(text), text);
+  assert.ok(!html.includes("I have finished my brand guide"));
+  assert.ok(!html.includes("brandGuideComplete"));
+  const state = JSON.parse((await request(handler)).body), brand = state.steps.find((s) => s.id === "brand");
+  assert.ok(brand.prompt.includes("reel brand"));
+  assert.equal(state.brandReady, false);
+  const { PLAIN_CHOICE } = await import("../src/brand-prompt.mjs");
+  assert.ok(PLAIN_CHOICE.startsWith("Use the plain look for now, add my brand later"));
+  assert.doesNotMatch(html, / — | – | - |\bYo\b/);
+});

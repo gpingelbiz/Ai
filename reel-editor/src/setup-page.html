@@ -27,6 +27,7 @@ async function api(route, body) {
   return value;
 }
 function describe(id, answer) {
+  if (id === 'brand') return answer.guide ? 'Your brand guide is filled in.' : 'Plain look for now. You can add your brand any time.';
   if (answer.choice) return answer.choice === 'later' ? 'Add later.' : 'Skipped.';
   if (answer.signedIn) return 'Signed in.';
   if (id === 'metricool' && answer.brand) return `${answer.brand}: ${answer.networks.join(', ')}. Time zone: ${answer.timezone}.`;
@@ -55,7 +56,7 @@ function render(state) {
   notice.textContent = state.posting === 'off' ? 'Posting is off.' : 'Posting is on.';
   for (const step of state.steps) {
     const section = node('section', '', main), title = node('h2', step.title, section);
-    node('span', step.status === 'done' ? 'Done' : step.status === 'skipped' ? 'Skipped' : 'Needs you', title).className = 'status';
+    node('span', step.status === 'done' ? 'Done' : step.status === 'skipped' ? (step.id === 'brand' ? 'Plain look for now' : 'Skipped') : 'Needs you', title).className = 'status';
     if (step.message) node('p', step.message, section);
     if (step.answer && Object.keys(step.answer).length) {
       const saved = node('details', '', section); node('summary', 'Saved answer', saved); node('p', describe(step.id, step.answer), saved);
@@ -101,8 +102,17 @@ function render(state) {
       node('p', 'Install and sign in to the service’s own app first. Share this folder so Metricool can read links to these files. Connect Google Drive in Metricool, or Dropbox in Claude.', advanced);
       const shared = field(advanced, 'I have shared this folder and connected the service', 'checkbox');
       button(advanced, 'Save advanced choice', () => send(step.id, {route:route.value,folder:folder.value,shared:shared.checked}));
+    } else if (step.id === 'brand') {
+      node('p', 'Copy this prompt. Open Terminal, type claude, press Return and paste it. Claude asks you questions one at a time and fills in your files from your answers.', section);
+      const box = node('pre', step.prompt, section);
+      button(section, 'Copy the prompt', async () => {
+        try { await navigator.clipboard.writeText(step.prompt); notice.textContent = 'Prompt copied. Paste it into Claude Code.'; }
+        catch { const range = document.createRange(); range.selectNodeContents(box); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range); notice.textContent = 'Press Command C'; }
+      });
+      button(section, 'Use the plain look for now, add my brand later', () => send(step.id, {action:'later'}));
+      node('small', step.plainChoice.split('. ').slice(1).join('. '), section);
     } else if (step.id === 'schedule') {
-      node('p', `Photo times: ${state.slots.length ? state.slots.map((s) => `${s.format} at ${s.time}`).join(', ') : 'None'}. Finish your brand guide before adding photo posts.`, section);
+      node('p', `Photo times: ${state.slots.length ? state.slots.map((s) => `${s.format} at ${s.time}`).join(', ') : 'None'}. ${state.brandReady ? '' : 'Photo times open after your brand guide is filled in.'}`, section);
       button(section, 'Keep posting off', () => send(step.id, {posting:'off'}));
       button(section, 'Turn on posting', () => send(step.id, {posting:'Turn on posting'}));
       node('h3', 'Auto post', section);
@@ -112,10 +122,9 @@ function render(state) {
         if (state.autoPost === value) { choice.setAttribute('aria-pressed', 'true'); choice.style.fontWeight = '700'; }
       });
       const advanced = node('details', '', section); node('summary', 'Choose photo post times', advanced);
-      const guide = field(advanced, 'I have finished my brand guide', 'checkbox');
       const carousel = field(advanced, 'Carousel time, or leave empty for none', 'text', state.slots.find((s) => s.format === 'carousel')?.time || '');
       const photo = field(advanced, 'Static photo time, or leave empty for none', 'text', state.slots.find((s) => s.format === 'static')?.time || '');
-      button(advanced, 'Save photo times', () => send(step.id, {posting:'keep',brandGuideComplete:guide.checked,slots:[{format:'carousel',time:carousel.value},{format:'static',time:photo.value}].filter((s) => s.time)}));
+      button(advanced, 'Save photo times', () => send(step.id, {posting:'keep',slots:[{format:'carousel',time:carousel.value},{format:'static',time:photo.value}].filter((s) => s.time)}));
     } else if (step.id === 'health') {
       node('p', 'Optional. Use your own health check address. Setup saves it without sending a ping.', section);
       const url = field(section, 'Your https health ping address', 'password');
@@ -127,8 +136,8 @@ function render(state) {
       if (step.instructions) { node('p', 'Paste this into a local Code session in the Claude app:', section); node('pre', step.instructions, section); }
       if (step.tasks) step.tasks.forEach((task) => node('p', `${task.id}: ${task.enabled ? 'On' : 'Off'}. Schedule: ${task.schedule}. Folder: ${task.folder}.`, section));
     }
-    button(section, step.status === 'needs-you' ? 'Check' : 'Retry', () => send(step.id, {action:'check'}));
-    if (step.skip) {
+    button(section, step.status === 'needs-you' || step.id === 'brand' ? 'Check' : 'Retry', () => send(step.id, {action:'check'}));
+    if (step.skip && step.id !== 'brand') {
       button(section, 'Skip', () => send(step.id, {action:'skip'}));
       button(section, 'Add later', () => send(step.id, {action:'later'}));
     }

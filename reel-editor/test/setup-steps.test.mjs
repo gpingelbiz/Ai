@@ -4,7 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createSetup, runTerminalSetup } from "../src/setup-steps.mjs";
+import { createHash } from "node:crypto";
 import { hasKey, saveKey } from "../src/credentials.mjs";
+import { describeSetupAnswer } from "../src/setup-steps.mjs";
 
 function fixture(t, overrides = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "setup-steps-"));
@@ -30,7 +32,7 @@ test("resume after every ordered step, with no reapplication of saved answers", 
   const f = fixture(t);
   let setup = f.make();
   const answers = {
-    claude: { action: "check" }, metricool: brandAnswer, photos: {}, media: { route: "tunnel" }, schedule: { posting: "off" },
+    claude: { action: "check" }, metricool: brandAnswer, photos: {}, media: { route: "tunnel" }, brand: { action: "later" }, schedule: { posting: "off" },
     "key-elevenlabs": { action: "skip" }, "key-runway": { action: "later" }, "key-pixabay": { value: "test-only" }, "key-pexels": { action: "later" },
     codex: { action: "check" }, health: { action: "skip" }, routines: { action: "check" },
   };
@@ -71,17 +73,106 @@ test("posting off is preserved across brand changes, checks and restarts; only a
   await f.make().answer("schedule", { posting: "off" });
   assert.equal(f.config().publish.mode, "off");
 });
+const FILLED = "# Brand guide\n\nWho I help: busy owners.\n";
+const UNFILLED = "# Brand guide\n\nNOT FILLED IN YET\n";
+const writeGuide = (f, text) => { const file = path.join(f.studioRoot, "brand", "brand-guide.md"); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
 test("posting needs connected accounts and photo slots need a completed guide", async (t) => {
   const f = fixture(t), setup = f.make();
   await setup.answer("schedule", { posting: "Turn on posting" });
   assert.equal(f.config().publish.mode, "off");
   await setup.answer("schedule", { posting: "off", slots: [{ format: "carousel", time: "10:00" }] });
   assert.deepEqual(f.config().slots, []);
-  await setup.answer("schedule", { posting: "keep", brandGuideComplete: true, slots: [{ format: "carousel", time: "10:00" }, { format: "static", time: "6:00 PM" }] });
+  writeGuide(f, FILLED);
+  await setup.answer("schedule", { posting: "keep", slots: [{ format: "carousel", time: "10:00" }, { format: "static", time: "6:00 PM" }] });
   assert.deepEqual(f.config().slots, [{ format: "carousel", time: "10:00" }, { format: "static", time: "18:00" }]);
   assert.equal(f.config().publish.mode, "off");
-  await setup.answer("schedule", { posting: "off", brandGuideComplete: true, slots: [{ format: "carousel", time: "10:00" }, { format: "static", time: "10:30" }] });
+  await setup.answer("schedule", { posting: "off", slots: [{ format: "carousel", time: "10:00" }, { format: "static", time: "10:30" }] });
   assert.equal(f.config().slots[1].time, "18:00");
+});
+const brandView = (setup) => setup.snapshot().steps.find((s) => s.id === "brand");
+test("the Your brand step comes after media and before schedule and shows this Mac's prompt", (t) => {
+  const f = fixture(t), setup = f.make(), ids = setup.steps.map((s) => s.id);
+  assert.equal(ids.indexOf("brand"), ids.indexOf("media") + 1);
+  assert.equal(ids.indexOf("schedule"), ids.indexOf("brand") + 1);
+  const view = brandView(setup);
+  assert.equal(view.title, "Your brand");
+  assert.ok(view.prompt.includes("~/.reel/my-brand.json"));
+  assert.ok(view.prompt.includes("Content Studio/brand/brand-guide.md"));
+  assert.ok(view.prompt.includes("reel brand ~/.reel/my-brand.json --check"));
+  assert.ok(view.plainChoice.startsWith("Use the plain look for now, add my brand later."));
+  assert.equal(setup.snapshot().brandReady, false);
+});
+test("the Your brand step never writes brand files", async (t) => {
+  const f = fixture(t), setup = f.make();
+  writeGuide(f, UNFILLED);
+  fs.mkdirSync(path.join(f.home, ".reel"), { recursive: true });
+  fs.writeFileSync(path.join(f.home, ".reel", "my-brand.json"), "{}");
+  const hashes = () => {
+    const out = {}, walk = (dir) => { for (const e of fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true }) : []) { const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else out[p] = createHash("sha256").update(fs.readFileSync(p)).digest("hex"); } };
+    walk(path.join(f.studioRoot, "brand")); walk(path.join(f.home, ".reel"));
+    return out;
+  };
+  const before = hashes();
+  for (const answer of [{ action: "check" }, { action: "later" }, {}]) {
+    await setup.answer("brand", answer);
+    assert.deepEqual(hashes(), before);
+  }
+  assert.equal(fs.readFileSync(setup.stateFile, "utf8").includes("reel brand"), false);
+});
+test("plain look for now is saved as skipped, not failed", async (t) => {
+  const f = fixture(t), setup = f.make();
+  await setup.answer("claude", { action: "check" });
+  await setup.answer("metricool", brandAnswer);
+  await setup.answer("photos", {});
+  await setup.answer("media", { route: "tunnel" });
+  assert.equal(setup.next().id, "brand");
+  await setup.answer("brand", { action: "later" });
+  const view = brandView(setup);
+  assert.equal(view.status, "skipped");
+  assert.equal(view.answer.choice, "later");
+  assert.equal(setup.next().id, "schedule");
+  assert.ok(describeSetupAnswer("brand", { choice: "later" }).startsWith("Plain look for now"));
+});
+test("the Your brand step is done only when the guide has no NOT FILLED IN YET", async (t) => {
+  const f = fixture(t), setup = f.make();
+  await setup.answer("brand", { action: "check" });
+  assert.equal(brandView(setup).status, "needs-you");
+  assert.match(brandView(setup).message, /NOT FILLED IN YET/);
+  writeGuide(f, UNFILLED);
+  await setup.answer("brand", { action: "check" });
+  assert.equal(brandView(setup).status, "needs-you");
+  await setup.answer("brand", { action: "later" });
+  assert.equal(brandView(setup).status, "skipped");
+  writeGuide(f, FILLED);
+  assert.equal(setup.snapshot().brandReady, true);
+  await setup.answer("brand", { action: "check" });
+  assert.equal(brandView(setup).status, "done");
+  assert.equal(brandView(setup).answer.guide, true);
+  assert.equal(describeSetupAnswer("brand", { guide: true }), "Your brand guide is filled in.");
+});
+test("photo times follow the guide file, not a typed yes", async (t) => {
+  const f = fixture(t), setup = f.make(), slots = [{ format: "carousel", time: "10:00" }];
+  writeGuide(f, UNFILLED);
+  const res = await setup.answer("schedule", { posting: "keep", brandGuideComplete: true, slots });
+  assert.deepEqual(f.config().slots, []);
+  assert.match(res.steps.find((s) => s.id === "schedule").message, /Finish your brand guide in the Your brand step/);
+  writeGuide(f, FILLED);
+  await setup.answer("schedule", { posting: "keep", slots });
+  assert.deepEqual(f.config().slots, slots);
+});
+test("Terminal setup prints the brand prompt and takes plain as the default", async (t) => {
+  const f = fixture(t), setup = f.make();
+  await setup.answer("claude", { action: "check" });
+  await setup.answer("metricool", brandAnswer);
+  await setup.answer("photos", {});
+  await setup.answer("media", { route: "tunnel" });
+  const output = [];
+  await runTerminalSetup(setup, { ask: async (q, fallback) => fallback, askSecret: () => assert.fail("no keys"), write: (line) => output.push(line) });
+  const text = output.join("\n");
+  assert.ok(text.includes("Your brand"));
+  assert.ok(text.includes(brandView(setup).prompt.split("\n")[0]));
+  assert.ok(text.includes("Photo times open after your brand guide is filled in."));
+  assert.equal(brandView(setup).status, "skipped");
 });
 test("Metricool requires a visible connector, a deliberate brand by name, listed networks and time zone", async (t) => {
   const f = fixture(t), setup = f.make();
