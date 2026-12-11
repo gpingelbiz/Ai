@@ -1,0 +1,9 @@
+{
+  "data": {
+    "id": 70200001,
+    "plannerUrl": "https://app.metricool.com/planner/post/70200001",
+    "publicationDate": { "dateTime": "2026-12-14T15:00:00", "timezone": "America/Phoenix" },
+    "media": ["https://static.metricool.com/media/test/70200001/clip.mp4"],
+    "providers": [{ "network": "instagram" }, { "network": "tiktok" }, { "network": "facebook" }, { "network": "linkedin" }]
+  }
+}

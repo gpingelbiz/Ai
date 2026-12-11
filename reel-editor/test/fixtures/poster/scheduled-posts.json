@@ -1,0 +1,53 @@
+{
+  "data": [
+    {
+      "id": 70100001,
+      "publicationDate": { "dateTime": "2026-12-14T13:00:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "instagram" }, { "network": "tiktok" }],
+      "instagramData": { "type": "REEL", "showReelOnFeed": true }
+    },
+    {
+      "id": 70100002,
+      "publicationDate": { "dateTime": "2026-12-14T10:00:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "instagram" }],
+      "instagramData": { "type": "POST" }
+    },
+    {
+      "id": 70100003,
+      "publicationDate": { "dateTime": "2026-12-14T13:30:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "instagram" }, { "network": "facebook" }],
+      "instagramData": { "type": "STORY", "showReelOnFeed": true }
+    },
+    {
+      "id": 70100004,
+      "publicationDate": { "dateTime": "2026-12-15T07:00:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "instagram" }],
+      "instagramData": { "type": "TRIAL_REEL", "showReelOnFeed": true }
+    },
+    {
+      "id": 70100005,
+      "publicationDate": { "dateTime": "2026-12-15T14:00:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "youtube" }],
+      "youtubeData": { "type": "video", "title": "A long talk" }
+    },
+    {
+      "id": 70100006,
+      "publicationDate": { "dateTime": "2026-12-16T09:00:00", "timezone": "America/Phoenix" },
+      "draft": true,
+      "providers": [{ "network": "instagram" }],
+      "instagramData": { "type": "REEL", "showReelOnFeed": true }
+    },
+    {
+      "id": 70100007,
+      "publicationDate": { "dateTime": "2026-12-16T12:00:00", "timezone": "America/Phoenix" },
+      "draft": false,
+      "providers": [{ "network": "linkedin" }],
+      "linkedinData": { "type": "POST" }
+    }
+  ]
+}
