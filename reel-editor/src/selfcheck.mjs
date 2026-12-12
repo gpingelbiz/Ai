@@ -126,8 +126,8 @@ async function postingChecks({ home, env, now, deps }) {
   out.push(row("Metricool brand", Boolean(brand), brand ? `chosen (${config.metricool.brand || brand})` : "no brand chosen",
     "Open Terminal, type  reel setup  and pick your brand on the Metricool step."));
   const mode = config.autoPost || "off";
-  out.push(row("Auto posting", mode !== "off", mode === "on" ? "on: finished reels post on their own" : mode === "draft" ? "draft: finished reels go to Metricool as drafts" : "off: reels only post when you drag them into Publish",
-    "Ask Greg to turn auto posting on, or drag each finished reel into the Publish folder yourself."));
+  out.push(row("Auto posting", true, mode === "on" ? "on: finished reels post on their own" : mode === "draft" ? "draft: finished reels go to Metricool as drafts" : "off: reels only post when you drag them into Publish (your choice; type reel setup to change it)",
+    ""));
   const health = deps.studioHealth || (async (d, o) => (await import("./studio-health.mjs")).studioHealth(d, o));
   let timer;
   try {

@@ -112,12 +112,13 @@ test("selfcheck: posting is skipped without studio.json", async (t) => {
   assert.equal(r.checks.some((c) => /Metricool|Auto posting|Posting health/.test(c.name)), false);
 });
 
-test("selfcheck: posting problems are named: no brand, auto post off, health issues", async (t) => {
+test("selfcheck: posting problems are named: no brand and health issues; auto post off is fine", async (t) => {
   const home = fakeHome(t, { posting: true });
   fs.writeFileSync(path.join(home, "Content Studio/studio.json"), JSON.stringify({ metricool: { blogId: "" }, autoPost: "off" }));
   const r = await runSelfcheck(base(home, { studioHealth: async () => ({ issues: ["Post needs attention (2026-12-11 09:00): failed"] }) }));
   assert.equal(find(r, "Metricool brand").ok, false);
-  assert.equal(find(r, "Auto posting").ok, false);
+  assert.equal(find(r, "Auto posting").ok, true, "Off is a client's choice, not a fault");
+  assert.match(find(r, "Auto posting").detail, /your choice/);
   assert.match(find(r, "Posting health").detail, /Post needs attention/);
 });
 
