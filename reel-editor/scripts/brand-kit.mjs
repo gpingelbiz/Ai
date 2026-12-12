@@ -142,7 +142,7 @@ console.log(zip);
 const message = path.join(OUT, `${kitName} - send-out message.txt`);
 const terminalSteps = "Open Terminal (Applications, Utilities). Type bash and a space. Drag the Install file from the kit folder into the Terminal window. Press Return.";
 const firstOpen = hasApp
-  ? `Double click ${appName} in the kit folder and click Open if your Mac asks. If it can't be opened, use the Terminal steps instead: ${terminalSteps} Never change your security settings.`
+  ? `Double click ${appName} in the kit folder and click Open if your Mac asks. It finds the kit folder by itself. If your Mac asks to let it use Terminal or your Downloads folder, click Allow. If it can't be opened, use the Terminal steps instead: ${terminalSteps} Never change your security settings.`
   : `${terminalSteps} If double clicking says it can't be opened, use these Terminal steps; never change your security settings.`;
 fs.writeFileSync(message, kitSendOutMessage(brand, { studio: !!GUIDE, release, dev }).replace(
   "It walks you through every step and every question the installer asks.",

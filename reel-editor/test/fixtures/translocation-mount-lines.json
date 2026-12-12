@@ -1,0 +1,6 @@
+{
+  "note": "Shapes of the mount line macOS writes for an App Translocation copy (nullfs, read-only). They are written from the documented form, not captured: this Mac refuses translocation to an unentitled helper (lsd logs 'unentitled caller attempting to create app translocation'), and the only other way to make one is to open a quarantined app, which raises a Gatekeeper dialog. Replace with a real capture at the end-to-end run. The parser accepts both: the source is the .app itself, or the folder that holds it.",
+  "uuid": "6B0AEBA7-B63F-4E25-8A1F-8AE3D4F9CD8A",
+  "mountPoint": "/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/AppTranslocation/6B0AEBA7-B63F-4E25-8A1F-8AE3D4F9CD8A/d",
+  "flags": "(nullfs, local, nodev, nosuid, read-only, nobrowse, mounted by someone)"
+}
