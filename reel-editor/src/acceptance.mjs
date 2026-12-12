@@ -67,8 +67,9 @@ async function localRender(project, output, { env, run: execute = run }) {
 }
 
 /** Exercise only local speech, captions and rendering. No general editing or service planners run here. */
-export async function runAcceptance({ home = os.homedir(), env = process.env, deps = {} } = {}) {
-  const dir = path.join(home, "Reels/install-test");
+export async function runAcceptance({ home = os.homedir(), env = process.env, deps = {}, outDir = null } = {}) {
+  // outDir: write the result somewhere else (reel selfcheck --test-reel uses a temp folder); HOME stays so cached models are found.
+  const dir = outDir || path.join(home, "Reels/install-test");
   fs.mkdirSync(dir, { recursive: true });
   const result = { schema: 1, ok: false, release: env.REEL_RELEASE || "dev", checkedAt: new Date().toISOString(), checks: {} };
   const offline = { ...env, HOME: home, HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1", TRANSFORMERS_OFFLINE: "1", HYPERFRAMES_NO_TELEMETRY: "1", DO_NOT_TRACK: "1", PRODUCER_BROWSER_GPU_MODE: "hardware" };

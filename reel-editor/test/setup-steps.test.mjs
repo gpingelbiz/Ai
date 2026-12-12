@@ -342,3 +342,43 @@ test("auto post choice: new setups start on Drafts, the choice needs posting on 
   assert.equal(f.config().publish.mode, "schedule", "choosing Off for Auto post leaves posting alone");
   assert.equal(saved.steps.find((s) => s.id === "schedule").answer.autoPost, "off");
 });
+test("a brand pick still saves when Metricool is slow or drops on Save, and the list stays on screen", async (t) => {
+  const f = fixture(t), setup = f.make();
+  await setup.answer("metricool", { action: "check" });
+  f.deps.metricoolBrands = async () => { throw new Error("claude timed out after 300s"); };
+  await setup.answer("metricool", { brand: "Brand One", brandId: "1", networks: ["instagram"], confirm: true });
+  let view = setup.snapshot().steps.find((s) => s.id === "metricool");
+  assert.equal(view.status, "done");
+  assert.equal(f.config().metricool.blogId, "1");
+  assert.equal(f.config().metricool.connector, "My Metricool");
+  assert.equal(f.config().timezone, "America/Phoenix");
+  // A wrong pick after a dropped call keeps the brand list so the client can pick again.
+  await setup.answer("metricool", { brand: "Brand One", brandId: "1", networks: ["tiktok"], confirm: true });
+  view = setup.snapshot().steps.find((s) => s.id === "metricool");
+  assert.equal(view.status, "needs-you");
+  assert.equal(view.brands.length, 2);
+  assert.equal(f.config().metricool.blogId, "1");
+});
+test("with no brand list ever shown, a failed Save asks for Check instead of saving", async (t) => {
+  const f = fixture(t, { metricoolBrands: async () => { throw new Error("down"); } }), setup = f.make();
+  await setup.answer("metricool", brandAnswer);
+  const view = setup.snapshot().steps.find((s) => s.id === "metricool");
+  assert.equal(view.status, "needs-you");
+  assert.match(view.message, /Click Check/);
+  assert.equal(f.config().metricool.blogId, "");
+});
+
+test("the terminal setup prints the key help hint once, before the first key step", async (t) => {
+  for (const [ready, expected] of [[false, /type reel aside in Terminal first/], [true, /Use the api-keys skill/]]) {
+    const f = fixture(t, { asideStatus: () => ({ ready }) });
+    const setup = f.make();
+    for (const [id, answer] of Object.entries({ claude: { action: "check" }, metricool: brandAnswer, photos: {}, media: { route: "tunnel" }, brand: { action: "later" }, schedule: { posting: "off" } })) await setup.answer(id, answer);
+    const output = [];
+    await runTerminalSetup(setup, { ask: async (q, fallback) => (q === "Add, Skip, or Add later?" ? "skip" : q.startsWith("To change") ? "" : fallback), askSecret: () => assert.fail("no keys"), write: (line) => output.push(line) });
+    const hints = output.filter((line) => /Claude can open these key pages|type reel aside in Terminal first/.test(line));
+    assert.equal(hints.length, 1);
+    assert.match(hints[0], expected);
+    const at = output.indexOf(hints[0]);
+    assert.match(output[at - 1], /ElevenLabs key/);
+  }
+});

@@ -13,7 +13,7 @@ import { PKG_ROOT } from '../src/util.mjs';
 const now = new Date('2026-11-08T06:00Z');
 function fixture(t, config={}) {
  const home=fs.mkdtempSync(path.join(os.tmpdir(),'posts-'));t.after(()=>fs.rmSync(home,{recursive:true,force:true}));
- const root=path.join(home,'Content Studio');initStudio(root,{brandFrom:path.join(PKG_ROOT,'examples/content-studio/brand'),config:{client:'Example',timezone:'UTC',metricool:{blogId:'42',connector:'Test'},daily:{publisher:'claude'},reels:{publisher:'claude'},filming:{enabled:false},...config}});
+ const root=path.join(home,'Content Studio');initStudio(root,{newKitSlots:[],brandFrom:path.join(PKG_ROOT,'examples/content-studio/brand'),config:{client:'Example',timezone:'UTC',metricool:{blogId:'42',connector:'Test'},daily:{publisher:'claude'},reels:{publisher:'claude'},filming:{enabled:false},...config}});
  return {...loadStudio(root),home};
 }
 function post(s,extra={}) {const made=path.join(s.paths.made,'post');fs.mkdirSync(made,{recursive:true});const p={id:'one',day:'2026-11-08',time:'18:00',format:'static',made,files:[path.join(made,'1.png')],text:'Exact caption',altText:['Exact alt'],hook:'Hook',preflight:{verdict:'schedule'},status:'made',...extra};fs.writeFileSync(p.files[0],'image');logPost(s.paths,p);return p;}

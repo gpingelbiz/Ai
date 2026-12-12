@@ -26,7 +26,7 @@ function kit(t, { poster, networks = ["instagram", "facebook"], config = {} } = 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "poster-wire-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const root = path.join(home, "Content Studio");
-  initStudio(root, { brandFrom: path.join(PKG_ROOT, "examples/content-studio/brand"), config: { client: "Example", timezone: "UTC", slots: [], metricool: { blogId: "42", connector: "Test", networks }, reels: { rawIntake: false, publisher: "claude", trial: "both" }, ...config } });
+  initStudio(root, { newKitSlots: [], brandFrom: path.join(PKG_ROOT, "examples/content-studio/brand"), config: { client: "Example", timezone: "UTC", slots: [], metricool: { blogId: "42", connector: "Test", networks }, reels: { rawIntake: false, publisher: "claude", trial: "both" }, ...config } });
   const file = path.join(root, "studio.json");
   const json = JSON.parse(fs.readFileSync(file, "utf8"));
   if (poster === null) delete json.poster; else if (poster) json.poster = { ...json.poster, ...poster };

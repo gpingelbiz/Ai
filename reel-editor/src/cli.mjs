@@ -31,6 +31,9 @@ Usage
   reel speaker approve <folder> --version v --by "Client name"   record explicit client approval
   reel speaker deliver <folder> --version v                  copy the approved files
   reel speaker status <folder>                              show progress and next step
+  reel aside [status|--rule-only|--no-open]   add the Aside browser so Claude can open your key pages; run again any time
+  reel key paste <elevenlabs|runway|pixabay|pexels>   save the key you just copied, checked first, never shown
+  reel key status                  which keys are saved (never their values)
   reel content-test --help                                 prepare and verify a branded reel delivery
   reel stitch <folder|clips...> [--order file] [--preset ...] [--use L3=2] [--drop L5] [edit options]
                                     ordered clips into one reel, with an order sheet and scene joins; a line said
@@ -110,6 +113,8 @@ Usage
                                     resolved brand tokens as JSON, reusable CSS, or validation problems
   reel presets                      list presets
   reel doctor                       check ffmpeg, whisper, hyperframes, chrome, keys
+  reel selfcheck [--test-reel] [--json]
+                                    read only checklist: tools, folder watcher, drop folders, last reel, posting; never posts
   reel checkin [show|on|off]        client kits: the check-in to Greg (what it sends, turn it off or on)
 
 Options (edit / batch)
@@ -155,6 +160,7 @@ Options (edit / batch)
   --no-cuts                keep every frame                --no-zooms      no magic zooms
   --no-captions            no captions                     --active-word   karaoke pop on the spoken word
   --words-per-line <n>     captions words per line (preset default 3)
+  --no-layout              keep a wide two-person shot as shot (no speaker follow / split screen)
   --canvas <c>             auto (default) | portrait | landscape | square | source
   --music <file>           music bed, normalized and trimmed to length   --music-volume <0-1>  default 0.10
   --music-dir <folder>     pick the bed from a folder of "<Mood> - Title - Artist.mp3" files by the mood of what
@@ -249,6 +255,7 @@ const EDIT_OPTIONS = {
   script: { type: "string" },
   engine: { type: "string" },
   "no-verify": { type: "boolean" },
+  "no-layout": { type: "boolean" },
   model: { type: "string" },
   language: { type: "string" },
   hook: { type: "string" },
@@ -823,6 +830,18 @@ export async function main(argv, deps = {}) {
     case "doctor":
       if (rest.includes("--release-only")) { if (!releaseOnly()) process.exitCode = 1; return; }
       return doctor();
+    case "selfcheck": {
+      const { selfcheckCommand } = await import("./selfcheck.mjs");
+      const code = await selfcheckCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
+    case "key": {
+      const { keyCommand } = await import("./key-paste.mjs");
+      const code = await keyCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
     case "checkin": {
       const { checkinCommand } = await import("./checkin.mjs");
       const code = checkinCommand(rest);

@@ -291,9 +291,9 @@ export function describeLayout(plan) {
  * Build the portrait, speaker-framed source for one clip. Returns the output path, or null when the clip is not
  * wider than portrait or no face was found (the caller then uses the plain cut).
  */
-export async function reframeClip(src, out, { words, meta, fps = 30 }) {
+export async function reframeClip(src, out, { words, meta, fps = 30, scan: given = null }) {
   if (meta.width / meta.height <= 9 / 16 + 0.02) return null;
-  const scan = await scanFaces(src, { from: 0, to: meta.duration, step: 0.25 });
+  const scan = given || await scanFaces(src, { from: 0, to: meta.duration, step: 0.25 });
   if (!scan?.frames?.length) return null;
   const tracks = trackFaces(scan.frames);
   if (!tracks.length) return null;
@@ -306,4 +306,18 @@ export async function reframeClip(src, out, { words, meta, fps = 30 }) {
   const enc = process.platform === "darwin" ? ["-c:v", "h264_videotoolbox", "-q:v", "75"] : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "16"];
   await run("ffmpeg", ["-y", "-loglevel", "error", "-i", src, "-filter_complex", g, "-map", "[out]", "-map", "0:a?", "-r", String(fps), ...enc, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out], { quiet: true });
   return { out, plan };
+}
+
+/**
+ * Do at least two of the tracked faces really take turns talking? Real means a settled turn (2 s or more) and at
+ * least `total` seconds of talking each; a second face that never speaks (an audience member, a face in a picture
+ * behind the host) does not count. Returns {speakers: [track ids], turns}.
+ */
+export function speakingFaces(tracks, words, { duration, step = 0.25, hold = 2, total = 3 } = {}) {
+  if (tracks.length < 2 || !words?.length) return { speakers: [], turns: [] };
+  const turns = settleTurns(speakerTurns(tracks, words, { from: 0, to: duration, step }), { hold });
+  const spent = new Map();
+  for (const t of turns) spent.set(t.track, (spent.get(t.track) || 0) + (t.end - t.start));
+  const speakers = [...spent].filter(([, s]) => s >= total).map(([id]) => id);
+  return { speakers, turns };
 }

@@ -45,7 +45,7 @@ export function allowedFile(name) {
   if (name.startsWith("examples/accept/")) return /\.(?:json|svg|png|jpg|txt)$/.test(name);
   if (name.startsWith("dist/helpers/darwin-arm64/")) return parts.length === 4;
   if (parts[0] === "assets") return ["fonts", "icons", "vendor", "sfx"].includes(parts[1]);
-  return ["bin", "src", "scripts", "kit", "presets", "runtime", "licences"].includes(parts[0]);
+  return ["bin", "src", "scripts", "kit", "client-skills", "presets", "runtime", "licences"].includes(parts[0]);
 }
 
 export function copyApp(app, dest) {
@@ -54,7 +54,7 @@ export function copyApp(app, dest) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const name = prefix ? `${prefix}/${entry.name}` : entry.name;
       // Never traverse the checkout's dependencies (which may be a symlink to Greg's install).
-      if (!prefix && !["bin", "src", "scripts", "kit", "presets", "assets", "voice", "runtime", "licences", "examples", "dist", "package.json", "package-lock.json", "dictionary.json", "install.sh"].includes(entry.name)) continue;
+      if (!prefix && !["bin", "src", "scripts", "kit", "client-skills", "presets", "assets", "voice", "runtime", "licences", "examples", "dist", "package.json", "package-lock.json", "dictionary.json", "install.sh"].includes(entry.name)) continue;
       if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
         if (!prefix || ["dist/helpers", "examples/accept"].includes(name) || allowedFile(name + "/file")) visit(path.join(dir, entry.name), name);

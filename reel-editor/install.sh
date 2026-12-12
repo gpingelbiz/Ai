@@ -15,6 +15,8 @@
 #   --studio         also set up the Content Studio (needs --brand from a Content Studio kit): photo folder, Claude sign-in,
 #                    the client's Metricool brand, how images reach Metricool, posting times, the daily job
 #   --no-routine     skip Claude desktop routine setup (testing)
+#   --aside          client kits: also download and add the Aside browser without asking (it is asked about by default)
+#   --no-aside       client kits: do not add Aside or its Claude rule
 #   --no-watch       do not turn on the drop folder
 #   --no-link        do not link the `reel` command globally (testing)
 #   --dir <path>     where the code goes (default ~/Ai)
@@ -29,7 +31,7 @@ DIR="$HOME/Ai"
 VENV="$HOME/.reel-venv"
 CONF="$HOME/.reel"
 ZSHRC="$HOME/.zshrc"
-YES=0; LINK=1; WATCH=""; LOOK=""; ACCENT=""; TEXTC=""; BRAND=""; STUDIO=0; NO_ROUTINE=0; RELEASE=""; RUNTIME=""; RELEASE_ID=dev
+YES=0; LINK=1; WATCH=""; LOOK=""; ACCENT=""; TEXTC=""; BRAND=""; STUDIO=0; NO_ROUTINE=0; RELEASE=""; RUNTIME=""; RELEASE_ID=dev; ASIDE=""
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 while [ $# -gt 0 ]; do
@@ -45,6 +47,8 @@ while [ $# -gt 0 ]; do
     --release) RELEASE="$2"; shift ;;
     --studio) STUDIO=1 ;;
     --no-routine) NO_ROUTINE=1 ;;
+    --aside) ASIDE=y ;;
+    --no-aside) ASIDE=n ;;
     --dir) DIR="$2"; shift ;;
     *) echo "unknown option: $1"; exit 2 ;;
   esac
@@ -270,6 +274,7 @@ ok "look: $LOOK"
 bold "6/7  Keys and settings"
 node "$RUNTIME_HELPER" migrate-keys
 KEY=""
+[ "$LOOK" != brand ] || note "Press Return to skip any key. Later, Claude can open the key pages for you."
 if grep -q '^ELEVENLABS_API_KEY=' "$CONF/keys.env" 2>/dev/null; then
   ok "ElevenLabs key already set (kept)"
 else
@@ -446,6 +451,15 @@ if [ "$LOOK" = brand ]; then
   note "A few times a day this Mac tells Greg which release it runs and whether updates and checks passed (never your files or posts). See it: reel checkin   Turn it off: reel checkin off"
 fi
 
+# Client kits get one Claude skill, /reel-check. Only that folder is replaced; other skills are never touched.
+if [ "$LOOK" = brand ] && [ -f "$APP/client-skills/reel-check/SKILL.md" ]; then
+  if SKILL_DIR="$HOME/.claude/skills/reel-check" && rm -rf "$SKILL_DIR" && mkdir -p "$SKILL_DIR" && cp "$APP/client-skills/reel-check/SKILL.md" "$SKILL_DIR/SKILL.md"; then
+    ok "Claude check: type /reel-check in Claude to test your reels"
+  else
+    note "The /reel-check skill could not be added. It is optional; run this installer again later."
+  fi
+fi
+
 if [ -n "$RELEASE" ]; then
   note "Making your test reel"
   if [ "$LINK" = 1 ]; then "$HOME/.local/bin/reel" accept 2>&1 | tee -a "$CONF/install.log"; else node "$APP/bin/reel.mjs" accept 2>&1 | tee -a "$CONF/install.log"; fi
@@ -454,6 +468,25 @@ if [ -n "$RELEASE" ]; then
   out="$(find "$HOME/Reels/install-test" -type f -name '*.mp4' -print | sed -n '1p')"
   [ -n "$out" ] || die "The test reel is missing. See ~/.reel/install.log, then run this installer again."
   [ "$YES" = 1 ] || open "$out" || die "The test reel is ready at $out, but it could not be opened."
+fi
+
+# Aside: lets Claude open the key pages for a client and tell them what to click, and adds the rule that keeps Claude
+# from handing work to Aside's own AI. Client kits only. It runs inside an if, so a failure here never stops the
+# install or fires the ERR trap. A --yes or terminal-less run (the nightly pilot) only writes the Claude files unless
+# --aside was given, so it never downloads anything or touches /Applications.
+if [ "$LOOK" = brand ] && [ "$ASIDE" != n ]; then
+  ASIDE_ARGS=(aside)
+  if [ "$ASIDE" != y ] && { [ "$YES" = 1 ] || [ "$HAVE_TTY" != 1 ]; }; then
+    ASIDE_ARGS+=(--rule-only --no-open)
+  else
+    ask "Add the Aside browser so Claude can open your key pages for you? [Y/n]:" y
+    case "$REPLY" in n*|N*) ASIDE_ARGS+=(--rule-only --no-open) ;; esac
+  fi
+  if node "$APP/bin/reel.mjs" "${ASIDE_ARGS[@]}" 2>>"$CONF/install.log"; then
+    ok "Claude's Aside rules are in place"
+  else
+    note "Aside was not set up this time. Your reels are not affected. Later: type  reel aside  in Terminal."
+  fi
 fi
 
 if [ -n "$RELEASE" ] && [ "$STUDIO" = 1 ]; then

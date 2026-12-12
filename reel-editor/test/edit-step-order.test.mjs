@@ -6,7 +6,7 @@ import path from "node:path";
 import { runEdit, EDIT_STEPS } from "../src/pipeline.mjs";
 
 // The order an edit runs its steps in. A skipped, added or reordered step changes this list and fails the test.
-const ORDER = ["setup", "words", "secondOpinion", "wordFix", "cutPlan", "earCheck", "cleanFootage", "captionsHook", "cards", "broll", "layout", "audioExtras", "finish"];
+const ORDER = ["setup", "words", "secondOpinion", "wordFix", "cutPlan", "earCheck", "cleanFootage", "speakerFollow", "captionsHook", "cards", "broll", "layout", "audioExtras", "finish"];
 
 const SPOKEN = "Most coaches set their win bar way too high. So they never feel the win. Pick one number you can hit this week and hit it.";
 const words = SPOKEN.split(" ").map((text, i) => ({ text, start: 0.5 + i * 0.32, end: 0.5 + i * 0.32 + 0.26, prob: 0.99 }));

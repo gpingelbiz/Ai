@@ -457,7 +457,7 @@ export function photoPlan(copy, available) {
 }
 
 /** The prompt for Claude to match photos to slides by looking at the contact sheet (it may only Read the sheet). */
-export function photoPickPrompt({ sheet, count, copy, plan, guide }) {
+export function photoPickPrompt({ sheet, count, copy, plan, guide, allowProgress = false }) {
   return [
     `Read the image ${sheet}: a contact sheet of ${count} photos, numbered 1 to ${count} in red.`,
     "They are candidates for one Instagram post that publishes automatically with no person reviewing it.",
@@ -471,7 +471,7 @@ export function photoPickPrompt({ sheet, count, copy, plan, guide }) {
     "",
     "Pick the photo number that fits each slide best. The cover gets the strongest, clearest photo of the person. Never use one number twice.",
     "For every picked photo, give one short literal visual description of only what is visible. Do not guess identity, emotion, intent, location, results or context.",
-    "Also list every number that must never be posted: a screenshot, a document, a card or a screen with private details, someone else's post or logo, a photo where the main subject is a stranger, a child in swimwear or anything a client or a parent would not want public, and anything the brand guide rules out below.",
+    `Also list every number that must never be posted: a screenshot, a document, a card or a screen with private details, someone else's post or logo, a photo where the main subject is a stranger, a child in swimwear, an ID card, passport, license or any document, ${allowProgress ? "" : "a shirtless, swimwear or before and after progress shot of anyone, "}or anything a client or a parent would not want public, and anything the brand guide rules out below.`,
     "",
     "Brand guide rules on photos and AI (from the client's guide):",
     String(guide || "(none)").slice(0, 6000),
