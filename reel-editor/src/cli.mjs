@@ -31,6 +31,9 @@ Usage
   reel speaker approve <folder> --version v --by "Client name"   record explicit client approval
   reel speaker deliver <folder> --version v                  copy the approved files
   reel speaker status <folder>                              show progress and next step
+  reel aside [status|--rule-only|--no-open]   add the Aside browser so Claude can open your key pages; run again any time
+  reel key paste <elevenlabs|runway|pixabay|pexels>   save the key you just copied, checked first, never shown
+  reel key status                  which keys are saved (never their values)
   reel content-test --help                                 prepare and verify a branded reel delivery
   reel stitch <folder|clips...> [--order file] [--preset ...] [--use L3=2] [--drop L5] [edit options]
                                     ordered clips into one reel, with an order sheet and scene joins; a line said
@@ -828,6 +831,12 @@ export async function main(argv, deps = {}) {
     case "selfcheck": {
       const { selfcheckCommand } = await import("./selfcheck.mjs");
       const code = await selfcheckCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
+    case "key": {
+      const { keyCommand } = await import("./key-paste.mjs");
+      const code = await keyCommand(rest);
       if (code) process.exitCode = code;
       return;
     }

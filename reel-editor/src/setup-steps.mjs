@@ -12,6 +12,7 @@ import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
 import { KEY_NAMES, hasKey, saveKey, removeKey, validateCredential } from "./credentials.mjs";
 import { cloudflaredBin } from "./publish-folder.mjs";
 import { kitFolders } from "./studio-routine.mjs";
+import { asideStatus } from "./aside-claude.mjs";
 
 const read = (file, fallback) => {
   try { return JSON.parse(fs.readFileSync(file, "utf8")); }
@@ -43,6 +44,10 @@ export const SETUP_LINKS = Object.freeze({
   elevenlabs: "https://elevenlabs.io/app/developers/api-keys", runway: "https://dev.runwayml.com/",
   pixabay: "https://pixabay.com/api/docs/", pexels: "https://www.pexels.com/api/",
 });
+
+/** What the client pastes into Claude Code so it opens the key pages in Aside. The api-keys skill does the rest. */
+export const KEY_HELP_PROMPT = "Use the api-keys skill to open my key pages in Aside and walk me to each key.";
+export const KEY_HELP_MISSING = "To have Claude open these pages for you, type reel aside in Terminal first.";
 
 /** No command here creates media or posts. Both interfaces use these exact steps. */
 export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
@@ -228,6 +233,8 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
 
 const defaultDeps = (home) => ({
   run: spawnSync, detectConnectors, metricoolBrands, fetchFn: globalThis.fetch,
+  // Read only. Anything unexpected counts as not ready, never as an error on the setup page.
+  asideStatus: () => { try { return asideStatus({ home }); } catch { return { ready: false }; } },
   directReady: () => !!cloudflaredBin(),
   login(bin, args) { const child = spawn(bin, args, { stdio: "ignore", cwd: home }); child.on("error", () => {}); child.unref(); },
   desktopApp: () => ["/Applications/Claude.app", path.join(home, "Applications/Claude.app")].find((app) => fs.existsSync(app)),
@@ -278,7 +285,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
     reload();
     const current = config();
     const photos = expand(path.isAbsolute(current.photos) || current.photos.startsWith("~/") ? current.photos : path.join(studioRoot, current.photos), home);
-    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)) };
+    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)), keyHelp: { ready: (() => { try { return deps.asideStatus().ready === true; } catch { return false; } })(), prompt: KEY_HELP_PROMPT } };
   };
   return {
     steps, stateFile, studioRoot, snapshot,
@@ -344,8 +351,14 @@ export async function runTerminalSetup(setup, { ask, askSecret, write = console.
       edit = setup.steps.find((s) => s.id === saved[Number(choice) - 1].id);
     }
   }
+  let keyHintShown = false;
   for (let step = edit || setup.next(); step; step = setup.next()) {
     write(`\n${step.title}`);
+    if (step.secret && !keyHintShown) {
+      keyHintShown = true;
+      const help = setup.snapshot().keyHelp;
+      write(help?.ready ? `Claude can open these key pages for you. Open Terminal, type claude, press Return, then paste: ${help.prompt}` : KEY_HELP_MISSING);
+    }
     const checked = ["photos", "media", "schedule"].includes(step.id) ? setup.snapshot() : await setup.answer(step.id, { action: "check" });
     const view = checked.steps.find((s) => s.id === step.id);
     if (view.status === "done" && !["photos", "media", "schedule"].includes(step.id) && !edit) continue;

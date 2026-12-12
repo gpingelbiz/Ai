@@ -54,7 +54,21 @@ const button = (parent, title, action) => { const b = node('button', title, pare
 function render(state) {
   main.replaceChildren();
   notice.textContent = state.posting === 'off' ? 'Posting is off.' : 'Posting is on.';
+  let keyHelpShown = false;
   for (const step of state.steps) {
+    if (step.secret && !keyHelpShown) {
+      keyHelpShown = true;
+      const help = node('section', '', main);
+      node('h2', 'Let Claude open your key pages', help);
+      if (state.keyHelp?.ready) {
+        node('p', 'Open Terminal, type claude, press Return, then paste. Claude opens each key page in Aside and tells you what to click. You copy your key and paste it in the box below.', help);
+        const keyPrompt = state.keyHelp.prompt;
+        button(help, 'Open my key pages with Claude', async () => {
+          try { await navigator.clipboard.writeText(keyPrompt); notice.textContent = 'Copied. Paste it into Claude Code.'; }
+          catch { notice.textContent = 'Your browser blocked copying. Select this text and press Command C: ' + keyPrompt; }
+        });
+      } else node('p', 'To have Claude open these pages for you, type reel aside in Terminal first.', help);
+    }
     const section = node('section', '', main), title = node('h2', step.title, section);
     node('span', step.status === 'done' ? 'Done' : step.status === 'skipped' ? (step.id === 'brand' ? 'Plain look for now' : 'Skipped') : 'Needs you', title).className = 'status';
     if (step.message) node('p', step.message, section);

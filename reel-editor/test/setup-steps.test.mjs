@@ -367,3 +367,18 @@ test("with no brand list ever shown, a failed Save asks for Check instead of sav
   assert.match(view.message, /Click Check/);
   assert.equal(f.config().metricool.blogId, "");
 });
+
+test("the terminal setup prints the key help hint once, before the first key step", async (t) => {
+  for (const [ready, expected] of [[false, /type reel aside in Terminal first/], [true, /Use the api-keys skill/]]) {
+    const f = fixture(t, { asideStatus: () => ({ ready }) });
+    const setup = f.make();
+    for (const [id, answer] of Object.entries({ claude: { action: "check" }, metricool: brandAnswer, photos: {}, media: { route: "tunnel" }, brand: { action: "later" }, schedule: { posting: "off" } })) await setup.answer(id, answer);
+    const output = [];
+    await runTerminalSetup(setup, { ask: async (q, fallback) => (q === "Add, Skip, or Add later?" ? "skip" : q.startsWith("To change") ? "" : fallback), askSecret: () => assert.fail("no keys"), write: (line) => output.push(line) });
+    const hints = output.filter((line) => /Claude can open these key pages|type reel aside in Terminal first/.test(line));
+    assert.equal(hints.length, 1);
+    assert.match(hints[0], expected);
+    const at = output.indexOf(hints[0]);
+    assert.match(output[at - 1], /ElevenLabs key/);
+  }
+});

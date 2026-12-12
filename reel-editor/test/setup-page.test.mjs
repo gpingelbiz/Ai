@@ -150,3 +150,34 @@ test("the brand picker ticks the brand's networks, and Save brand is the confirm
   assert.match(page, /no networks connected yet/);
   assert.doesNotMatch(page, /I choose this brand and these networks/);
 });
+
+test("the key block offers the Claude button when Aside is ready, and the reel aside hint when it is not", async (t) => {
+  const { setup } = fixture(t), handler = createSetupHandler(setup, { token, origin });
+  const html = (await request(handler, { url: `/?token=${token}` })).body;
+  for (const text of ["Open my key pages with Claude", "navigator.clipboard.writeText", "type reel aside in Terminal first", "Open Terminal, type claude, press Return, then paste. Claude opens each key page in Aside and tells you what to click. You copy your key and paste it in the box below."]) assert.ok(html.includes(text), text);
+  assert.doesNotMatch(html, / — | – | - /);
+  const { KEY_HELP_PROMPT } = await import("../src/setup-steps.mjs");
+  const idle = JSON.parse((await request(handler)).body);
+  assert.equal(idle.keyHelp.ready, false);
+  assert.equal(idle.keyHelp.prompt, KEY_HELP_PROMPT);
+  assert.match(KEY_HELP_PROMPT, /api-keys/);
+  const ready = fixture(t);
+  ready.options.deps.asideStatus = () => ({ ready: true });
+  assert.equal(createSetup(ready.options).snapshot().keyHelp.ready, true);
+  ready.options.deps.asideStatus = () => { throw new Error("boom"); };
+  assert.equal(createSetup(ready.options).snapshot().keyHelp.ready, false);
+  // No new step: the key steps are the same four.
+  assert.deepEqual(idle.steps.filter((s) => s.secret).map((s) => s.id), ["key-elevenlabs", "key-runway", "key-pixabay", "key-pexels"]);
+});
+
+test("the page's service links match SETUP_LINKS and every key address is in the api-keys skill", async (t) => {
+  const { setup } = fixture(t), handler = createSetupHandler(setup, { token, origin });
+  const html = (await request(handler, { url: `/?token=${token}` })).body;
+  const pageLinks = new Function(`return ${html.match(/const links = (\{[^}]*\});/)[1]}`)();
+  const { SETUP_LINKS } = await import("../src/setup-steps.mjs");
+  const skill = fs.readFileSync(new URL("../kit/api-keys/SKILL.md", import.meta.url), "utf8");
+  for (const service of ["elevenlabs", "runway", "pixabay", "pexels"]) {
+    assert.equal(pageLinks[service], SETUP_LINKS[service], service);
+    assert.ok(skill.includes(SETUP_LINKS[service]), `the skill names ${SETUP_LINKS[service]}`);
+  }
+});

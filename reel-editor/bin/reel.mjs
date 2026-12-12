@@ -15,6 +15,11 @@ async function start() {
     process.exitCode = await acceptCommand(args.slice(1));
     return;
   }
+  if (args[0] === "aside") {
+    const { asideCommand } = await import("../src/aside-cmd.mjs");
+    process.exitCode = await asideCommand(args.slice(1));
+    return;
+  }
   // `elevenlabs onboard` writes this file; the offline editing check needs no keys. Release builds and kit-sync set
   // REEL_SKIP_ENV_LOCAL=1 so no test or build step they start ever sees a provider key.
   const envFile = path.join(PKG_ROOT, ".env.local");
