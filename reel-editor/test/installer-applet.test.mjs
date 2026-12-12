@@ -68,6 +68,14 @@ for (const studio of [false, true]) {
     assert.equal(a.call(handler("plausibleOriginal", `${FIX.mountPoint}/${app}`)), "false");
     assert.equal(a.call(handler("plausibleOriginal", `Kit/${app}`)), "false");
     assert.equal(a.call(handler("plausibleOriginal", "/Users/s/Downloads/Kit/Other.app")), "false");
+    // The real shape captured on this Mac: the source is the .app, the mount point has no /d, the app runs from <mount>/d/.
+    const C = FIX.captured;
+    const capSource = C.source.replace("Install Reels.app", app);
+    const capRunning = C.runningApp.replace("Install Reels.app", app);
+    const capLine = `${capSource} on ${C.mountPoint} ${C.flags}`;
+    assert.equal(a.call(handler("translocatedOriginal", capRunning, [other, capLine].join("\n"))), capSource);
+    assert.equal(a.call(handler("translocatedOriginal", capRunning.replace(/^\/private/, ""), capLine)), capSource);
+    assert.equal(a.call(handler("plausibleOriginal", capSource)), "true");
   });
 
   test(`kitOK needs the Install file, release.json, Brand and this kit's own .command: studio=${studio}`, { skip }, (t) => {

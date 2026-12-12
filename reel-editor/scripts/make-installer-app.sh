@@ -220,9 +220,9 @@ on run
   set mePath to POSIX path of (path to me)
   set here to do shell script "/usr/bin/dirname " & quoted form of mePath
   set kitPath to ""
-  if my kitOK(here) then
-    set kitPath to here
-  else if mePath contains "/AppTranslocation/" then
+  if mePath does not contain "/AppTranslocation/" then
+    if my kitOK(here) then set kitPath to here
+  else
     try
       set original to my translocatedOriginal(mePath, do shell script "/sbin/mount")
       if my plausibleOriginal(original) then set kitPath to do shell script "/usr/bin/dirname " & quoted form of original
@@ -261,7 +261,12 @@ on run
   repeat while kitPath is ""
     try
       set picked to my dropSlash(POSIX path of (choose folder with prompt "Choose the folder you unzipped. It is named like " & quote & "Your Brand Reels and Posts Kit" & quote & " and is usually in Downloads." default location (path to downloads folder)))
-    on error number -128
+    on error number errNum
+      if errNum is not -128 then
+        try
+          display dialog "The folder window could not open. Use the Terminal steps on the install page, or ask Greg." buttons {"OK"} default button "OK"
+        end try
+      end if
       return
     end try
     if my kitOK(picked) then

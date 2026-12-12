@@ -1,6 +1,13 @@
 {
-  "note": "Shapes of the mount line macOS writes for an App Translocation copy (nullfs, read-only). They are written from the documented form, not captured: this Mac refuses translocation to an unentitled helper (lsd logs 'unentitled caller attempting to create app translocation'), and the only other way to make one is to open a quarantined app, which raises a Gatekeeper dialog. Replace with a real capture at the end-to-end run. The parser accepts both: the source is the .app itself, or the folder that holds it.",
+  "note": "Shapes of the mount line macOS writes for an App Translocation copy (nullfs, read-only). They are written from the documented form, not captured: this Mac refuses translocation to an unentitled helper (lsd logs 'unentitled caller attempting to create app translocation'), and the only other way to make one is to open a quarantined app, which raises a Gatekeeper dialog. Replace with a real capture at the end-to-end run. The parser accepts both: the source is the .app itself, or the folder that holds it. The 'captured' entry below is a real capture of the shape and is the one that matters.",
   "uuid": "6B0AEBA7-B63F-4E25-8A1F-8AE3D4F9CD8A",
   "mountPoint": "/private/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/AppTranslocation/6B0AEBA7-B63F-4E25-8A1F-8AE3D4F9CD8A/d",
-  "flags": "(nullfs, local, nodev, nosuid, read-only, nobrowse, mounted by someone)"
+  "flags": "(nullfs, local, nodev, nosuid, read-only, nobrowse, mounted by someone)",
+  "captured": {
+    "note": "Real shape captured 2026-12-12 on macOS (Darwin 25.6) by opening an approved, quarantined Install Reels.app from a scratch kit folder (it only showed the folder window and was closed). Folder and user names are replaced; the form is exact: the mount source is the .app itself, the mount point is AppTranslocation/<UUID> with no /d, and the app runs from <mount point>/d/Install Reels.app.",
+    "source": "/Users/someone/Downloads/Your Brand Reels and Posts Kit/Install Reels.app",
+    "mountPoint": "/private/var/folders/ab/abcdefghijklmnopqrstuvwx0000gn/T/AppTranslocation/9D0C41E3-60DE-4C91-8C1B-A73712260EB2",
+    "flags": "(nullfs, local, nodev, nosuid, read-only, nobrowse, mounted by someone)",
+    "runningApp": "/private/var/folders/ab/abcdefghijklmnopqrstuvwx0000gn/T/AppTranslocation/9D0C41E3-60DE-4C91-8C1B-A73712260EB2/d/Install Reels.app/"
+  }
 }
