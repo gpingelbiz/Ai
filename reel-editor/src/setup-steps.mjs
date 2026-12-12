@@ -5,7 +5,7 @@ import readline from "node:readline";
 import { ReadStream, WriteStream } from "node:tty";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { initStudio, withDefaults, parseTime, hhmm, studioPaths, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
+import { initStudio, withDefaults, parseTime, hhmm, studioPaths, effectiveSlots, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
 import { guideReady } from "./client-status.mjs";
 import { renderBrandPrompt, kitBrandPaths, PLAIN_CHOICE } from "./brand-prompt.mjs";
 import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
@@ -48,6 +48,15 @@ export const SETUP_LINKS = Object.freeze({
 /** What the client pastes into Claude Code so it opens the key pages in Aside. The api-keys skill does the rest. */
 export const KEY_HELP_PROMPT = "Use the api-keys skill to open my key pages in Aside and walk me to each key.";
 export const KEY_HELP_MISSING = "To have Claude open these pages for you, type reel aside in Terminal first.";
+export const PHOTOS_TEXT = Object.freeze({
+  intro: "Choose where your posts get their photos. Apple Photos is easiest. Posts use good photos of you from your Photos library, one per moment, and each is used once. Nothing leaves this Mac except the photos that go on a post.",
+  fullDisk: "Your Mac needs to let Reels Photos read your Photos library. Click Open settings. In Full Disk Access, turn on Reels Photos. If it is not in the list, click the plus button, open Applications, choose Reels Photos and click Open. Then come back and click Check.",
+  noName: "Photos does not know your name yet. Open Photos, click People, click your face and click Add Name. Type your name, then come back and click Check.",
+  pick: "Which one is you?",
+  control: "When your Mac asks if Reels Photos can control Photos, click OK. If you clicked Don't Allow, open System Settings, then Privacy and Security, then Automation, and turn on Photos under Reels Photos. Then click Check.",
+  done: "Apple Photos is ready. Your first photos are being copied into Desktop/Reels/Photos/Apple Photos now.",
+  folder: "Posts use the photos you put in this folder. Each photo is used once.",
+});
 
 /** No command here creates media or posts. Both interfaces use these exact steps. */
 export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
@@ -79,6 +88,45 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
     const list = await deps.metricoolBrands(connector);
     return { ok: false, connector, brands: list.map((b) => ({ id: String(b.id), name: String(b.label), networks: b.networks.filter((n) => NETWORKS.includes(n)), timezone: String(b.timezone || "") })), message: "Choose your brand by name and confirm where posts will go." };
   };
+  // Apple Photos: the client's Photos library is read only by the Reels Photos helper app (see apple-photos-helper.mjs).
+  // People's names and thumbnails come back as "transient" data: the setup page may show them, but they are never saved
+  // in setup-state.json.
+  let applePending = false;
+  const appleCheck = async (automation) => {
+    let r;
+    try { r = await deps.photosHelper.check({ studio: studioRoot, automation }); }
+    catch { return { fail: needs("Reels Photos could not be reached. Try Set up Apple Photos again.") }; }
+    if (r?.error) return { fail: needs(r.error) };
+    if (r.db === "denied") return { fail: needs(PHOTOS_TEXT.fullDisk, { transient: { pane: "files" } }) };
+    if (r.db === "no-library") return { fail: needs("Your Photos library was not found in Pictures. Open the Photos app once, then click Check.", { transient: { pane: "files" } }) };
+    if (r.db !== "ok") return { fail: needs(r.why || "Your Photos library could not be read. Try again.", { transient: { pane: "files" } }) };
+    if (!r.people?.length) return { fail: needs(PHOTOS_TEXT.noName, { transient: { pane: "files" } }) };
+    if (automation && r.photos === "denied") return { fail: needs(PHOTOS_TEXT.control, { transient: { pane: "automation", people: r.people, albums: r.albums } }) };
+    return { r };
+  };
+  const appleSetUp = async () => {
+    try { await deps.photosHelper.install({ studio: studioRoot }); }
+    catch { return needs("Reels Photos could not be built on this Mac. Ask your kit provider for help."); }
+    const { r, fail } = await appleCheck(false);
+    if (fail) return fail;
+    return needs(PHOTOS_TEXT.pick, { transient: { pane: "files", people: r.people.map(({ uuid, name, photos, thumb }) => ({ uuid, name, photos, thumb: thumb || "" })), albums: (r.albums || []).map(({ uuid, title, photos }) => ({ uuid, title, photos })) } });
+  };
+  const appleConfirm = async (answer) => {
+    if (answer.confirm !== true) return needs("Choose which one is you and confirm it.");
+    const since = String(answer.since || "").trim();
+    if (since && !/^\d{4}-\d{2}-\d{2}$/.test(since)) return needs("Choose a date, or leave it empty to use all your photos.");
+    const { r, fail } = await appleCheck(true);
+    if (fail) return fail;
+    const me = r.people.find((p) => p.uuid === answer.person);
+    if (!me) return needs("Choose which one is you from the list.", { transient: { pane: "files", people: r.people, albums: r.albums || [] } });
+    const album = answer.album ? (r.albums || []).find((a) => a.uuid === answer.album) : null;
+    if (answer.album && !album) return needs("Choose an album from the list, or all photos of you.", { transient: { pane: "files", people: r.people, albums: r.albums || [] } });
+    patch({ applePhotos: { enabled: true, person: me.uuid, personName: me.name, album: album?.uuid || "", albumName: album?.title || "", since } });
+    applePending = false;
+    // The first copy runs in the background; the daily run does it again before every post.
+    Promise.resolve().then(() => deps.photosHelper.sync({ studio: studioRoot })).catch(() => {});
+    return done({ source: "apple" }, { message: PHOTOS_TEXT.done });
+  };
   return [
     account("claude", "Claude sign in", false),
     {
@@ -105,18 +153,29 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
       },
     },
     {
-      id: "photos", title: "Your photo folder", optional: false, skip: false,
-      async check() {
+      id: "photos", title: "Your photos", optional: false, skip: false,
+      async check(state) {
+        const ap = config().applePhotos;
+        if (ap.enabled === true && ap.person) return done({ source: "apple" });
+        // After "Set up Apple Photos", Check tries the Apple route again (the client may just have turned a permission on).
+        if (applePending) return appleSetUp();
         const selected = config().photos;
         const folder = expand(path.isAbsolute(selected) || selected.startsWith("~/") ? selected : path.join(studioRoot, selected), home);
         return fs.existsSync(folder) && fs.statSync(folder).isDirectory() ? done({ folder }) : needs("Choose a photo folder that exists on this Mac.");
       },
       async run(state, answer) {
+        if (answer.action === "open-settings") {
+          try { await deps.photosHelper.openSettings({ pane: answer.pane === "automation" ? "automation" : "files", studio: studioRoot }); } catch {}
+          return needs(answer.pane === "automation" ? PHOTOS_TEXT.control : PHOTOS_TEXT.fullDisk, { transient: { pane: answer.pane === "automation" ? "automation" : "files" } });
+        }
+        if (answer.source === "apple" && answer.action === "set-up") { applePending = true; return appleSetUp(); }
+        if (answer.source === "apple") return appleConfirm(answer);
         const folder = expand(answer.folder || path.join(studioRoot, "Photos"), home);
         if (protectedFolder(folder, home)) return needs("Choose a folder in Pictures or your home folder so background jobs can read it.");
         if (folder === path.join(studioRoot, "Photos")) fs.mkdirSync(folder, { recursive: true });
         if (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) return needs("Choose a photo folder that exists on this Mac.");
-        patch({ photos: folder });
+        applePending = false;
+        patch({ photos: folder, applePhotos: { enabled: false } });
         return done({ folder });
       },
     },
@@ -152,7 +211,7 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
     {
       id: "schedule", title: "Posting and photo times", optional: false, skip: false,
       async check(state) {
-        const answer = { posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost };
+        const answer = { posting: config().publish.mode, slots: effectiveSlots(config(), readGuide(studioRoot)), autoPost: config().autoPost };
         return state.steps.schedule?.status === "done" ? done(answer) : needs("Choose whether to keep posting off or turn it on.", { answer });
       },
       async run(state, answer) {
@@ -180,9 +239,11 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
           const times = slots.map((s) => parseTime(s.time)).map((t) => t.h * 60 + t.m).sort((a, b) => a - b);
           if (times.some((t, i) => i && t - times[i - 1] < 120)) return needs("Leave at least two hours between photo posts.");
           changes.slots = slots;
+          // Times the client chose (or cleared) replace the new kit starting times for good.
+          changes.slotsWhenGuideReady = [];
         }
         patch(changes);
-        return done({ posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost });
+        return done({ posting: config().publish.mode, slots: effectiveSlots(config(), readGuide(studioRoot)), autoPost: config().autoPost });
       },
     },
     ...Object.keys(KEY_NAMES).map((service) => ({
@@ -235,6 +296,21 @@ const defaultDeps = (home) => ({
   run: spawnSync, detectConnectors, metricoolBrands, fetchFn: globalThis.fetch,
   // Read only. Anything unexpected counts as not ready, never as an error on the setup page.
   asideStatus: () => { try { return asideStatus({ home }); } catch { return { ready: false }; } },
+  // The Reels Photos helper app does all the work that needs the client's Photos library.
+  photosHelper: {
+    async install({ studio }) {
+      const helper = await import("./apple-photos-helper.mjs");
+      const built = await helper.installHelper({ home });
+      helper.allowStudio({ home, studio });
+      return built;
+    },
+    async check({ studio, automation }) { return (await import("./apple-photos-helper.mjs")).requestJob({ home, studio, action: "check", automation, timeoutMs: 120000 }); },
+    async sync({ studio }) { return (await import("./apple-photos-helper.mjs")).requestJob({ home, studio, action: "sync", wait: false }); },
+    async openSettings({ pane }) {
+      const helper = await import("./apple-photos-helper.mjs");
+      return pane === "automation" ? helper.openAutomationSettings() : helper.openFullDiskSettings({ home });
+    },
+  },
   directReady: () => !!cloudflaredBin(),
   login(bin, args) { const child = spawn(bin, args, { stdio: "ignore", cwd: home }); child.on("error", () => {}); child.unref(); },
   desktopApp: () => ["/Applications/Claude.app", path.join(home, "Applications/Claude.app")].find((app) => fs.existsSync(app)),
@@ -281,11 +357,24 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
   const deps = { ...defaultDeps(home), ...overrides };
   const steps = createSetupSteps({ home, studioRoot, deps, config, patch });
   let busy = false;
+  // In memory only: the people Photos knows and their thumbnails. Never written to setup-state.json.
+  const transient = {};
   const snapshot = () => {
     reload();
     const current = config();
     const photos = expand(path.isAbsolute(current.photos) || current.photos.startsWith("~/") ? current.photos : path.join(studioRoot, current.photos), home);
-    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)), keyHelp: { ready: (() => { try { return deps.asideStatus().ready === true; } catch { return false; } })(), prompt: KEY_HELP_PROMPT } };
+    const view = ({ id, title, optional, skip, secret, prompt, plainChoice }) => {
+      const saved = state.steps[id] || {};
+      const entry = { id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...saved };
+      if (id === "photos") {
+        entry.intro = PHOTOS_TEXT.intro;
+        if (transient.photos) entry.apple = transient.photos;
+        // The saved answer only says "apple"; the names come from studio.json, which is the client's own file.
+        if (saved.answer?.source === "apple" && current.applePhotos.enabled) entry.answer = { ...saved.answer, personName: current.applePhotos.personName, albumName: current.applePhotos.albumName, since: current.applePhotos.since };
+      }
+      return entry;
+    };
+    return { version: state.version, studioRoot, steps: steps.map(view), posting: current.publish.mode, autoPost: current.autoPost, slots: effectiveSlots(current, readGuide(studioRoot)), photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)), keyHelp: { ready: (() => { try { return deps.asideStatus().ready === true; } catch { return false; } })(), prompt: KEY_HELP_PROMPT } };
   };
   return {
     steps, stateFile, studioRoot, snapshot,
@@ -317,6 +406,8 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
           try { result = answer.action === "check" ? await step.check(state) : await step.run(state, answer); }
           catch { result = needs("This check could not finish. Your saved answers are kept. Try again when you are ready."); }
         }
+        if (result.transient !== undefined) transient[id] = result.transient;
+        else if (result.ok) delete transient[id];
         state.steps[id] = { status: result.skipped ? "skipped" : result.ok ? "done" : "needs-you", answer: result.answer || {}, ...(result.message ? { message: result.message } : {}), ...(result.brands ? { brands: result.brands } : id === "metricool" && state.steps[id]?.brands && !result.ok ? { brands: state.steps[id].brands } : {}), ...(result.connector ? { connector: result.connector } : id === "metricool" && state.steps[id]?.connector ? { connector: state.steps[id].connector } : {}), ...(result.tasks ? { tasks: result.tasks } : {}), ...(result.desktopMissing ? { desktopMissing: true } : {}), ...(result.instructions ? { instructions: result.instructions } : {}) };
         atomic(stateFile, state);
         return snapshot();
@@ -336,6 +427,35 @@ export async function askDailySlots(ask, slots = []) {
     next.push({ format, time: hhmm(time) });
   }
   return next;
+}
+
+/** The Apple Photos choice in the Terminal: people are numbered (no thumbnails). Returns the answer, or null to finish later. */
+async function terminalApplePhotos(setup, { ask, write }) {
+  for (let tries = 0; tries < 8; tries++) {
+    const after = (await setup.answer("photos", { source: "apple", action: "set-up" })).steps.find((s) => s.id === "photos");
+    const people = after.apple?.people || [];
+    if (people.length) {
+      write(PHOTOS_TEXT.pick);
+      people.forEach((p, i) => write(`${i + 1}. ${p.name} (${p.photos} photos)`));
+      const n = Number(await ask("Type the number that is you:", ""));
+      if (!people[n - 1]) return null;
+      const albums = after.apple?.albums || [];
+      let album = "";
+      if (albums.length) {
+        write("Only use photos from this album, or leave empty for all photos of you:");
+        albums.forEach((a, i) => write(`${i + 1}. ${a.title} (${a.photos} photos)`));
+        album = albums[Number(await ask("Album number, or leave empty:", "")) - 1]?.uuid || "";
+      }
+      const since = await ask("Only use photos taken on or after this date (YYYY-MM-DD), or leave empty:", "");
+      const confirm = /^yes$/i.test(await ask("Type yes if this is you and these photos are right for your posts:", ""));
+      return { source: "apple", person: people[n - 1].uuid, album, since, confirm };
+    }
+    if (after.message) write(after.message);
+    const next = (await ask("Type settings to open System Settings, check to try again, or leave empty to finish later:", "")).toLowerCase();
+    if (next === "settings") await setup.answer("photos", { action: "open-settings", pane: after.apple?.pane });
+    else if (next !== "check") return null;
+  }
+  return null;
 }
 
 /** Questions are injected in tests; secrets never go through a normal echoed question. */
@@ -377,7 +497,13 @@ export async function runTerminalSetup(setup, { ask, askSecret, write = console.
       const networks = (await ask("Type the connected network names you want, separated by commas:", "")).split(",").map((s) => s.trim()).filter(Boolean);
       const confirm = /^yes$/i.test(await ask("Use this brand and these networks? Type yes to confirm:", ""));
       answer = { brand, brandId, networks, confirm };
-    } else if (step.id === "photos") answer = { folder: await ask("Photo folder:", checked.photos) };
+    } else if (step.id === "photos") {
+      write(PHOTOS_TEXT.intro);
+      if (/^apple/i.test(await ask("Type apple to use Apple Photos, or press Return to use a folder:", "folder"))) {
+        answer = await terminalApplePhotos(setup, { ask, write });
+        if (!answer) break;
+      } else { write(PHOTOS_TEXT.folder); answer = { folder: await ask("Photo folder:", checked.photos) }; }
+    }
     else if (step.id === "media") {
       write(describeSetupAnswer("media", checked.hosting));
       const choice = await ask("Leave empty to keep this route, type mac for this Mac, or advanced for Google Drive and Dropbox:", "");
@@ -453,7 +579,10 @@ export function describeSetupAnswer(id, answer = {}) {
   if (answer.choice) return answer.choice === "later" ? "Add later." : "Skipped.";
   if (answer.signedIn) return "Signed in.";
   if (id === "metricool" && answer.brand) return `${answer.brand}: ${answer.networks.join(", ")}. Time zone: ${answer.timezone}.`;
-  if (id === "photos") return answer.folder || "";
+  if (id === "photos") {
+    if (answer.source !== "apple") return answer.folder || "";
+    return answer.personName ? `Apple Photos: photos of ${answer.personName}${answer.albumName ? `, album ${answer.albumName}` : ""}${answer.since ? `, taken since ${answer.since}` : ""}.` : "Apple Photos is on.";
+  }
   if (id === "media") return answer.route === "tunnel" ? "Directly from this Mac." : `${answer.route === "drive" ? "Google Drive" : "Dropbox"}: ${answer.folder}`;
   if (id === "schedule") return `Posting is ${answer.posting === "off" ? "off" : "on"}. Photo times: ${answer.slots?.map((s) => `${s.format} at ${s.time}`).join(", ") || "None"}.`;
   if (answer.saved) return answer.verified ? "Key saved and checked." : "Key already saved. It has not been checked here.";

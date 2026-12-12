@@ -141,7 +141,7 @@ export async function repairShortCopy(studio, copy, indexes, { write = claudeCop
  * face goes on the cover and the rest in order. Returns {bySlide: [photo|null], vetoed: [photo]}.
  */
 export async function choosePhotos(studio, copy, { workDir, pick = true, pool: given } = {}) {
-  const pool = given || await photoPool(studio.photos, { checksFile: studio.paths.checks, ledgerFile: studio.paths.used });
+  const pool = given || await photoPool(studio.photoDirs || studio.photos, { checksFile: studio.paths.checks, ledgerFile: studio.paths.used, appleFile: studio.paths.applePhotos });
   const candidates = pickPhotos(pool.usable, 24);
   const plan = photoPlan(copy, candidates.length);
   const bySlide = copy.slides.map(() => null);
@@ -151,7 +151,7 @@ export async function choosePhotos(studio, copy, { workDir, pick = true, pool: g
   if (pick) {
     try {
       const sheet = await contactSheet(candidates.map((c) => c.file), path.join(workDir, "photo-sheet.jpg"));
-      const reply = await runClaude(["-p", photoPickPrompt({ sheet, count: candidates.length, copy, plan, guide: studio.guide }), "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config", "--output-format", "text"], 240000);
+      const reply = await runClaude(["-p", photoPickPrompt({ sheet, count: candidates.length, copy, plan, guide: studio.guide, allowProgress: studio.config.photoRules?.allowProgress === true }), "--tools", "Read", "--allowedTools", "Read", "--strict-mcp-config", "--output-format", "text"], 240000);
       const r = parsePhotoPicks(reply, { plan, count: candidates.length });
       for (const [i, why] of r.never) vetoed.push({ ...candidates[i], vetoWhy: why });
       for (const [i, description] of r.descriptions) candidates[i].visualDescription = description;
@@ -171,6 +171,14 @@ export async function choosePhotos(studio, copy, { workDir, pick = true, pool: g
     if (next < candidates.length) { bySlide[si] = candidates[next]; used.add(next); next++; }
   }
   return { bySlide, vetoed, pool };
+}
+
+/** The sync, done by the Reels Photos helper app: it holds the permission to read the client's Photos library. */
+async function helperSync(studio) {
+  const { requestJob } = await import("./apple-photos-helper.mjs");
+  const r = await requestJob({ studio: studio.paths.root, action: "sync", timeoutMs: 10 * 60000 });
+  if (r.error) throw new Error(r.error);
+  return r;
 }
 
 /** Codex stills for slides that have no photo, when the client's studio allows AI pictures and Codex is set up. */
@@ -456,6 +464,13 @@ export async function runDaily(dir, { dryRun = false, noPublish = false, only = 
     if (publishing) for (const p of retryable(posts, { tz: c.timezone, now }).filter((p) => c.reels.publisher !== "claude" || !["reel", "trial"].includes(p.format))) {
       try { results.push(await publishPost(studio, p, { connectors, deps })); }
       catch (e) { results.push(failPublish(studio, p, e)); }
+    }
+    // New photos of the client come out of Apple Photos before the posts that use them. A failure never stops the run.
+    if (slots.length && c.applePhotos?.enabled === true) {
+      let problem = "";
+      try { const r = await (deps.syncApplePhotos || helperSync)(studio); if (r && r.ok === false) problem = r.why || "the sync did not finish"; }
+      catch (e) { problem = String(e.message).split("\n")[0]; }
+      if (problem) studioLog(studio.paths, `Apple Photos: ${problem}; using the photos already in the folder`);
     }
     for (const slot of slots) {
       let record;

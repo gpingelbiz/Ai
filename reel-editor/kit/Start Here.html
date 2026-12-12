@@ -159,11 +159,11 @@
     <li>Double click <b><!-- app -->Install Reels.app<!-- /app --><!-- no-app -->Install Reels.command<!-- /no-app --></b> (not the Reel Editor one). It installs the reel editor in your brand first, then asks six things:
       <table>
         <tr><th>Question</th><th>What to do</th></tr>
-        <tr><td>Your photos</td><td>Drag the folder with your photos into the Terminal window and press Return, or press Return to use <b>Desktop/Reels/Photos</b>. A folder on the Desktop, in Documents or in Downloads can't be read by a background job on a Mac, so the installer offers to copy those photos in. Photos from the Photos app: select them, File, Export, into this folder.</td></tr>
+        <tr><td>Your photos</td><td>Drag the folder with your photos into the Terminal window and press Return, or press Return to use <b>Desktop/Reels/Photos</b>. A folder on the Desktop, in Documents or in Downloads can't be read by a background job on a Mac, so the installer offers to copy those photos in. Apple Photos is the easy way: on the setup page open Your photos and click Set up Apple Photos. When asked, turn on Full Disk Access for Reels Photos in System Settings, choose which person in Photos is you, and click OK when your Mac asks if Reels Photos can control Photos. Posts then use good photos of you from your Photos library, one per moment, each used once, copied into <b>Desktop/Reels/Photos/Apple Photos</b>. If a photo of someone else turns up, run <code>reel photos not-me</code> followed by that photo's file and it is never used again.</td></tr>
         <tr><td>Claude</td><td>If Claude isn't signed in, it opens here: sign in with <b>your</b> Claude account, then type <code>/exit</code> and press Return. Claude writes your posts in your voice and talks to Metricool for you.</td></tr>
         <tr><td>Metricool</td><td>On claude.ai open <b>Settings, Connectors</b>, find <b>Metricool</b>, click Connect and sign in with your Metricool account (the installer opens the page). Then pick your brand from the list.</td></tr>
         <tr><td>How images reach Metricool</td><td>See the three ways below. Press Return for the first one if you're not sure.</td></tr>
-        <tr><td>Posting times</td><td>Return keeps a carousel at 10:00 and a static at 18:00 every day in your time zone, or type your own.</td></tr>
+        <tr><td>Posting times</td><td>Once your brand guide is finished, one carousel at 10 AM and one static post at 4 PM are made each day in your time zone. Change or clear these times on the setup page. Posting stays off until you choose Turn on posting.</td></tr>
         <tr><td>First posts</td><td>Photo posts start after you finish your brand guide, at the next 6 AM run. For an earlier start, press Run now on daily-posts in the Claude app.</td></tr>
       </table>
     </li>
@@ -192,7 +192,7 @@
   <h3>Your folder</h3>
   <table>
     <tr><th>In Desktop/Reels</th><th>What it is</th></tr>
-    <tr><td>Photos</td><td>(or the folder you picked) Where posts take photos from. Each photo is used once and never again. Blurry, dark, washed-out, tiny shots, screenshots and photos with a cut off face are skipped by themselves.</td></tr>
+    <tr><td>Photos</td><td>(or the folder you picked) Where posts take photos from. Each photo is used once and never again. Blurry, dark, washed-out, tiny shots, screenshots and photos with a cut off face are skipped by themselves. Photos copied from Apple Photos wait in the Apple Photos folder inside it.</td></tr>
         <tr><td>Publish</td><td>Drop a finished reel (its folder from Desktop/Reels, or a video with a <code>.txt</code> caption of the same name). It is scheduled as it is, on the next day without a reel at your best hour; nothing is edited again. <b>Desktop/Reels/Publish</b> is a shortcut to it.</td></tr>
     <tr><td>Made</td><td>A copy of every post: the slides or the reel, the caption, and <b>Scheduled.txt</b> with the time and the Metricool link. Reference only: nothing here needs you.</td></tr>
     <tr><td>Brand</td><td>Your brand: <code>brand-guide.md</code> (your Brand &amp; Messaging Guide: the pillars, the mix, your never-do list), <code>voice.md</code>, <code>brand.json</code> (colors, fonts) and your fonts.</td></tr>
@@ -231,7 +231,7 @@
     <tr><td>The hook covers your face</td><td>Add <code>#top</code> or <code>#low</code> to the clip's name and drop it again.</td></tr>
 <!-- studio -->
     <tr><td>A post was not made or not scheduled</td><td>Read the notification, then <b>Not posted.txt</b> in its Made folder, or run <code>reel studio status</code>. Most often: Claude signed out (open Terminal, type <code>claude</code>, sign in), Metricool disconnected (claude.ai, Settings, Connectors), or the Mac was off or the Claude app was closed at 6 AM or noon. Open the Claude app and press Run now on daily-posts.</td></tr>
-    <tr><td>"No unused photos"</td><td>Every photo has been used once. Drop new photos into your photo folder; <code>reel photos</code> shows how many are ready and why any were skipped.</td></tr>
+    <tr><td>"No unused photos"</td><td>Every photo has been used once. Drop new photos into your photo folder, or with Apple Photos on run <code>reel photos sync</code> to copy more; <code>reel photos</code> shows how many are ready and why any were skipped. If Reels Photos loses its permission, run <code>reel setup</code> and open Your photos.</td></tr>
 <!-- /studio -->
     <tr><td>Anything else, or to update</td><td>Double click the installer again. It updates and repairs, and keeps your settings.</td></tr>
   </table>
