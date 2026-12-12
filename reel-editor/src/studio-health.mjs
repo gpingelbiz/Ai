@@ -153,6 +153,11 @@ export async function studioHealth(dir, { now = new Date(), dropFolders = null, 
         }
       } catch (e) { issues.push(`Metricool health check failed: ${String(e.message).split("\n")[0]}`); }
     }
+    if (config.applePhotos?.enabled) {
+      const sync = read(paths.appleSync, null);
+      if (sync && (sync.db === "denied" || sync.photos === "denied")) issues.push("Reels Photos lost permission to read Apple Photos. Run reel setup and open Your photos.");
+      else if (sync && sync.ok === false) issues.push(`Apple Photos sync needs attention: ${sync.why || "it did not finish"}`);
+    }
     // A routine post on hold is never resent, so it would alert forever; it stops alerting a week after its date.
     for (const p of readPosts(paths).filter((p) => ["failed", "not-posted", "held"].includes(p.status) && (config.daily.publisher !== "claude" || p.day >= addDays(day, -7)))) issues.push(`Post needs attention (${p.day} ${p.time}): ${p.why || p.status}`);
   }

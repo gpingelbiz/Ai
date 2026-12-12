@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseArgs } from "node:util";
-import { loadStudio, studioPaths, studioDir, initStudio, readPosts, withDefaults, checkStudio, photosDir } from "./content-studio.mjs";
-import { photoPool, pickPhotos, contactSheet, markUsed, photoKey, skipSummary } from "./photos.mjs";
+import { loadStudio, studioPaths, studioDir, initStudio, readPosts, withDefaults, checkStudio, photosDir, photoDirs } from "./content-studio.mjs";
+import { photoPool, pickPhotos, contactSheet, markUsed, photoKey, skipSummary, readAppleMap, readLedger } from "./photos.mjs";
 import { readJSON, PKG_ROOT, ensureDir } from "./util.mjs";
 
 /** `reel photos`, `reel daily` and `reel studio`: the Content Studio commands. */
@@ -13,6 +13,10 @@ export const STUDIO_USAGE = `Your reels and posts (your folders and posting sett
   reel photos [status|check|sheet|pick <n>|use <file>...] [--studio <dir>] [--limit 36]
                                     the photo folder: what is usable, what was skipped and why, a contact sheet,
                                     the next picks; "use" marks photos as spent (they are never offered again)
+  reel photos people|albums [--studio <dir>]  (Apple Photos, on the client's own Mac) who and which albums Photos knows
+  reel photos sync [--studio <dir>]           copy the next good photos of you out of Apple Photos now
+  reel photos not-me <file>...                that is not me: never use it (and delete it if it came from Apple Photos)
+  reel photos install-helper [--studio <dir>] build the Reels Photos app and let this studio use it
   reel daily [--studio <dir>] [--dry-run] [--no-publish] [--only carousel|static] [--limit <n>] [--day YYYY-MM-DD]
                                     fill every open posting slot in the next days: job from the brand guide's mix,
                                     copy in the client's voice (Claude), unused photos, slides in their brand,
@@ -39,14 +43,22 @@ export async function photosCommand(args) {
   if (values.help) return console.log(STUDIO_USAGE);
   const paths = studioPaths(values.studio);
   const config = fs.existsSync(paths.config) ? withDefaults(readJSON(paths.config)) : withDefaults({});
-  const dir = values.folder ? path.resolve(values.folder) : photosDir(config, paths);
-  const pool = await photoPool(dir, { checksFile: paths.checks, ledgerFile: paths.used });
+  const dirs = values.folder ? [path.resolve(values.folder)] : photoDirs(config, paths);
+  const dir = dirs[0];
   const [cmd = "status", ...rest] = positionals;
+  if (["people", "albums", "sync", "apple-job", "not-me", "install-helper"].includes(cmd)) return appleCommand(cmd, rest, { paths, config });
+  const pool = await photoPool(dirs, { checksFile: paths.checks, ledgerFile: paths.used, appleFile: paths.applePhotos });
   if (cmd === "status") {
-    console.log(`photos in ${dir}: ${pool.all.length}`);
+    console.log(`photos in ${dirs.join(" and ")}: ${pool.all.length}`);
     console.log(`  ready to post: ${pool.usable.length}`);
     console.log(`  already used: ${pool.used.length}`);
     console.log(`  skipped: ${pool.skipped.length}${pool.skipped.length ? ` (${skipSummary(pool.skipped)})` : ""}`);
+    const ap = config.applePhotos;
+    if (ap?.enabled) {
+      let last = null;
+      try { last = readJSON(paths.appleSync); } catch {}
+      console.log(`  Apple Photos: on, photos of ${ap.personName || "you"}${ap.albumName ? `, album ${ap.albumName}` : ""}${ap.since ? `, since ${ap.since}` : ""}${last ? `; last sync ${String(last.at).slice(0, 16).replace("T", " ")}: ${last.ok ? `${last.ready} ready` : last.why || "needs attention"}` : "; not synced yet"}`);
+    } else console.log("  Apple Photos: off");
     return;
   }
   if (cmd === "check") {
@@ -72,6 +84,59 @@ export async function photosCommand(args) {
     return console.log(`marked ${files.length} photo${files.length > 1 ? "s" : ""} as used`);
   }
   throw new Error(`unknown photos command: ${cmd}`);
+}
+
+/**
+ * The Apple Photos commands. Reading the library happens in the Reels Photos helper app (through a job file), never in
+ * this process, so Terminal and Claude never need access to the Photos library themselves.
+ */
+async function appleCommand(cmd, rest, { paths, config }) {
+  const { requireAppleAllowed, handleJob } = await import("./apple-photos.mjs");
+  const helper = await import("./apple-photos-helper.mjs");
+  if (cmd === "apple-job") {
+    // Run by the helper app. It never fails loudly: an unattended app has nobody to read an error.
+    await helper.runJobs({ handle: (job) => handleJob(job) });
+    return;
+  }
+  if (cmd === "install-helper") {
+    const r = await helper.installHelper();
+    helper.allowStudio({ studio: paths.root });
+    console.log(r.installed ? `Built ${r.app}` : `${r.app} is up to date`);
+    return console.log("Next: in System Settings, Privacy and Security, Full Disk Access, turn on Reels Photos.");
+  }
+  if (cmd === "not-me") {
+    if (!rest.length) throw new Error("reel photos not-me <file> [<file> ...]");
+    const state = readAppleMap(paths.applePhotos);
+    const ledger = readLedger(paths.used);
+    const date = new Date().toISOString().slice(0, 10);
+    const dirInside = (f) => { const r = path.relative(paths.appleDir, f); return !r.startsWith("..") && !path.isAbsolute(r); };
+    for (const f of rest.map((x) => path.resolve(x))) {
+      const found = Object.entries(state.items).find(([, it]) => it.file && it.file === path.basename(f));
+      const entry = { file: f, post: "not me", date, moment: found ? `apple:${found[1].moment}` : null };
+      if (found) ledger[`apple:${found[0]}`] = entry;
+      try { ledger[photoKey(f)] = entry; } catch {}
+      if (dirInside(f)) fs.rmSync(f, { force: true });
+    }
+    fs.mkdirSync(path.dirname(paths.used), { recursive: true });
+    fs.writeFileSync(paths.used, JSON.stringify(ledger, null, 2));
+    return console.log(`marked ${rest.length} photo${rest.length > 1 ? "s" : ""} as not you; they will not be used again`);
+  }
+  requireAppleAllowed();
+  const r = await helper.requestJob({ studio: paths.root, action: cmd === "sync" ? "sync" : "check", timeoutMs: cmd === "sync" ? 10 * 60000 : 180000 });
+  if (r.error) throw new Error(r.error);
+  if (cmd === "sync") {
+    console.log(`Apple Photos: ${r.exported} copied, ${r.rejected} not good enough, ${r.ready} ready${r.why ? `. ${r.why}` : ""}`);
+    if (r.ok === false || r.db !== "ok" || r.photos === "denied") process.exitCode = 1;
+    return;
+  }
+  if (r.db !== "ok") throw new Error(r.db === "denied" ? "Reels Photos cannot read your Photos library yet. Turn on Full Disk Access for it (reel setup, Your photos)." : r.why || "Your Photos library could not be read.");
+  if (cmd === "people") {
+    if (!r.people.length) return console.log("Photos does not know anyone by name yet. Open Photos, click People, click your face and click Add Name.");
+    r.people.forEach((p, i) => console.log(`${i + 1}. ${p.name} (${p.photos} photos)`));
+  } else {
+    if (!r.albums.length) return console.log("no albums");
+    for (const a of r.albums) console.log(`${a.title} (${a.photos} photos)`);
+  }
 }
 
 export async function dailyCommand(args) {
