@@ -143,3 +143,10 @@ test("the page shows the Your brand prompt with a Copy button and the plain look
   assert.ok(PLAIN_CHOICE.startsWith("Use the plain look for now, add my brand later"));
   assert.doesNotMatch(html, / — | – | - |\bYo\b/);
 });
+test("the brand picker ticks the brand's networks, and Save brand is the confirm", () => {
+  const page = fs.readFileSync(new URL("../src/setup-page.html", import.meta.url), "utf8");
+  assert.match(page, /check\.checked = true; networks\.push/);
+  assert.match(page, /networks:picked,confirm:true/);
+  assert.match(page, /no networks connected yet/);
+  assert.doesNotMatch(page, /I choose this brand and these networks/);
+});

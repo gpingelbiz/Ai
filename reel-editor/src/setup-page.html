@@ -41,11 +41,11 @@ function describe(id, answer) {
   return 'This step needs attention.';
 }
 let working = false;
-async function send(id, answer) {
+async function send(id, answer, wait) {
   if (working) return;
   working = true;
   document.querySelectorAll('button').forEach((b) => b.disabled = true);
-  notice.textContent = 'Saving your answer and checking this step…';
+  notice.textContent = wait || 'Saving your answer and checking this step…';
   try { render(await api('/api/answer', {id,answer})); }
   catch (error) { notice.textContent = error.message; }
   finally { working = false; document.querySelectorAll('button').forEach((b) => b.disabled = false); }
@@ -74,20 +74,25 @@ function render(state) {
       else node('p', 'Use Codex on this Mac and sign in with ChatGPT. If it is not installed, you can add it later.', section);
     } else if (step.id === 'metricool') {
       link(section, 'Connect Metricool in Claude', links.metricool);
-      node('p', 'Click Check to see your brands. Choose a name, then confirm its networks and timezone.', section);
+      node('p', 'Click Check to see your brands. Pick yours, leave the networks you want ticked, then click Save brand.', section);
       if (step.brands?.length) {
         const select = node('select', '', section); select.setAttribute('aria-label', 'Your Metricool brand');
         const placeholder = node('option', 'Choose your brand', select); placeholder.value = '';
-        step.brands.forEach((b, i) => { const opt = node('option', `${b.name} (${b.id})`, select); opt.value = String(i); });
+        step.brands.forEach((b, i) => { const opt = node('option', b.networks.length ? `${b.name} (${b.id})` : `${b.name} (${b.id}): no networks connected yet`, select); opt.value = String(i); });
         const detail = node('div', '', section); let chosen, networks = [];
         select.addEventListener('change', () => {
-          detail.replaceChildren(); networks = []; confirm.checked = false; chosen = step.brands[select.value];
+          detail.replaceChildren(); networks = []; chosen = step.brands[select.value];
           if (!chosen) return;
-          node('p', `Timezone: ${chosen.timezone}. Connected networks: ${chosen.networks.join(', ')}.`, detail);
-          chosen.networks.forEach((name) => { const check = field(detail, name, 'checkbox'); networks.push([name, check]); });
+          if (!chosen.networks.length) { node('p', 'This brand has no Instagram, Facebook, LinkedIn, Threads or TikTok connected in Metricool. Connect one in Metricool, then click Check.', detail); return; }
+          node('p', `Time zone: ${chosen.timezone}. Posts go to the networks ticked below.`, detail);
+          chosen.networks.forEach((name) => { const check = field(detail, name, 'checkbox'); check.checked = true; networks.push([name, check]); });
         });
-        const confirm = field(section, 'I choose this brand and these networks', 'checkbox');
-        button(section, 'Save brand', () => send(step.id, {brand:chosen?.name,brandId:chosen?.id,networks:networks.filter(([,c]) => c.checked).map(([name]) => name),confirm:confirm.checked}));
+        button(section, 'Save brand', () => {
+          if (!chosen) { notice.textContent = 'Choose your brand from the list first.'; return; }
+          const picked = networks.filter(([,c]) => c.checked).map(([name]) => name);
+          if (!picked.length) { notice.textContent = 'Tick at least one network for this brand.'; return; }
+          send(step.id, {brand:chosen.name,brandId:chosen.id,networks:picked,confirm:true}, 'Saving your brand. Checking with Metricool can take up to a minute…');
+        });
       }
     } else if (step.id === 'photos') {
       const folder = field(section, 'Folder path on this Mac', 'text', step.answer.folder || `${state.studioRoot}/Photos`);

@@ -80,14 +80,20 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
       id: "metricool", title: "Your Metricool brand", optional: false, skip: false,
       check: brands,
       async run(state, answer) {
-        const found = await brands();
-        if (!found.brands) return found;
+        // The live list wins. If Metricool or Claude cannot answer right now, use the list the
+        // client just picked from, so a slow or dropped connector does not throw away their pick.
+        let found;
+        try { found = await brands(); } catch { found = {}; }
+        const saved = state.steps?.metricool?.brands;
+        if (!found.brands && Array.isArray(saved) && saved.length) found = { connector: state.steps.metricool.connector || config().metricool?.connector || "", brands: saved };
+        if (!found.brands) return found.message ? found : needs("Metricool did not answer. Click Check, then choose your brand again.");
+        if (!found.connector) return needs("Connect Metricool in your Claude account, then click Check.", { brands: found.brands });
         const matches = found.brands.filter((b) => b.name === answer.brand && (!answer.brandId || b.id === String(answer.brandId)));
         if (answer.confirm !== true || matches.length !== 1) return needs("Choose one listed brand by its full name and confirm it.", { brands: found.brands });
         const brand = matches[0];
         const networks = answer.networks;
         if (!Array.isArray(networks) || !networks.length || new Set(networks).size !== networks.length || networks.some((n) => !brand.networks.includes(n))) return needs("Choose only connected networks shown for that brand.", { brands: found.brands });
-        if (!zoneOK(brand.timezone)) return needs("This brand needs a valid time zone in Metricool. Update it there, then check again.");
+        if (!zoneOK(brand.timezone)) return needs("This brand needs a valid time zone in Metricool. Update it there, then check again.", { brands: found.brands });
         const selection = { connector: found.connector, brand: brand.name, blogId: brand.id, networks };
         patch({ metricool: selection, timezone: brand.timezone });
         return done({ ...selection, timezone: brand.timezone });
@@ -304,7 +310,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
           try { result = answer.action === "check" ? await step.check(state) : await step.run(state, answer); }
           catch { result = needs("This check could not finish. Your saved answers are kept. Try again when you are ready."); }
         }
-        state.steps[id] = { status: result.skipped ? "skipped" : result.ok ? "done" : "needs-you", answer: result.answer || {}, ...(result.message ? { message: result.message } : {}), ...(result.brands ? { brands: result.brands } : {}), ...(result.tasks ? { tasks: result.tasks } : {}), ...(result.desktopMissing ? { desktopMissing: true } : {}), ...(result.instructions ? { instructions: result.instructions } : {}) };
+        state.steps[id] = { status: result.skipped ? "skipped" : result.ok ? "done" : "needs-you", answer: result.answer || {}, ...(result.message ? { message: result.message } : {}), ...(result.brands ? { brands: result.brands } : id === "metricool" && state.steps[id]?.brands && !result.ok ? { brands: state.steps[id].brands } : {}), ...(result.connector ? { connector: result.connector } : id === "metricool" && state.steps[id]?.connector ? { connector: state.steps[id].connector } : {}), ...(result.tasks ? { tasks: result.tasks } : {}), ...(result.desktopMissing ? { desktopMissing: true } : {}), ...(result.instructions ? { instructions: result.instructions } : {}) };
         atomic(stateFile, state);
         return snapshot();
       } finally { if (held) fs.unlinkSync(lock); busy = false; }
