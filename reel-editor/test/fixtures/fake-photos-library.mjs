@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 /**
  * A made-up Photos library for tests and checks: the same table and column names Photos uses, none of its data.
  *
- *   makeFakeLibrary(dir, { assetEnt = 3, albumEnt = 33, screenshotColumn = true })
+ *   makeFakeLibrary(dir, { assetEnt = 3, albumEnt = 33, screenshotColumn = true, flatAlbumEntity = false, noAssetEntity = false })
  *
  * Returns { lib, ids }, where lib is <dir>/Photos Library.photoslibrary. People: "Sam Example" (40 photos counted:
  * 32 that qualify, 8 that never do), "Alex Sample" (12), a merged duplicate of Sam, an unnamed person. Albums: "Posts"
@@ -19,7 +19,7 @@ export const personUuid = (n) => `B${hex(n, 7)}-0000-4000-8000-${hex(n, 12)}`;
 export const albumUuid = (n) => `C${hex(n, 7)}-0000-4000-8000-${hex(n, 12)}`;
 export const dayOf = (n) => new Date((Date.UTC(2025, 0, 1) / 1000 + n * DAY) * 1000).toISOString().slice(0, 10);
 
-export function makeFakeLibrary(dir, { assetEnt = 3, albumEnt = 33, screenshotColumn = true } = {}) {
+export function makeFakeLibrary(dir, { assetEnt = 3, albumEnt = 33, screenshotColumn = true, flatAlbumEntity = false, noAssetEntity = false } = {}) {
   const lib = path.join(dir, "Photos Library.photoslibrary");
   fs.mkdirSync(path.join(lib, "database"), { recursive: true });
   const file = path.join(lib, "database", "Photos.sqlite");
@@ -36,8 +36,12 @@ export function makeFakeLibrary(dir, { assetEnt = 3, albumEnt = 33, screenshotCo
     CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZKIND INTEGER, ZUUID VARCHAR, ZTITLE VARCHAR, ZTRASHEDSTATE INTEGER);
     CREATE TABLE ${join} (Z_${albumEnt}ALBUMS INTEGER, Z_${assetEnt}ASSETS INTEGER, PRIMARY KEY (Z_${albumEnt}ALBUMS, Z_${assetEnt}ASSETS));
   `);
-  db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(assetEnt, "Asset", 0, 0);
-  db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(albumEnt, "GenericAlbum", 0, 0);
+  if (!noAssetEntity) db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(assetEnt, "Asset", 0, 0);
+  if (flatAlbumEntity) db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(albumEnt, "GenericAlbum", 0, 0);
+  else {
+    db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(albumEnt - 1, "GenericAlbum", 0, 0);
+    db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(albumEnt, "Album", albumEnt - 1, 0);
+  }
   db.prepare("INSERT INTO Z_PRIMARYKEY VALUES (?,?,?,?)").run(60, "Person", 0, 0);
 
   const SAM = 1, ALEX = 2, SAM_DUP = 3, NOBODY = 4;

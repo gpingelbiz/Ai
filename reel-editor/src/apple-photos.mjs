@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { loadStudio, studioPaths, withDefaults, studioLog } from "./content-studio.mjs";
 import { isClientMode } from "./client-mode.mjs";
 import { readLedger, readAppleMap, appleLedger, badShot, detectPhotos, exportPhoto, PHOTO_RULES, IMAGE } from "./photos.mjs";
-import { ensureDir, writeJSON, readJSON } from "./util.mjs";
+import { ensureDir, writeJSON, readJSON, warn } from "./util.mjs";
 
 /**
  * Apple Photos for a client's own Mac: find the good photos of the client in their Photos library, copy them into
@@ -73,21 +73,24 @@ export function schemaInfo(db) {
   const columns = (table) => { try { return new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name)); } catch { return new Set(); } };
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map((r) => r.name));
   const asset = columns("ZASSET"), computed = columns("ZCOMPUTEDASSETATTRIBUTES"), face = columns("ZDETECTEDFACE"), person = columns("ZPERSON"), album = columns("ZGENERICALBUM");
-  let ents = {};
-  try { ents = Object.fromEntries(db.prepare("SELECT Z_ENT, Z_NAME FROM Z_PRIMARYKEY").all().map((r) => [r.Z_NAME, r.Z_ENT])); } catch {}
-  let join = null;
-  const candidates = [...tables].filter((t) => /^Z_\d+ASSETS$/.test(t));
-  const tryJoin = (albumEnt) => {
-    const t = `Z_${albumEnt}ASSETS`;
-    if (!tables.has(t)) return null;
-    const cols = [...columns(t)];
-    const a = cols.find((c) => c === `Z_${albumEnt}ALBUMS`), s = cols.find((c) => /^Z_\d+ASSETS$/.test(c));
-    return a && s ? { table: t, albums: a, assets: s } : null;
-  };
-  if (ents.GenericAlbum != null) join = tryJoin(ents.GenericAlbum);
-  if (!join) for (const t of candidates) { join = tryJoin(Number(t.match(/\d+/)[0])); if (join) break; }
+  // Entity numbers come from Z_PRIMARYKEY. The album join table is named for the entity that owns the relationship
+  // (the album entity or one of its sub-entities); it only counts when it has both Z_<albumEnt>ALBUMS and Z_<assetEnt>ASSETS.
+  let rows = [];
+  try { rows = db.prepare("SELECT Z_ENT ent, Z_NAME name, Z_SUPER sup FROM Z_PRIMARYKEY").all(); } catch {}
+  const byName = Object.fromEntries(rows.map((r) => [r.name, r.ent]));
+  const assetEnt = byName.Asset, albumRoot = byName.GenericAlbum;
+  const underAlbum = (ent) => { for (let cur = ent, hops = 0; cur != null && hops < 10; hops++) { if (cur === albumRoot) return true; cur = rows.find((r) => r.ent === cur)?.sup; } return false; };
+  let join = null, joinWhy = "";
+  if (assetEnt == null || albumRoot == null) joinWhy = "this Photos library does not name its Asset and GenericAlbum entities";
+  else {
+    for (const r of rows.filter((x) => underAlbum(x.ent))) {
+      const t = `Z_${r.ent}ASSETS`, cols = columns(t);
+      if (tables.has(t) && cols.has(`Z_${r.ent}ALBUMS`) && cols.has(`Z_${assetEnt}ASSETS`)) { join = { table: t, albums: `Z_${r.ent}ALBUMS`, assets: `Z_${assetEnt}ASSETS` }; break; }
+    }
+    if (!join) joinWhy = `no album join table with Z_<album>ALBUMS and Z_${assetEnt}ASSETS columns was found`;
+  }
   return {
-    join,
+    join, joinWhy,
     has: (table, col) => ({ ZASSET: asset, ZCOMPUTEDASSETATTRIBUTES: computed, ZDETECTEDFACE: face, ZPERSON: person, ZGENERICALBUM: album })[table]?.has(col) ?? false,
     aesthetic: asset.has("ZOVERALLAESTHETICSCORE") ? "asset" : computed.has("ZOVERALLAESTHETICSCORE") && computed.has("ZASSET") ? "computed" : null,
     screenshot: asset.has("ZISDETECTEDSCREENSHOT"),
@@ -165,8 +168,8 @@ export function selectCandidates(db, { person, album = "", since = "", exclude =
   if (info.screenshot) where.push("IFNULL(a.ZISDETECTEDSCREENSHOT,0)=0");
   where.push(`a.Z_PK IN (SELECT ZASSETFORFACE FROM ZDETECTEDFACE WHERE ZPERSONFORFACE IN (${members.map(() => "?").join(",")}))`);
   params.push(...members);
-  if (album) {
-    if (!info.join) return [];
+  if (album && !info.join) warn(`Apple Photos: the album filter is off (${info.joinWhy}); using all photos of the person`);
+  if (album && info.join) {
     where.push(`a.Z_PK IN (SELECT ${info.join.assets} FROM ${info.join.table} WHERE ${info.join.albums} IN (SELECT Z_PK FROM ZGENERICALBUM WHERE ZUUID=?))`);
     params.push(album);
   }

@@ -74,7 +74,7 @@ test("a timeout gives a plain error", async () => {
   const r = await requestJob({ home, studio: home, action: "sync", exec: () => ({ status: 1, timedOut: true }), env: {}, timeoutMs: 5 });
   assert.equal(r.ok, false);
   assert.match(r.error, /did not finish in time/);
-  assert.deepEqual(fs.readdirSync(helperPaths(home).jobs), []);
+  assert.deepEqual(fs.readdirSync(helperPaths(home).jobs).map((n) => n.split(".").slice(1).join(".")), ["cancelled"], "only the cancel marker is left");
   const missing = await requestJob({ home: tmp(), studio: home, action: "sync", exec: () => ({ status: 0 }), env: {} });
   assert.match(missing.error, /not installed/);
 });
@@ -124,4 +124,49 @@ test("direct mode runs the job in this process, and the settings shortcuts open 
   assert.match(calls[0][1], /Privacy_AllFiles/);
   assert.deepEqual(calls[1], ["/usr/bin/open", "-R", "/h/Applications/Reels Photos.app"]);
   assert.match(calls[2][1], /Privacy_Automation/);
+});
+
+test("a timed-out job leaves a cancel marker; the helper then writes no result and deletes the job", async () => {
+  const home = tmp();
+  const studio = path.join(home, "S");
+  fs.mkdirSync(studio);
+  allowStudio({ home, studio });
+  fs.mkdirSync(helperPaths(home).app, { recursive: true });
+  const p = helperPaths(home);
+  const r = await requestJob({ home, studio, action: "check", exec: () => ({ status: 1, timedOut: true }), env: {}, timeoutMs: 5 });
+  assert.match(r.error, /did not finish in time/);
+  const left = fs.readdirSync(p.jobs);
+  assert.equal(left.length, 1);
+  assert.match(left[0], /\.cancelled$/);
+  const id = left[0].slice(0, -10);
+  // The helper was slow: its job file shows up late, and so would its answer.
+  fs.writeFileSync(path.join(p.jobs, `${id}.json`), JSON.stringify({ studio, action: "check" }));
+  let handled = 0;
+  await runJobs({ home, handle: async () => { handled++; return { people: [{ name: "X" }] }; } });
+  assert.equal(handled, 0, "a cancelled job is not even run");
+  assert.deepEqual(fs.readdirSync(p.jobs), []);
+  // Cancelled while it runs: the answer is dropped.
+  const id2 = "33333333-3333-3333-3333-333333333333";
+  fs.writeFileSync(path.join(p.jobs, `${id2}.json`), JSON.stringify({ studio, action: "check" }));
+  await runJobs({ home, handle: async () => { fs.writeFileSync(path.join(p.jobs, `${id2}.cancelled`), "{}"); return { people: [{ name: "X" }] }; } });
+  assert.deepEqual(fs.readdirSync(p.jobs), []);
+});
+
+test("jobs and results older than 10 minutes are swept at the start of requestJob and runJobs", async () => {
+  const home = tmp();
+  const p = helperPaths(home);
+  fs.mkdirSync(p.jobs, { recursive: true });
+  fs.mkdirSync(p.app, { recursive: true });
+  const old = new Date(Date.now() - 11 * 60000);
+  const stale = ["11111111-1111-1111-1111-111111111111.result.json", "22222222-2222-2222-2222-222222222222.json", "44444444-4444-4444-4444-444444444444.cancelled"].map((n) => path.join(p.jobs, n));
+  const fresh = path.join(p.jobs, "55555555-5555-5555-5555-555555555555.result.json");
+  for (const f of [...stale, fresh]) fs.writeFileSync(f, "{}");
+  for (const f of stale) fs.utimesSync(f, old, old);
+  await requestJob({ home, studio: home, action: "check", exec: () => ({ status: 1 }), env: {} });
+  for (const f of stale) assert.equal(fs.existsSync(f), false);
+  assert.equal(fs.existsSync(fresh), true);
+  fs.writeFileSync(stale[0], "{}"); fs.utimesSync(stale[0], old, old);
+  await runJobs({ home, handle: async () => ({}) });
+  assert.equal(fs.existsSync(stale[0]), false);
+  assert.equal(fs.existsSync(fresh), true);
 });

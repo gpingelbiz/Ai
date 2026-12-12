@@ -126,6 +126,17 @@ const writePrivate = (file, data) => { fs.writeFileSync(file, `${JSON.stringify(
 const readJSON = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, "utf8")); } catch { return fallback; } };
 const canon = (dir) => { const abs = path.resolve(String(dir)); try { return fs.realpathSync(abs); } catch { return abs; } };
 
+/** Job, claim, result and cancel files older than this are leftovers (a client that gave up, a crashed run). */
+const STALE_MS = 10 * 60000;
+function sweepStale(dir, now = Date.now()) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const n of names) {
+    if (!/^[0-9a-f-]{36}\.(json|running|result\.json|cancelled)$/i.test(n)) continue;
+    try { if (now - fs.statSync(path.join(dir, n)).mtimeMs > STALE_MS) fs.rmSync(path.join(dir, n), { force: true }); } catch {}
+  }
+}
+
 /** Only studios named here may be worked on by the helper, which holds the permission to read Photos. */
 export function allowStudio({ home = os.homedir(), studio }) {
   const p = rel(home);
@@ -152,8 +163,10 @@ export async function requestJob({ home = os.homedir(), studio, action, automati
   const p = rel(home);
   if (!fs.existsSync(p.app)) return { ok: false, error: "Reels Photos is not installed on this Mac yet. Run reel setup and open Your photos." };
   secureDir(p.jobs);
-  const jobFile = path.join(p.jobs, `${job.id}.json`), resultFile = path.join(p.jobs, `${job.id}.result.json`);
+  sweepStale(p.jobs);
+  const jobFile = path.join(p.jobs, `${job.id}.json`), resultFile = path.join(p.jobs, `${job.id}.result.json`), cancelFile = path.join(p.jobs, `${job.id}.cancelled`);
   writePrivate(jobFile, job);
+  let answered = !wait;
   try {
     if (!wait) {
       await exec("/usr/bin/open", ["-n", "-g", p.app]);
@@ -163,8 +176,11 @@ export async function requestJob({ home = os.homedir(), studio, action, automati
     if (r?.timedOut || r?.error?.code === "ETIMEDOUT") return { ok: false, error: "Reels Photos did not finish in time. Try again in a few minutes." };
     if (failed(r) && !fs.existsSync(resultFile)) return { ok: false, error: "Reels Photos could not be opened. Run reel setup and open Your photos." };
     const result = readJSON(resultFile, null);
+    answered = !!result;
     return result || { ok: false, error: "Reels Photos did not report back. Check that it has Full Disk Access, then try again." };
   } finally {
+    // Nobody is waiting any more: tell the helper not to write (or keep) an answer, which may hold names and previews.
+    if (!answered) { try { writePrivate(cancelFile, { id: job.id, at: new Date().toISOString() }); } catch {} }
     if (wait) { fs.rmSync(jobFile, { force: true }); fs.rmSync(`${jobFile.slice(0, -5)}.running`, { force: true }); fs.rmSync(resultFile, { force: true }); }
   }
 }
@@ -177,12 +193,15 @@ export async function runJobs({ home = os.homedir(), handle } = {}) {
   const p = rel(home);
   let done = 0;
   try {
+    sweepStale(p.jobs);
     const allowed = new Set((readJSON(p.studios, { studios: [] }).studios || []).map(canon));
     let names = [];
     try { names = fs.readdirSync(p.jobs).filter((n) => /^[0-9a-f-]{36}\.json$/i.test(n)).sort(); } catch { return 0; }
     for (const name of names) {
       const id = name.slice(0, -5), claimed = path.join(p.jobs, `${id}.running`), result = path.join(p.jobs, `${id}.result.json`);
+      const cancel = path.join(p.jobs, `${id}.cancelled`);
       try { fs.renameSync(path.join(p.jobs, name), claimed); } catch { continue; }
+      if (fs.existsSync(cancel)) { for (const f of [claimed, cancel, result]) fs.rmSync(f, { force: true }); continue; }
       let answer;
       try {
         const job = readJSON(claimed, null);
@@ -190,7 +209,9 @@ export async function runJobs({ home = os.homedir(), handle } = {}) {
         else if (!allowed.has(canon(job.studio))) answer = { ok: false, error: "This studio is not allowed to use Reels Photos. Run reel setup and open Your photos." };
         else answer = { ok: true, ...(await handle({ ...job, id })) };
       } catch (e) { answer = { ok: false, error: String(e?.message || e).split("\n")[0] }; }
-      try { writePrivate(result, answer); } catch {}
+      // The client may have given up while this ran: then there is nobody to read the answer, so none is kept.
+      if (fs.existsSync(cancel)) { for (const f of [claimed, cancel, result]) fs.rmSync(f, { force: true }); }
+      else { try { writePrivate(result, answer); } catch {} }
       done++;
     }
   } catch {}

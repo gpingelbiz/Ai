@@ -84,6 +84,27 @@ for (const [assetEnt, albumEnt] of [[3, 33], [7, 41], [12, 5]]) {
   });
 }
 
+test("the album join table is verified, and with none the filter is off with a logged reason", async () => {
+  for (const opts of [{}, { flatAlbumEntity: true }, { assetEnt: 7, albumEnt: 41 }]) {
+    const { lib } = makeFakeLibrary(tmp(), opts);
+    await withDb(lib, (db) => { const j = schemaInfo(db).join; assert.equal(j.table, `Z_${opts.albumEnt || 33}ASSETS`); assert.equal(j.albums, `Z_${opts.albumEnt || 33}ALBUMS`); assert.equal(j.assets, `Z_${opts.assetEnt || 3}ASSETS`); });
+  }
+  const { lib, ids } = makeFakeLibrary(tmp(), { noAssetEntity: true });
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...a) => warnings.push(a.join(" "));
+  try {
+    await withDb(lib, (db) => {
+      const info = schemaInfo(db);
+      assert.equal(info.join, null);
+      assert.match(info.joinWhy, /Asset and GenericAlbum/);
+      assert.deepEqual(listAlbums(db), []);
+      assert.equal(selectCandidates(db, { person: ids.sam, album: ids.posts, limit: 100 }).length, 30, "filter off: all of the person's photos");
+    });
+  } finally { console.warn = original; }
+  assert.ok(warnings.some((w) => /album filter is off/.test(w)));
+});
+
 test("the date floor works", async () => {
   const { lib, ids } = makeFakeLibrary(tmp());
   const since = dayOf(15);
