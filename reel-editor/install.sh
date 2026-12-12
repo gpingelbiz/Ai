@@ -446,6 +446,15 @@ if [ "$LOOK" = brand ]; then
   note "A few times a day this Mac tells Greg which release it runs and whether updates and checks passed (never your files or posts). See it: reel checkin   Turn it off: reel checkin off"
 fi
 
+# Client kits get one Claude skill, /reel-check. Only that folder is replaced; other skills are never touched.
+if [ "$LOOK" = brand ] && [ -f "$APP/client-skills/reel-check/SKILL.md" ]; then
+  if SKILL_DIR="$HOME/.claude/skills/reel-check" && rm -rf "$SKILL_DIR" && mkdir -p "$SKILL_DIR" && cp "$APP/client-skills/reel-check/SKILL.md" "$SKILL_DIR/SKILL.md"; then
+    ok "Claude check: type /reel-check in Claude to test your reels"
+  else
+    note "The /reel-check skill could not be added. It is optional; run this installer again later."
+  fi
+fi
+
 if [ -n "$RELEASE" ]; then
   note "Making your test reel"
   if [ "$LINK" = 1 ]; then "$HOME/.local/bin/reel" accept 2>&1 | tee -a "$CONF/install.log"; else node "$APP/bin/reel.mjs" accept 2>&1 | tee -a "$CONF/install.log"; fi

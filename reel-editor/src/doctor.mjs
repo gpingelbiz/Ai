@@ -33,36 +33,47 @@ async function ok(cmd, args) {
   }
 }
 
-export async function doctor() {
-  console.log(releaseSection());
+/** The tool checks behind `reel doctor`, as rows. required: a missing one stops reels from being made. */
+export async function toolRows() {
   const rows = [];
-  rows.push(["ffmpeg", await ok("ffmpeg", ["-version"]) ? "ok" : "MISSING (brew install ffmpeg)"]);
-  rows.push(["ffprobe", await ok("ffprobe", ["-version"]) ? "ok" : "MISSING"]);
+  const add = (k, v, good, required = false) => rows.push({ k, v, ok: good, required });
+  const yes = await ok("ffmpeg", ["-version"]);
+  add("ffmpeg", yes ? "ok" : "MISSING (brew install ffmpeg)", yes, true);
+  const probeOk = await ok("ffprobe", ["-version"]);
+  add("ffprobe", probeOk ? "ok" : "MISSING", probeOk, true);
   const py = process.env.REEL_PYTHON || "python3";
-  rows.push([`${py} faster-whisper`, await ok(py, ["-c", "import faster_whisper"]) ? "ok" : "MISSING (pip install faster-whisper)"]);
+  const whisper = await ok(py, ["-c", "import faster_whisper"]);
+  add(`${py} faster-whisper`, whisper ? "ok" : "MISSING (pip install faster-whisper)", whisper, true);
   const dfn = findDeepFilter();
-  rows.push(["deep-filter (studio sound)", dfn ? `ok (${dfn})` : "not installed: scripts/install-deepfilter.sh (the spectral denoiser is used until then)"]);
+  add("deep-filter (studio sound)", dfn ? `ok (${dfn})` : "not installed: scripts/install-deepfilter.sh (the spectral denoiser is used until then)", true);
   const helpers = ["faces", "matte", "person", "speakers", "featureprint", "ocr", "dhash", "photosheet", "photofinish", "reactions"];
   const missing = (await Promise.all(helpers.map(async (name) => {
     try { await nativeTool(name); return null; } catch { return name; }
   }))).filter(Boolean);
-  if (!missing.length) rows.push(["built-in tools", "ok"]);
-  else if (isClientMode()) rows.push(["built-in tools", "Some tools are missing or out of date. Reinstall Reel Editor."]);
-  else rows.push(["swiftc (faces, speakers, cutout)", await ok("xcrun", ["--find", "swiftc"]) ? "ok" : "MISSING (xcode-select --install)"]);
+  if (!missing.length) add("built-in tools", "ok", true, true);
+  else if (isClientMode()) add("built-in tools", "Some tools are missing or out of date. Reinstall Reel Editor.", false, true);
+  else { const swift = await ok("xcrun", ["--find", "swiftc"]); add("swiftc (faces, speakers, cutout)", swift ? "ok" : "MISSING (xcode-select --install)", swift, true); }
   let bin;
   try {
     bin = hyperframesBin();
-    rows.push(["hyperframes", bin.length === 1 ? `ok (${bin[0]})` : "not installed locally; falls back to npx (run npm install)"]);
-  } catch (error) { rows.push(["hyperframes", error.message]); }
-  rows.push(["ELEVENLABS_API_KEY", process.env.ELEVENLABS_API_KEY ? "set" : "not set (needed only for --sfx, --voiceover, --engine elevenlabs)"]);
-  rows.push(["ELEVENLABS_VOICE_ID", process.env.ELEVENLABS_VOICE_ID ? "set" : "not set (needed for --voiceover unless --voice given)"]);
+    add("hyperframes", bin.length === 1 ? `ok (${bin[0]})` : "not installed locally; falls back to npx (run npm install)", true, true);
+  } catch (error) { add("hyperframes", error.message, false, true); }
+  add("ELEVENLABS_API_KEY", process.env.ELEVENLABS_API_KEY ? "set" : "not set (needed only for --sfx, --voiceover, --engine elevenlabs)", true);
+  add("ELEVENLABS_VOICE_ID", process.env.ELEVENLABS_VOICE_ID ? "set" : "not set (needed for --voiceover unless --voice given)", true);
   const codex = !hasCodex() ? "not installed (only for --broll and carousels: npm install -g @openai/codex)"
     : !(await ok(process.env.REEL_CODEX_BIN || "codex", ["login", "status"])) ? "installed, not signed in (run: codex login)"
     : codexPausedUntil() ? `ok, paused after a rate limit until ${new Date(codexPausedUntil()).toLocaleTimeString()}` : "ok";
-  rows.push(["codex (b-roll, carousel)", codex]);
-  rows.push(["fonts", ["Anton-Regular.ttf", "Inter.ttf"].every((f) => fs.existsSync(path.join(PKG_ROOT, "assets", "fonts", f))) ? "ok" : "MISSING"]);
-  rows.push(["REEL_BROWSER_PATH", process.env.REEL_BROWSER_PATH || "(unset: hyperframes downloads its own Chrome)"]);
-  for (const [k, v] of rows) console.log(`  ${k.padEnd(24)} ${v}`);
+  add("codex (b-roll, carousel)", codex, true);
+  const fonts = ["Anton-Regular.ttf", "Inter.ttf"].every((f) => fs.existsSync(path.join(PKG_ROOT, "assets", "fonts", f)));
+  add("fonts", fonts ? "ok" : "MISSING", fonts, true);
+  add("REEL_BROWSER_PATH", process.env.REEL_BROWSER_PATH || "(unset: hyperframes downloads its own Chrome)", true);
+  return { rows, bin };
+}
+
+export async function doctor() {
+  console.log(releaseSection());
+  const { rows, bin } = await toolRows();
+  for (const { k, v } of rows) console.log(`  ${k.padEnd(24)} ${v}`);
   console.log("\n  hyperframes doctor:");
   if (!bin) return;
   try {

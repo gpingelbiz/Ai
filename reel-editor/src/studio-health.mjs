@@ -117,7 +117,7 @@ export async function healthPing(url, failed, fetcher = fetch) {
   if (!r.ok) throw new Error(`health ping returned ${r.status}`);
 }
 
-export async function studioHealth(dir, { now = new Date(), dropFolders = null, home: suppliedHome, env = process.env, deps = {} } = {}) {
+export async function studioHealth(dir, { now = new Date(), dropFolders = null, home: suppliedHome, env = process.env, deps = {}, readOnly = false } = {}) {
   const paths = studioPaths(dir);
   const home = suppliedHome || (env.REEL_CLIENT_MODE === "1" || paths.root.startsWith(os.homedir() + path.sep) ? os.homedir() : paths.root);
   const statusPaths = suppliedHome || env.REEL_CLIENT_MODE === "1" ? { ...paths, home } : paths;
@@ -170,16 +170,19 @@ export async function studioHealth(dir, { now = new Date(), dropFolders = null, 
     else if (storage.warning) storageIssues.push(`${storage.blocked ? "Editing is paused because this Mac is nearly full. Your original is safe." : "This Mac is nearly full."} Free space: ${(storage.freeBytes / GB).toFixed(1)} GB. Free some space before editing more videos.`);
     if (storage.errors.length) storageIssues.push("Some folders could not be checked. Open them in Finder and check their access.");
   } catch { storageIssues.push("Storage could not be checked. Check storage in System Settings."); }
-  if (!editorOnly && config.health?.pingUrl) {
+  // readOnly (reel selfcheck): no health ping, no status files, no notification.
+  if (!editorOnly && !readOnly && config.health?.pingUrl) {
     try { await (deps.healthPing || healthPing)(config.health.pingUrl, issues.length + editingIssues.length + storageIssues.length > 0); }
     catch { postingIssues.push("The optional check in could not be reached. Check this Mac's internet connection."); }
   }
   const action = (list, fallback) => list.length ? fallback : "All good";
+  if (!readOnly) {
   clientStatus(statusPaths, "editing", editingIssues.join("\n") || "All good", now, { action: action(editingIssues, "Read the note beside the waiting clip or check the editing log.") });
   if (!editorOnly) clientStatus(statusPaths, "posting", postingIssues.join("\n") || "All good", now, { action: action(postingIssues, "Open the Claude app and check your posts and tasks.") });
   clientStatus(statusPaths, "storage", storageIssues.join("\n") || `All good. Free space: ${(storage.freeBytes / GB).toFixed(1)} GB.`, now, { action: action(storageIssues, storage?.warning ? "Free some space on this Mac." : "Check storage in System Settings.") });
+  }
   issues.push(...editingIssues, ...storageIssues);
   const message = issues.length ? issues.join("\n") : "OK. All checks passed.";
-  if (issues.length) (deps.notify || clientNotify)(editorOnly ? "Reel Editor needs attention" : "Your reels and posts need attention", message);
+  if (issues.length && !readOnly) (deps.notify || clientNotify)(editorOnly ? "Reel Editor needs attention" : "Your reels and posts need attention", message);
   return { issues, message, storage };
 }
