@@ -140,9 +140,9 @@ export function allowStudio({ home = os.homedir(), studio }) {
  * Ask the helper to do a job and (unless wait is false) wait for its answer: {ok, ...result} or {ok:false, error}.
  * REEL_PHOTOS_HELPER=direct (or an injected `handle`) runs the job in this process instead, for tests and checks.
  */
-export async function requestJob({ home = os.homedir(), studio, action, timeoutMs = 600000, wait = true, exec = realExec, handle, env = process.env } = {}) {
+export async function requestJob({ home = os.homedir(), studio, action, automation = false, timeoutMs = 600000, wait = true, exec = realExec, handle, env = process.env } = {}) {
   if (!ACTIONS.includes(action)) return { ok: false, error: `unknown Apple Photos action: ${action}` };
-  const job = { id: randomUUID(), studio: path.resolve(String(studio)), action, at: new Date().toISOString() };
+  const job = { id: randomUUID(), studio: path.resolve(String(studio)), action, ...(automation ? { automation: true } : {}), at: new Date().toISOString() };
   if (handle || env.REEL_PHOTOS_HELPER === "direct") {
     try {
       const run = handle || (await import("./apple-photos.mjs")).handleJob;
