@@ -78,6 +78,33 @@ export function inventedNumbers(texts, spokenText) {
   return [...new Set((texts || []).flatMap(numbersIn).filter((n) => n.value == null || !said.has(n.value)).map((n) => n.text))];
 }
 
+// Numbers written into string literals of the script (and css content values). Computed values are fine, literals are
+// not. A digit run counts only when it stands alone ("2d" and "30px" are not numbers); 0 and 1 are let through.
+const LITERAL_NUMBER_RE = /(?<![\w.#])[$£€]?\d[\d,]*(?:\.\d+)?(?:\s?(?:thousand|million|billion|percent)\b|[kmb]\b|%)?(?!\w)/gi;
+const STRING_LITERAL_RE = /(["'])(?:\\.|(?!\1)[^\\\n])*\1|`(?:\\.|[^\\`])*`/g;
+export function literalTexts(script, css = "") {
+  const texts = [...String(script || "").matchAll(STRING_LITERAL_RE)].map((m) => m[0].slice(1, -1).replace(/\$\{[^}]*\}/g, " "));
+  for (const m of String(css || "").matchAll(/\bcontent\s*:\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g)) texts.push(m[2]);
+  return texts;
+}
+/** Numbers, as digits or number words, that sit in the texts and that nobody said. */
+export function inventedLiteralNumbers(texts, spokenText) {
+  const said = spokenNumbers(spokenText), found = [];
+  for (const text of texts) {
+    for (const m of text.matchAll(LITERAL_NUMBER_RE)) found.push({ text: m[0].trim(), value: valueOf(m[0]) });
+    const tokens = text.split(/\s+/).filter(Boolean);
+    for (let i = 0; i < tokens.length;) {
+      let used = 0;
+      for (let n = Math.min(5, tokens.length - i); n >= 1 && !used; n--) {
+        const part = tokens.slice(i, i + n).join(" "), parsed = /[a-z]/i.test(part) ? parseBoldNumber(part) : null;
+        if (parsed) { found.push({ text: part, value: parsed.value }); used = n; }
+      }
+      i += used || 1;
+    }
+  }
+  return [...new Set(found.filter((n) => n.value == null || (n.value !== 0 && n.value !== 1 && !said.has(n.value))).map((n) => n.text))];
+}
+
 // ---- the static guard ---------------------------------------------------------------------------------------------
 
 const BANNED = [
@@ -136,6 +163,8 @@ export function staticGuard(reply, { spoken = "", lineText = "", colors } = {}) 
   const spokenText = `${spoken} ${lineText}`;
   const invented = inventedNumbers([...r.numbers, ...r.visibleText, markupText(r.markup)], spokenText);
   if (invented.length) problems.push(`invented number ${invented.join(", ")}: he did not say it`);
+  const literal = inventedLiteralNumbers(literalTexts(r.script, r.css), spokenText);
+  if (literal.length) problems.push(`invented number ${literal.join(", ")} written into the script or css: he did not say it`);
   const listed = new Set(shown);
   for (const w of wordsOf(markupText(r.markup))) if (!listed.has(w)) problems.push(`the page shows "${w}" and visibleText does not list it`);
   return [...new Set(problems)];
@@ -302,9 +331,11 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
   const zone = zoneFor(W, H);
   const captionTop = Number.isFinite(caption.top) ? Math.min(zone.bottom, caption.top * H) : zone.bottom;
   const allowedWords = wordSet(`${(reply?.visibleText || []).join(" ")} ${said}`);
-  const spokenValues = spokenNumbers(said), top = Math.max(0, ...spokenValues);
-  let ocrFailed = false;
+  const spokenValues = spokenNumbers(said);
+  const declared = (reply?.numbers || []).map(valueOf).filter((v) => v != null && spokenValues.has(v));
+  let ocrFailed = false, previous = null;
   for (const [i, frame] of frames.entries()) {
+    const seen = [];
     let ocr;
     try { ocr = await (deps.ocrFrame || readOcr)(frame.file); } catch (e) { ocr = null; }
     if (!ocr) { ocrFailed = true; break; }
@@ -316,10 +347,21 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
       const y0 = line.box.y * ocr.height * scale, y1 = (line.box.y + line.box.h) * ocr.height * scale;
       if (x0 < zone.left - 6 || x1 > rightLimit(zone, y0, y1) + 6 || y0 < zone.top - 6 || y1 > captionTop + 6) defects.push(`the text "${line.text}" is outside the safe area at ${frame.time}s`);
       for (const w of wordsOf(line.text)) if (w.length > 1 && !hasDigit(w) && !allowedWords.has(w) && !allowedWords.has(subjectStem(w))) defects.push(`the word "${w}" on screen at ${frame.time}s is not spoken`);
-      for (const n of numbersIn(line.text)) {
-        const fine = spokenValues.has(n.value) || (!last && n.value != null && n.value <= top);
-        if (!fine) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
-      }
+      seen.push(...numbersIn(line.text));
+    }
+    // Numbers: with none declared, any digit fails. With a declared spoken number it is a count up: one number token
+    // per frame, never going down, landing on the spoken value on the last frame.
+    if (!declared.length) {
+      for (const n of seen) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
+    } else {
+      if (seen.length > 1) defects.push(`more than one number shows at ${frame.time}s: ${seen.map((n) => n.text).join(", ")}`);
+      const n = seen[0];
+      if (n) {
+        if (n.value == null || (previous != null && n.value < previous)) defects.push(`the number ${n.text} at ${frame.time}s is not on a path up to the spoken value`);
+        else if (last && !declared.includes(n.value)) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
+        else if (!last && n.value > Math.max(...declared)) defects.push(`the number ${n.text} at ${frame.time}s is past the spoken value`);
+        if (n.value != null) previous = n.value;
+      } else if (last) defects.push(`the spoken number is not on screen at the last frame ${frame.time}s`);
     }
   }
   if (ocrFailed) defects.push("the picture text reader is not available, so the graphic cannot be checked");

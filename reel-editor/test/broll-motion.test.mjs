@@ -217,3 +217,42 @@ test("the render and Codex failures count as attempts and the stubs for paid eng
   const g = fixture({ codexExec: async () => "not json at all" });
   assert.equal(await makeMotionGraphic(g.args), null);
 });
+
+test("numbers written as literals in the script or css are held to what was said", () => {
+  const ctx = { spoken: "a ten thousand dollar month", lineText: "a ten thousand dollar month" };
+  const withScript = (extra, css) => staticGuard({ ...SAMPLE_MOTION_REPLY, script: `${SAMPLE_MOTION_REPLY.script}\n${extra}`, css: css ?? SAMPLE_MOTION_REPLY.css }, { spoken: ctx.spoken, lineText: ctx.lineText });
+  assert.ok(withScript('const label = "$50K";').some((p) => /invented number \$50K/.test(p)));
+  assert.ok(withScript("const label = `lost ${n} of 2024`;").some((p) => /invented number 2024/.test(p)));
+  assert.ok(withScript("const label = 'fifty';").some((p) => /invented number fifty/.test(p)));
+  assert.ok(withScript("", `${SAMPLE_MOTION_REPLY.css}\n#title::after{content:"$50K"}`).some((p) => /invented number \$50K/.test(p)));
+  const clean = (extra) => withScript(extra).filter((p) => /invented/.test(p));
+  assert.deepEqual(clean('const label = "$10K"; const w = "30px"; const k = "2d"; const m = "ten thousand";'), [], "spoken numbers and units are fine");
+  assert.deepEqual(staticGuard(SAMPLE_MOTION_REPLY, { spoken: "my calendar was empty", lineText: "my calendar was empty" }), []);
+});
+
+test("a count up must declare the spoken number, show one token per frame and rise to it", async () => {
+  const counting = { ...SAMPLE_MOTION_REPLY, visibleText: ["10K"], numbers: ["10K"], markup: '<div id="title">10K</div><canvas id="c" width="1080" height="1920"></canvas>' };
+  const said = [{ start: 6, text: "a ten thousand dollar month" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+  const text = (t) => ({ ...goodOcr, lines: t == null ? [] : [{ ...goodOcr.lines[0], text: t }] });
+  const attempt = async (frameTexts, reply = counting) => {
+    let n = 0;
+    const f = fixture({ codexExec: async () => JSON.stringify(reply), ocrFrame: async () => text(frameTexts[n++ % frameTexts.length]) });
+    const out = await makeMotionGraphic({ ...f.args, groups: said, pick: { ...pick, line: 0 }, shot: { ...shot, line: 0, start: 6, text: said[0].text } });
+    return { out, logs: f.calls.logs.join("\n") };
+  };
+  assert.ok((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "10K"])).out, "0 to 2,500 to 10K passes");
+  assert.ok((await attempt(["10K"])).out, "a still figure that is the spoken one passes");
+  const unrelated = await attempt(["2024"]);
+  assert.equal(unrelated.out, null); assert.match(unrelated.logs, /the number 2024 on screen at .*not what he said/);
+  const wrongFirst = await attempt(["2024", "1999", "2,500", "5,000", "7,500", "10K"]);
+  assert.equal(wrongFirst.out, null); assert.match(wrongFirst.logs, /1999 at .*not on a path up/);
+  const overshoot = await attempt(["0", "2,500", "12,000", "12,500", "13,000", "10K"]);
+  assert.equal(overshoot.out, null);
+  const down = await attempt(["0", "5,000", "2,500", "7,500", "9,000", "10K"]);
+  assert.equal(down.out, null); assert.match(down.logs, /not on a path up/);
+  const two = await attempt(["1,000 2,000", "3,000", "4,000", "5,000", "6,000", "10K"]);
+  assert.equal(two.out, null); assert.match(two.logs, /more than one number/);
+  assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "9,500"])).out, null, "it must land on the spoken value");
+  assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", null])).out, null, "and show it on the last frame");
+  assert.equal((await attempt(["10K"], { ...counting, numbers: [] })).out, null, "declared nothing: any digit fails, even a spoken one");
+});
