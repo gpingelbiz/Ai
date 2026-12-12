@@ -115,6 +115,9 @@ Usage
   reel doctor                       check ffmpeg, whisper, hyperframes, chrome, keys
   reel selfcheck [--test-reel] [--json]
                                     read only checklist: tools, folder watcher, drop folders, last reel, posting; never posts
+  reel frames <video> [--at 1,4,9]  a few small still frames of a video in a new temporary folder (read only; for looking)
+  reel progress [--json] [--follow] where each reel is now (stage, step, time left) and what finished in the last 48 hours;
+                                    --follow prints a line on each change until they finish (30 minutes at most)
   reel checkin [show|on|off]        client kits: the check-in to Greg (what it sends, turn it off or on)
 
 Options (edit / batch)
@@ -830,6 +833,18 @@ export async function main(argv, deps = {}) {
     case "doctor":
       if (rest.includes("--release-only")) { if (!releaseOnly()) process.exitCode = 1; return; }
       return doctor();
+    case "frames": {
+      const { framesCommand } = await import("./frames.mjs");
+      const code = await framesCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
+    case "progress": {
+      const { progressCommand } = await import("./progress.mjs");
+      const code = await progressCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
     case "selfcheck": {
       const { selfcheckCommand } = await import("./selfcheck.mjs");
       const code = await selfcheckCommand(rest);

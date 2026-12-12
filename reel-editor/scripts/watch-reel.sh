@@ -318,6 +318,28 @@ case "$MODE" in broll) name="$name-broll";; carousel) name="$name-carousel";; lo
 
 work="$REELS/videos/$name"
 log="$REELS/watch.log"
+# Progress (src/progress.mjs): a small file per job so the client can ask `reel progress`. Every call is best effort and
+# can never fail or slow a job. The edit reads REEL_PROGRESS_JOB and marks its own stages; the long video and YouTube
+# routes make many edits inside one stage, so they mark only start and finish.
+prog() { node "$HERE/../bin/reel.mjs" progress "$@" >/dev/null 2>&1 || true; }
+PROG_JOB="$name-$(date +%s)"
+PROG_EST="$(node "$HERE/../bin/reel.mjs" progress start "$PROG_JOB" --name "$base" --route "$MODE" 2>/dev/null)" || PROG_EST=""
+case "$PROG_EST" in ''|*[!0-9]*) PROG_EST=""; PROG_OPEN="";; *) PROG_OPEN=1;; esac
+export REEL_PROGRESS_JOB="$PROG_JOB"
+case "$MODE" in long|youtube) export REEL_PROGRESS_STEPS=0;; esac
+prog_finish() { PROG_OPEN=""; prog finish "$PROG_JOB" --work "$work" "$@"; } # result, detail, output
+prog_exit() {
+  local rc=$?
+  if [ -n "${PROG_OPEN:-}" ]; then
+    case "$rc" in
+      75) prog drop "$PROG_JOB";;
+      76) prog_finish --result held --detail "Held for a check. Read the note in the folder of clips.";;
+      0) prog_finish --result ready;;
+      *) prog_finish --result failed --detail "It stopped before it finished. Details are in ~/Reels/watch.log.";;
+    esac
+  fi
+}
+trap prog_exit EXIT
 EDIT_CMD=edit
 if [ "$MODE" = stitch ]; then
   EDIT_CMD=stitch
@@ -359,6 +381,11 @@ if [ "$prune" -gt 0 ] 2>/dev/null; then
   find "$REELS/videos" -mindepth 1 -maxdepth 1 -type d -not -name ".*" -mtime +"$prune" -exec rm -rf {} + 2>/dev/null || true
 fi
 echo "$(date '+%F %T') start $base ($MODE) -> $work ${flags[*]:-}" >> "$log"
+# The start notice is for client kits only; Greg's own Macs keep the notifications they had.
+if [ -n "$PROG_EST" ] && [ "${REEL_PROGRESS_NOTIFY:-1}" != 0 ] && [ "${REEL_CLIENT_MODE:-0}" = 1 ]; then
+  notify "Started: $base" "About $PROG_EST minute$([ "$PROG_EST" = 1 ] || echo s)."
+fi
+case "$MODE" in long) prog mark "$PROG_JOB" "Finding and cutting your clips";; youtube) prog mark "$PROG_JOB" "Making your YouTube edit";; esac
 cd "$REELS"
 # YouTube: the whole video. Its own preset (16:9, no burned-in captions, chapters), then the package next to it.
 if [ "$MODE" = youtube ]; then
@@ -370,6 +397,7 @@ if [ "$MODE" = youtube ]; then
   if ! reel youtube "$FILE" --out "$work" --title "$name" ${ytflags[@]+"${ytflags[@]}"} $EXTRA_ARGS >> "$log" 2>&1; then
     echo "$(date '+%F %T') FAIL  $base youtube (see above)" >> "$log"
     notify "YouTube edit failed" "$base. Rename it to retry; details in ~/Reels/watch.log"
+    prog_finish --result failed --detail "The YouTube edit did not finish. Rename the clip to try again."
     printf '{"ok":false,"input":"%s","name":"%s","log":"%s"}\n' "$FILE" "$name" "$log"
     exit 1
   fi
@@ -390,6 +418,7 @@ if [ "$MODE" = youtube ]; then
   [ -s "$work/music.txt" ] && cp -f "$work/music.txt" "$folder/music.txt"
   echo "$(date '+%F %T') done  $folder" >> "$log"
   notify "$label ready" "${pretty:-$name}"
+  prog_finish --result ready --output "$folder" --detail "In $label."
   printf '{"ok":true,"input":"%s","output":"%s","name":"%s","hook":"%s"}\n' "$FILE" "$folder" "$name" "$used_hook"
   exit 0
 fi
@@ -402,6 +431,7 @@ if [ "$MODE" = long ]; then
   if ! reel clips "$FILE" --out "$work" --title "$name" --count "${REEL_WATCH_CLIPS:-auto}" ${flags[@]+"${flags[@]}"} $EXTRA_ARGS >> "$log" 2>&1; then
     echo "$(date '+%F %T') FAIL  $base clips (see above)" >> "$log"
     notify "Clips failed" "$base. Rename it to retry; details in ~/Reels/watch.log"
+    prog_finish --result failed --detail "The clips did not finish. Rename the clip to try again."
     printf '{"ok":false,"input":"%s","name":"%s","log":"%s"}\n' "$FILE" "$name" "$log"
     exit 1
   fi
@@ -431,6 +461,7 @@ if [ "$MODE" = long ]; then
   done < <(node -e 'const j=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const f=(s)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");(j.clips||[]).forEach((c,i)=>{if(c.output)console.log([i+1,c.output,(c.hook||"").replace(/\t/g," "),c.score,f(c.start)+"-"+f(c.end),(c.why||"").replace(/\t|\n/g," "),c.problems?(c.problems.length?"Edges: "+c.problems.map((p)=>p.message).join("; "):"Edges: clean start and finish"):""].join("\t"))})' "$work/clips.json" 2>/dev/null || true)
   echo "$(date '+%F %T') done  $folder ($made clips)" >> "$log"
   notify "$label ready" "$made clip$([ "$made" = 1 ] || echo s) from $base"
+  prog_finish --result ready --output "$folder" --detail "$made clip$([ "$made" = 1 ] || echo s) in $label."
   autopost "$folder"
   [ -z "$AUTOPOST_DEST" ] || folder="$AUTOPOST_DEST"
   printf '{"ok":true,"input":"%s","output":"%s","name":"%s","clips":%s}\n' "$FILE" "$folder" "$name" "$made"
@@ -467,10 +498,12 @@ if reel "$EDIT_CMD" "$FILE" --out "$work" --title "$name" ${flags[@]+"${flags[@]
   if [ "$MODE" = stitch ] && [ -f "$FILE/why it's held.txt" ]; then exit 76; fi
   echo "$(date '+%F %T') FAIL  $base (see above)" >> "$log"
   notify "Reel failed" "$base. Rename it to retry; details in ~/Reels/watch.log"
+  prog_finish --result failed --detail "The edit did not finish. Rename the clip to try again."
   printf '{"ok":false,"input":"%s","name":"%s","log":"%s"}\n' "$FILE" "$name" "$log"
   exit 1
 fi
 
+prog mark "$PROG_JOB" "Checking it"
 if [ "$MODE" = vsl ]; then
   folder="$(create_reel_folder "$DONE" "$REELS/videos" VSL)"
   failed_prefix="$(deliver_master "$work" "$folder")"
@@ -484,6 +517,7 @@ if [ "$MODE" = vsl ]; then
   fi
   echo "$(date '+%F %T') done  $dest" >> "$log"
   notify "$(basename "$folder") ready" "$name"
+  prog_finish --result ready --output "$dest" --detail "In $(basename "$folder")."
   printf '{"ok":true,"input":"%s","output":"%s","name":"%s"}\n' "$FILE" "$dest" "$name"
   exit 0
 fi
@@ -519,16 +553,19 @@ mkdir -p "$DONE"
 if [ "$MODE" = carousel ]; then
   folder="$(create_reel_folder "$DONE" "$REELS/videos" Carousel)"
   label="$(basename "$folder")"
+  prog mark "$PROG_JOB" "Making your carousel"
   if ! reel carousel "$work" --out "$folder" --images "${REEL_WATCH_CAROUSEL_IMAGES:-3}" >> "$log" 2>&1; then
     echo "$(date '+%F %T') FAIL  $base carousel (see above)" >> "$log"
     printf 'The carousel could not be made this time (usually Codex was busy or rate-limited).\nRename the clip in Raw - Carousel (any new name) and drop it again in 20 minutes. Details: ~/Reels/watch.log\n' > "$folder/Carousel failed.txt"
     notify "Carousel failed" "$base. Try again in 20 minutes; see the note in $label"
+    prog_finish --result failed --detail "The carousel did not finish. Try again in 20 minutes."
     printf '{"ok":false,"input":"%s","name":"%s","log":"%s"}\n' "$FILE" "$name" "$log"
     exit 1
   fi
   dest="$folder"
   echo "$(date '+%F %T') done  $dest" >> "$log"
   notify "$label ready" "$title"
+  PROG_RESULT=ready; PROG_DETAIL="In $label."
 else
   shots=""
   if [ "$MODE" = broll ] || [ "$MODE" = runway ]; then
@@ -587,14 +624,17 @@ else
   if [ -n "$failed_prefix" ]; then
     echo "$(date '+%F %T') MASTER CHECK FAILED  $dest" >> "$log"
     notify "$label check failed" "$title. See Check notes.txt."
+    PROG_RESULT=held; PROG_DETAIL="It did not pass its check. See Check notes.txt in $label."
   elif gate_held "$work"; then
     cp -f "$work/gate.txt" "$folder/Why it's held.txt"
     echo "$(date '+%F %T') HELD  $dest ($(grep -m1 '^- ' "$work/gate.txt" | sed 's/^- //'))" >> "$log"
     notify "$label HELD, not ready to post" "$title. Why: $(grep -m1 '^- ' "$work/gate.txt" | sed 's/^- //')"
+    PROG_RESULT=held; PROG_DETAIL="Held, not ready to post. Why: $(grep -m1 '^- ' "$work/gate.txt" | sed 's/^- //')"
   else
     rm -f "$folder/Why it's held.txt"
     if gate_fixes=$(gate_fixed "$work"); then echo "$(date '+%F %T') gate  $base fixed: $gate_fixes" >> "$log"; fi
     echo "$(date '+%F %T') done  $dest" >> "$log"
+    PROG_RESULT=ready; PROG_DETAIL="In $label."
     if [ -s "$work/review.txt" ]; then notify "$label ready: check a few words" "$title. Words to check: $notes/review.txt.$pf_note"; else notify "$label ready" "$title.$pf_note"; fi
   fi
 fi
@@ -608,4 +648,5 @@ if [ "$MODE" != carousel ]; then
 fi
 
 if [ "$MODE" = carousel ]; then deliver_caption; fi
+prog_finish --result "${PROG_RESULT:-ready}" --output "$dest" --detail "${PROG_DETAIL:-}"
 printf '{"ok":true,"input":"%s","output":"%s","name":"%s","hook":"%s"}\n' "$FILE" "$dest" "$name" "$hook"

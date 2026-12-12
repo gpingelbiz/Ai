@@ -451,13 +451,20 @@ if [ "$LOOK" = brand ]; then
   note "A few times a day this Mac tells Greg which release it runs and whether updates and checks passed (never your files or posts). See it: reel checkin   Turn it off: reel checkin off"
 fi
 
-# Client kits get one Claude skill, /reel-check. Only that folder is replaced; other skills are never touched.
-if [ "$LOOK" = brand ] && [ -f "$APP/client-skills/reel-check/SKILL.md" ]; then
-  if SKILL_DIR="$HOME/.claude/skills/reel-check" && rm -rf "$SKILL_DIR" && mkdir -p "$SKILL_DIR" && cp "$APP/client-skills/reel-check/SKILL.md" "$SKILL_DIR/SKILL.md"; then
-    ok "Claude check: type /reel-check in Claude to test your reels"
-  else
-    note "The /reel-check skill could not be added. It is optional; run this installer again later."
-  fi
+# Client kits get two Claude skills: /content-desk (where things are, is it working, fix a reel or post) and /reel-check
+# (a short pointer to the desk's checks). Only those two folders are replaced; other skills are never touched.
+if [ "$LOOK" = brand ]; then
+  for skill in content-desk reel-check; do
+    [ -f "$APP/client-skills/$skill/SKILL.md" ] || continue
+    if SKILL_DIR="$HOME/.claude/skills/$skill" && rm -rf "$SKILL_DIR" && mkdir -p "$SKILL_DIR" && cp "$APP/client-skills/$skill/SKILL.md" "$SKILL_DIR/SKILL.md"; then
+      case "$skill" in
+        content-desk) ok "Claude content desk: in the Claude app start a chat, name it Content desk and pin it";;
+        *) ok "Claude check: type /reel-check in Claude to test your reels";;
+      esac
+    else
+      note "The /$skill skill could not be added. It is optional; run this installer again later."
+    fi
+  done
 fi
 
 if [ -n "$RELEASE" ]; then

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { listJobs, STUCK_MINUTES as STAGE_STUCK_MINUTES } from "./progress.mjs";
 
 /**
  * `reel selfcheck`: a read only checklist a client runs from their own Claude to see that the reel system works.
@@ -94,6 +95,22 @@ function dropFolderChecks({ home, now }) {
   return [folders, waiting];
 }
 
+/** Reels and posts being made now, from the progress files (read only: nothing is pruned or written). */
+function progressCheck({ home, env, now }) {
+  let report;
+  try { report = listJobs({ env, home, now, prune: false }); } catch { return { row: row("Reels in progress", true, "could not be read, which does not stop anything"), list: [] }; }
+  const list = report.inFlight.map((j) => ({ name: j.name, type: j.folder, stage: j.stage, step: j.stepIndex, steps: j.steps.length, minutesSoFar: j.minutesSoFar, minutesOnStage: j.minutesOnStage, etaMin: j.etaMin, route: j.route }));
+  const stuck = list.filter((j) => j.minutesOnStage > STAGE_STUCK_MINUTES);
+  if (stuck.length) {
+    return { list, row: row("Reels in progress", false, stuck.map((j) => `${j.name} has been on "${j.stage}" for ${j.minutesOnStage} minutes`).join("; "),
+      stuck.every((j) => j.route === "stitch")
+        ? "Look for a note called \"why it failed\" or \"why it's held\" in the clips folder. If there is none, message Greg with the folder name."
+        : "Ask the Content desk to read the end of your watch log (Reels folder, watch.log) for this clip. Renaming the clip in its Raw folder makes the editor try it again. If it stops again, message Greg with the clip name.") };
+  }
+  const detail = list.length ? `${list.length} being made: ${list.map((j) => `${j.name} (${j.type}): ${j.stage}, step ${j.step} of ${j.steps}, about ${j.etaMin} min left`).join("; ")}` : "nothing is being made right now";
+  return { list, row: row("Reels in progress", true, detail) };
+}
+
 function lastReelCheck({ home, env, now }) {
   const roots = [...new Set([env.REEL_WATCH_DONE || path.join(home, "Desktop/Reels"), path.join(home, "Reels/done")])];
   let newest = null;
@@ -168,11 +185,13 @@ export async function runSelfcheck({ home = os.homedir(), env = process.env, now
   checks.push(...await toolChecks(deps));
   checks.push(watcherCheck({ launchctl, uid }));
   checks.push(...dropFolderChecks({ home, now }));
+  const progress = progressCheck({ home, env, now });
+  checks.push(progress.row);
   checks.push(lastReelCheck({ home, env, now }));
   checks.push(...await postingChecks({ home, env, now, deps }));
   if (testReel) checks.push(await testReelCheck({ home, env, deps }));
   const failed = checks.filter((c) => !c.ok).length;
-  return { ok: failed === 0, failed, summary: failed ? `${failed} thing${failed === 1 ? "" : "s"} need${failed === 1 ? "s" : ""} you` : "All good", checks };
+  return { ok: failed === 0, failed, summary: failed ? `${failed} thing${failed === 1 ? "" : "s"} need${failed === 1 ? "s" : ""} you` : "All good", inProgress: progress.list, checks };
 }
 
 export function formatSelfcheck(result) {

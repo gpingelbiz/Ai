@@ -13,6 +13,7 @@ import { runStudioPreflight, preflightProblems, readPhotoHistory, appendPhotoHis
 import { codexExec, hasCodex, codexPausedUntil, imageInstructions, savedImage } from "./codex.mjs";
 import { claudeBinary } from "./claude.mjs";
 import { ensureDir, writeJSON, log, warn } from "./util.mjs";
+import { trackPost, recordPublish, friendlyWhen, publishNotice, STAGES } from "./progress.mjs";
 
 /**
  * `reel daily`: the Content Studio's daily run on the client's Mac (launchd, every morning). For every open posting
@@ -229,15 +230,18 @@ const repairFailure = (message, files = []) => ({
 });
 
 /** Make one post: copy, photos, render, Made/ copy, ledger and log. Returns the post record (status "made"). */
-export async function makePost(studio, slot, { posts, connectors = {}, deps = {} } = {}) {
+export async function makePost(studio, slot, { posts, connectors = {}, deps = {}, tracker = null } = {}) {
   const { renderSlides } = await import("./slides.mjs");
   const id = `${slot.day}-${slot.time.replace(":", "")}-${slot.format}`;
   const workDir = ensureDir(path.join(studio.paths.work, id));
   const mix = studioMix(studio.config, studio.guide);
   const job = pickJob(mix, posts.map((p) => ({ date: p.day, job: p.job })), { today: slot.day });
   log(`studio: ${slot.day} ${slot.time} ${slot.format}: job ${job.name}`);
+  const tr = tracker || { stage() {} };
+  tr.stage(STAGES.write);
   let copy = await (deps.writeCopy || writeCopy)(studio, slot, job, { posts, sandcastles: studio.config.sandcastles ? connectors.sandcastles : "" });
   writeJSON(path.join(workDir, "copy.json"), copy);
+  tr.stage(STAGES.pick);
   const { bySlide, vetoed, pool } = await (deps.choosePhotos || choosePhotos)(studio, copy, { workDir, pick: deps.pickPhotos !== false });
   await (deps.drawStills === false ? Promise.resolve([]) : drawStills(studio, copy, bySlide, workDir));
   let photos = [];
@@ -262,11 +266,13 @@ export async function makePost(studio, slot, { posts, connectors = {}, deps = {}
     finishTarget = finished.targetLuma;
     writeJSON(path.join(workDir, "photo-finish.json"), finished);
   }
+  tracker?.stage(STAGES.slides);
   let spec = buildSpec(copy, bySlide, { format: slot.format, outDir: path.join(workDir, "slides") });
   writeJSON(path.join(workDir, "spec.json"), spec);
   let pngs = await (deps.renderSlides || renderSlides)(spec, { brand: studio.tokens, outDir: path.join(workDir, "slides") });
   const historyFile = photoHistoryFile(studio);
   const check = (files, currentSpec) => runStudioPreflight({ spec: currentSpec, files, brand: studio.tokens, history: readPhotoHistory(historyFile), options: {} }, deps.preflightSlides);
+  tracker?.stage(STAGES.checking);
   let preflight = await check(pngs, spec);
   if (preflight.verdict === "retry") {
     const problems = preflightProblems(preflight);
@@ -412,6 +418,11 @@ export function recordPostSuccess(studio, record, r) {
   const c = studio.config;
   const draft = c.publish.mode === "draft" || !!record.draftWhy;
   const next = { ...record, status: draft ? "draft" : "scheduled", plannerUrl: r.plannerUrl, metricoolId: r.id, why: record.draftWhy || (draft ? "the studio is set to drafts" : "") };
+  // Progress and one notice for the client; never part of the posting itself.
+  try {
+    recordPublish({ video: record.id, result: draft ? "draft" : "scheduled", when: friendlyWhen(record.day, record.time), name: record.hook, format: record.format });
+    notify(...publishNotice(c.client, record.hook || record.id, draft, record.day, record.time));
+  } catch { /* extras */ }
   fs.writeFileSync(path.join(record.made, "Scheduled.txt"), [
     draft ? `Saved as a DRAFT in Metricool (${next.why}); it will not post until it is scheduled there.` : `Scheduled to post ${record.day} at ${record.time} (${c.timezone}) on ${c.metricool.networks.join(", ")}.`,
     `Metricool: ${r.plannerUrl || "(no link returned)"}`,
@@ -474,16 +485,19 @@ export async function runDaily(dir, { dryRun = false, noPublish = false, only = 
     }
     for (const slot of slots) {
       let record;
+      const tr = trackPost({ id: `${slot.day}-${slot.time.replace(":", "")}-${slot.format}`, name: `${slot.day} ${slot.time} ${slot.format === "static" ? "static post" : "carousel"}`, format: slot.format });
       try {
-        record = await makePost(studio, slot, { posts: readPosts(studio.paths), connectors, deps });
+        record = await makePost(studio, slot, { posts: readPosts(studio.paths), connectors, deps, tracker: tr });
       } catch (e) {
+        tr.finish("failed", { detail: String(e.message).split("\n")[0] });
         studioLog(studio.paths, `FAILED to make ${slot.day} ${slot.time} ${slot.format}: ${e.message}`);
         notify(`${c.client}: post not made`, `${slot.day} ${slot.time}: ${String(e.message).split("\n")[0]}`);
         results.push({ ...slot, status: "failed", why: e.message });
         continue;
       }
-      if (record.status === "held") { results.push(record); continue; }
-      if (!publishing) { results.push(record); continue; }
+      if (record.status === "held") { tr.finish("held", { detail: record.why }); results.push(record); continue; }
+      if (!publishing) { tr.finish("ready", { detail: "Saved in your Made folder." }); results.push(record); continue; }
+      tr.stage(STAGES.sending);
       try { results.push(await publishPost(studio, record, { connectors, deps })); }
       catch (e) { results.push(failPublish(studio, record, e)); }
     }
@@ -498,6 +512,7 @@ export function failPublish(studio, record, e) {
   const why = String(e.message).split("\n")[0];
   try { fs.writeFileSync(path.join(record.made, "Not posted.txt"), `Not in Metricool yet: ${why}\n${record.uncertain ? "Check Metricool first. An uncertain create is not automatically retried." : "The next daily run tries again while the time is still ahead."}\n`); } catch {}
   const next = { ...record, status: "not-posted", why };
+  recordPublish({ video: record.id, result: "failed", detail: why, name: record.hook, format: record.format });
   logPost(studio.paths, next);
   studioLog(studio.paths, `NOT POSTED ${record.id}: ${why}`);
   notify(`${studio.config.client}: post not scheduled`, `${record.day} ${record.time}: ${why}`);
