@@ -99,11 +99,13 @@ function dropFolderChecks({ home, now }) {
 function progressCheck({ home, env, now }) {
   let report;
   try { report = listJobs({ env, home, now, prune: false }); } catch { return { row: row("Reels in progress", true, "could not be read, which does not stop anything"), list: [] }; }
-  const list = report.inFlight.map((j) => ({ name: j.name, type: j.folder, stage: j.stage, step: j.stepIndex, steps: j.steps.length, minutesSoFar: j.minutesSoFar, minutesOnStage: j.minutesOnStage, etaMin: j.etaMin }));
+  const list = report.inFlight.map((j) => ({ name: j.name, type: j.folder, stage: j.stage, step: j.stepIndex, steps: j.steps.length, minutesSoFar: j.minutesSoFar, minutesOnStage: j.minutesOnStage, etaMin: j.etaMin, route: j.route }));
   const stuck = list.filter((j) => j.minutesOnStage > STAGE_STUCK_MINUTES);
   if (stuck.length) {
     return { list, row: row("Reels in progress", false, stuck.map((j) => `${j.name} has been on "${j.stage}" for ${j.minutesOnStage} minutes`).join("; "),
-      "Look for a note called \"why it failed\" next to the clip. If there is none, run the installer again, or message Greg with the clip name.") };
+      stuck.every((j) => j.route === "stitch")
+        ? "Look for a note called \"why it failed\" or \"why it's held\" in the clips folder. If there is none, message Greg with the folder name."
+        : "Ask the Content desk to read the end of your watch log (Reels folder, watch.log) for this clip. Renaming the clip in its Raw folder makes the editor try it again. If it stops again, message Greg with the clip name.") };
   }
   const detail = list.length ? `${list.length} being made: ${list.map((j) => `${j.name} (${j.type}): ${j.stage}, step ${j.step} of ${j.steps}, about ${j.etaMin} min left`).join("; ")}` : "nothing is being made right now";
   return { list, row: row("Reels in progress", true, detail) };

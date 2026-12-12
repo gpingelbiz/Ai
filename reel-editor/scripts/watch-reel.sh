@@ -332,7 +332,8 @@ prog_exit() {
   local rc=$?
   if [ -n "${PROG_OPEN:-}" ]; then
     case "$rc" in
-      75|76) prog drop "$PROG_JOB";;
+      75) prog drop "$PROG_JOB";;
+      76) prog_finish --result held --detail "Held for a check. Read the note in the folder of clips.";;
       0) prog_finish --result ready;;
       *) prog_finish --result failed --detail "It stopped before it finished. Details are in ~/Reels/watch.log.";;
     esac
@@ -380,7 +381,8 @@ if [ "$prune" -gt 0 ] 2>/dev/null; then
   find "$REELS/videos" -mindepth 1 -maxdepth 1 -type d -not -name ".*" -mtime +"$prune" -exec rm -rf {} + 2>/dev/null || true
 fi
 echo "$(date '+%F %T') start $base ($MODE) -> $work ${flags[*]:-}" >> "$log"
-if [ -n "$PROG_EST" ] && [ "${REEL_PROGRESS_NOTIFY:-1}" != 0 ]; then
+# The start notice is for client kits only; Greg's own Macs keep the notifications they had.
+if [ -n "$PROG_EST" ] && [ "${REEL_PROGRESS_NOTIFY:-1}" != 0 ] && [ "${REEL_CLIENT_MODE:-0}" = 1 ]; then
   notify "Started: $base" "About $PROG_EST minute$([ "$PROG_EST" = 1 ] || echo s)."
 fi
 case "$MODE" in long) prog mark "$PROG_JOB" "Finding and cutting your clips";; youtube) prog mark "$PROG_JOB" "Making your YouTube edit";; esac

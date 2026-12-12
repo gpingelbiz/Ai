@@ -254,6 +254,7 @@ test("the watcher marks the job, never fails it, and keeps its notifications to 
   assert.match(sh, /prog\(\) \{ node "\$HERE\/\.\.\/bin\/reel\.mjs" progress "\$@" >\/dev\/null 2>&1 \|\| true; \}/);
   assert.match(sh, /PROG_EST="\$\(node "\$HERE\/\.\.\/bin\/reel\.mjs" progress start .*\)" \|\| PROG_EST=""/);
   assert.match(sh, /notify "Started: \$base" "About \$PROG_EST minute/);
+  assert.match(sh, /REEL_PROGRESS_NOTIFY:-1\}" != 0 \] && \[ "\$\{REEL_CLIENT_MODE:-0\}" = 1 \]/);
   assert.match(sh, /case "\$MODE" in long\|youtube\) export REEL_PROGRESS_STEPS=0/);
   assert.match(sh, /trap prog_exit EXIT/);
   assert.equal((sh.match(/notify "Started/g) || []).length, 1, "one extra notification, no per step spam");
@@ -359,4 +360,84 @@ test("reel progress runs from the real command line against a temp home", (t) =>
   const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "bin/reel.mjs"), "progress"], { env: { HOME: h, PATH: process.env.PATH }, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /tip\.mov \(Reel\)\n  Now: Waiting in line, step 1 of 7/);
+});
+
+function watcherRun(t, { client, stitch = false }) {
+  const h = home(t);
+  const bin = path.join(h, ".local/bin"); fs.mkdirSync(bin, { recursive: true });
+  const node = process.execPath;
+  fs.writeFileSync(path.join(bin, "ffprobe"), `#!${node}\nconsole.log("60")\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "osascript"), `#!/bin/bash\necho "$@" >> "${h}/notes.txt"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "reel"), "#!/bin/bash\n" + (stitch ? `case "$1" in stitch) printf 'held' > "$2/why it's held.txt"; exit 1;; esac\n` : "") + "exit 1\n", { mode: 0o755 });
+  const target = path.join(h, stitch ? "stitch folder" : "Tip.mov");
+  if (stitch) fs.mkdirSync(target); else fs.writeFileSync(target, "x");
+  const env = { HOME: h, PATH: `${bin}:${path.dirname(node)}:/usr/bin:/bin`, REEL_WATCH_ROOT: path.join(h, "Reels"), REEL_WATCH_DONE: path.join(h, "done"), REEL_WATCH_FAST: "1", REEL_WATCH_PRUNE_DAYS: "0", REEL_WATCH_CAPTION: "0", ...(client ? { REEL_CLIENT_MODE: "1" } : {}) };
+  const r = spawnSync("/bin/bash", [path.join(PKG_ROOT, "scripts/watch-reel.sh"), target, stitch ? "stitch" : "reel"], { env, encoding: "utf8", timeout: 60000 });
+  const notes = fs.existsSync(path.join(h, "notes.txt")) ? fs.readFileSync(path.join(h, "notes.txt"), "utf8") : "";
+  return { r, notes, jobs: listJobs({ env, home: h }).all };
+}
+
+test("the Started notice is for client kits only; the end notice stays for everyone", (t) => {
+  const kit = watcherRun(t, { client: true });
+  assert.match(kit.notes, /About 4 minutes\." with title "Started: Tip\.mov"/);
+  assert.match(kit.notes, /Reel failed/);
+  const greg = watcherRun(t, { client: false });
+  assert.doesNotMatch(greg.notes, /Started/);
+  assert.match(greg.notes, /Reel failed/, "today's behaviour is unchanged");
+});
+
+test("a held stitch (exit 76) is recorded as Held for a check, not dropped", (t) => {
+  const run = watcherRun(t, { client: true, stitch: true });
+  assert.equal(run.r.status, 76, run.r.stderr);
+  assert.equal(run.jobs.length, 1);
+  assert.equal(run.jobs[0].result, "held");
+  assert.equal(run.jobs[0].stage, "Held for a check");
+});
+
+test("selfcheck: a stuck normal reel points to the watch log, only a stitch points to a note", async (t) => {
+  const h = home(t);
+  const base = { home: h, env: {}, now: NOW, deps: { toolRows: async () => ({ rows: [] }), launchctl: () => ({ status: 0 }), uid: 501 } };
+  startJob({ id: "n", name: "tip.mov", route: "reel", now: NOW - min(90), ...ctx(h) });
+  let r = await runSelfcheck(base);
+  const fix = (res) => res.checks.find((c) => c.name === "Reels in progress").fix;
+  assert.match(fix(r), /watch log/);
+  assert.match(fix(r), /message Greg with the clip name/);
+  assert.doesNotMatch(fix(r), /why it failed/);
+  dropJob("n", ctx(h));
+  startJob({ id: "s", name: "folder", route: "stitch", now: NOW - min(90), ...ctx(h) });
+  r = await runSelfcheck(base);
+  assert.match(fix(r), /why it failed/);
+});
+
+test("every reel command the content desk skill tells Claude to run parses", (t) => {
+  const text = fs.readFileSync(path.join(PKG_ROOT, "client-skills/content-desk/SKILL.md"), "utf8");
+  const h = home(t);
+  const fill = (s) => s.replace(/"<raw video>"/g, `"${h}/raw.mov"`).replace(/"<work folder>\/[^"]*"/g, `"${h}/work/x"`).replace(/"<work folder>"/g, `"${h}/work"`)
+    .replace(/"<reel file>"/g, `"${h}/none.mp4"`).replace(/"<spec copy>"/g, `"${h}/spec.json"`).replace(/"<fixed folder>[^"]*"/g, `"${h}/fixed"`).replace(/"<photo file>"/g, `"${h}/p.jpg"`)
+    .replace(/<seconds>/g, "12").replace(/"<phrase>"/g, '"that is all"').replace(/"<text>"/g, '"New hook"').replace(/<style>/g, "outline").replace(/"word"/g, '"word"');
+  const lines = [...text.matchAll(/`(reel (?:edit|build|gate|check|frames|slides|preflight|policy|photos not-me|progress)[^`]*)`/g)].map((m) => m[1]);
+  assert.ok(lines.length >= 9, `found ${lines.length}`);
+  const seen = new Set();
+  for (const line of lines) {
+    const cmd = fill(line).replace(/^reel /, "");
+    if (seen.has(cmd)) continue; seen.add(cmd);
+    const args = [...cmd.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    // `--out`-less examples and "--end-after ... or --no-x" prose lists are checked flag by flag below
+    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "bin/reel.mjs"), ...args], { env: { HOME: h, PATH: process.env.PATH }, encoding: "utf8", timeout: 60000 });
+    assert.doesNotMatch(r.stderr + r.stdout, /Unknown option|ERR_PARSE_ARGS|Unexpected argument|unknown option/i, `${cmd}\n${r.stderr}`);
+  }
+  // flags named in prose after a reel edit line must be real edit options
+  for (const flag of ["--end-at", "--end-after", "--no-bad-takes", "--no-cuts", "--no-zooms", "--no-layout", "--hook", "--title-style", "--redact"]) {
+    assert.ok(text.includes(flag), flag);
+    const r = spawnSync(process.execPath, [path.join(PKG_ROOT, "bin/reel.mjs"), "edit", path.join(h, "none.mov"), flag, ...(["--no-bad-takes", "--no-cuts", "--no-zooms", "--no-layout"].includes(flag) ? [] : ["1"])], { env: { HOME: h, PATH: process.env.PATH }, encoding: "utf8", timeout: 60000 });
+    assert.doesNotMatch(r.stderr, /Unknown option|ERR_PARSE_ARGS/i, flag);
+  }
+  // reel build takes no output option, and the skill says how the render is kept safe
+  assert.doesNotMatch(text, /reel build[^`\n]*( -o | --output)/);
+  assert.match(text, /`reel build` has no output option/);
+  assert.match(text, /original\.mp4/);
+  assert.match(text, /fixed N\.mp4/);
+  assert.match(text, /in pixels on a 1920 tall frame/);
+  assert.doesNotMatch(text, /0 at the top to 1 at the bottom/);
+  assert.doesNotMatch(text, / - /);
 });
