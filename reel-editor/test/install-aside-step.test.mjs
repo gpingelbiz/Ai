@@ -64,7 +64,7 @@ test("--no-aside skips the step entirely", (t) => {
   assert.match(r.stdout, /BLOCK DONE/);
 });
 
-test("Greg's own look never runs it", (t) => {
+test("the owner's own look never runs it", (t) => {
   for (const look of ["greg", "clean", "custom"]) assert.deepEqual(runBlock(t, { LOOK: look }).calls, [], look);
 });
 

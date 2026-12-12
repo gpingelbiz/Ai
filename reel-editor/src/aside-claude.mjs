@@ -13,14 +13,24 @@ const DENY = ["Bash(aside exec *)", "Bash(aside session resume *)", "Bash(aside 
 // Claude may drive the pages with aside repl without a prompt at each step. Nothing else is allowed.
 const ALLOW = ["Bash(aside repl *)"];
 
-/** Run through the shell's own $HOME so the script holds no path of its own. */
-export const HOOK_SCRIPT = `#!/bin/sh
-in=$(cat)
-case "$in" in *aside*) ;; *) exit 0 ;; esac
-printf '%s' "$in" | "$HOME/.local/bin/reel" aside guard && exit 0
-echo "Blocked: the Aside check could not run. Type reel aside in Terminal, then try again." >&2
-exit 2
-`;
+/**
+ * Run through the shell's own $HOME so the script holds no path of its own. Quotes, backslashes and backticks are
+ * removed before looking, so "a"'side' still counts. The guard runs when the text could spell aside (asid, side), or
+ * holds a variable or glob that could expand to it. Ordinary calls never start Node.
+ */
+export const HOOK_SCRIPT = [
+  "#!/bin/sh",
+  "in=$(cat)",
+  "norm=$(printf '%s' \"$in\" | tr -d '\\\\\"'\"'\"'`' | tr 'A-Z' 'a-z')",
+  "case \"$norm\" in",
+  "  *asid*|*side*|*'$'*|*'?'*|*'*'*|*'['*) ;;",
+  "  *) exit 0 ;;",
+  "esac",
+  "printf '%s' \"$in\" | \"$HOME/.local/bin/reel\" aside guard && exit 0",
+  "echo \"Blocked: the Aside check could not run. Type reel aside in Terminal, then try again.\" >&2",
+  "exit 2",
+  "",
+].join("\n");
 
 const claudeDir = (home) => path.join(home, ".claude");
 const stampOf = (now) => new Date(now).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");

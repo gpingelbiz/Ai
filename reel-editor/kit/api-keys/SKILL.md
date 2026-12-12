@@ -52,7 +52,7 @@ Read the button names from the safe look and use them. Do not assume a page's la
 For each one: open the page, tell the client what to do, read the safe look to see where they are, and guide the next click. Do one service at a time and ask which ones they want.
 
 1. **ElevenLabs** (the most accurate transcription): `https://elevenlabs.io/app/developers/api-keys`. The client signs in or makes a free account. Then they open API Keys and click the button that creates a key, give it a name, and click Copy when the key shows.
-2. **Runway** (short video b-roll, about 30 cents a clip): `https://dev.runwayml.com/`. The client signs in, makes an organization if asked, opens API Keys and creates a key, then clicks Copy. Runway needs credits before it works, and the client buys those with their own payment on Runway's own page. Never click a buy button.
+2. **Runway** (short video b-roll): `https://dev.runwayml.com/`. The client signs in, makes an organization if asked, opens API Keys and creates a key, then clicks Copy. Runway needs credits you buy on your own account, on Runway's own page. Never click a buy button.
 3. **Pixabay** (free stock video): `https://pixabay.com/api/docs/`. The client makes a free account and signs in. The key shows on this same docs page once they are signed in, so stop reading the page after they sign in and say: "Click Copy next to your key."
 4. **Pexels** (free stock video): `https://www.pexels.com/api/`. The client signs in or applies for a key. New Pexels sign ups are sometimes paused. If the page says so, tell the client to skip Pexels.
 

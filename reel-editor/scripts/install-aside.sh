@@ -42,15 +42,28 @@ signed_by() {
   local info
   codesign --verify --deep --strict "$1" >/dev/null 2>&1 || return 1
   info="$(codesign -dv --verbose=2 "$1" 2>&1)" || return 1
-  printf '%s\n' "$info" | grep -qx "TeamIdentifier=$TEAM" || return 1
-  printf '%s\n' "$info" | grep -qx "Identifier=$2" || return 1
+  printf '%s\n' "$info" | grep -qxF "TeamIdentifier=$TEAM" || return 1
+  printf '%s\n' "$info" | grep -qxF "Identifier=$2" || return 1
+  return 0
+}
+
+# place <bundle> <destination>: copy next to the destination under a temporary name, then rename it into place only
+# while nothing is there. rename() onto a folder that has anything in it fails, so nothing is ever replaced or merged.
+# Returns 0 placed, 3 something is already there, 1 failed.
+place() {
+  local src="$1" dest="$2" tmp
+  tmp="$(dirname "$dest")/.$(basename "$dest").reel-$$"
+  rm -rf "$tmp"
+  ditto "$src" "$tmp" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
+  if [ -e "$dest" ] || [ -L "$dest" ]; then rm -rf "$tmp"; return 3; fi
+  perl -e 'rename($ARGV[0], $ARGV[1]) or exit 1' "$tmp" "$dest" 2>/dev/null || { rm -rf "$tmp"; [ -e "$dest" ] && return 3; return 1; }
   return 0
 }
 
 APP_RESULT="skipped"; CLI_RESULT="skipped"
 
 install_app() {
-  local dir found="" target="" cask url sha have dmg app tmpname
+  local dir found="" target="" cask url sha have dmg app rc
   local -a DIRS
   IFS=: read -r -a DIRS <<< "$APPS_DIRS"
   for dir in "${DIRS[@]}"; do [ -d "$dir/Aside.app" ] && { found="$dir/Aside.app"; break; }; done
@@ -74,7 +87,7 @@ install_app() {
   hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$TMP/mnt" "$dmg" </dev/null >/dev/null 2>&1 || { APP_RESULT="failed:open-image"; return 1; }
   MNT="$TMP/mnt"
   app="$MNT/Aside.app"
-  [ -d "$app" ] || { APP_RESULT="failed:app-not-in-image"; return 1; }
+  { [ -d "$app" ] && [ ! -L "$app" ]; } || { APP_RESULT="failed:app-not-in-image"; return 1; }
   signed_by "$app" "$APP_ID" || { APP_RESULT="failed:signature"; return 1; }
   spctl -a -t exec "$app" >/dev/null 2>&1 || { APP_RESULT="failed:not-accepted-by-macos"; return 1; }
 
@@ -87,11 +100,9 @@ install_app() {
     if [ -d "$dir" ] && [ -w "$dir" ]; then target="$dir"; break; fi
   done
   [ -n "$target" ] || { APP_RESULT="failed:no-writable-applications-folder"; return 1; }
-  tmpname="$target/.Aside.app.reel-$$"
-  rm -rf "$tmpname"
-  ditto "$app" "$tmpname" >/dev/null 2>&1 || { rm -rf "$tmpname"; APP_RESULT="failed:copy"; return 1; }
-  if [ -e "$target/Aside.app" ]; then rm -rf "$tmpname"; APP_RESULT="present"; return 0; fi
-  mv "$tmpname" "$target/Aside.app" || { rm -rf "$tmpname"; APP_RESULT="failed:copy"; return 1; }
+  place "$app" "$target/Aside.app"; rc=$?
+  [ "$rc" != 3 ] || { APP_RESULT="present"; return 0; }
+  [ "$rc" = 0 ] || { APP_RESULT="failed:copy"; return 1; }
   signed_by "$target/Aside.app" "$APP_ID" || { APP_RESULT="failed:signature-after-copy"; return 1; }
   APP_RESULT="installed"
   return 0
@@ -112,7 +123,7 @@ link_cli() {
 }
 
 install_cli() {
-  local bundle version zip x have_app="$CLI_HOME/Aside CLI.app"
+  local bundle version zip x rc have_app="$CLI_HOME/Aside CLI.app"
   if [ -e "$CLI_LINK" ] || [ -L "$CLI_LINK" ]; then
     bundle="$(app_of "$CLI_LINK")" || bundle=""
     if [ -n "$bundle" ] && signed_by "$bundle" "$CLI_ID"; then CLI_RESULT="present"; return 0; fi
@@ -134,12 +145,14 @@ install_cli() {
   ditto -x -k "$zip" "$x" >/dev/null 2>&1 || { CLI_RESULT="failed:unzip"; return 1; }
   bundle="$x/Aside CLI.app"
   [ -d "$bundle" ] || bundle="$(find "$x" -maxdepth 2 -name '*.app' -type d -print 2>/dev/null | sed -n '1p')"
-  [ -n "$bundle" ] && [ -d "$bundle" ] || { CLI_RESULT="failed:cli-not-in-download"; return 1; }
+  { [ -n "$bundle" ] && [ -d "$bundle" ] && [ ! -L "$bundle" ]; } || { CLI_RESULT="failed:cli-not-in-download"; return 1; }
   signed_by "$bundle" "$CLI_ID" || { CLI_RESULT="failed:signature"; return 1; }
   spctl -a -t exec "$bundle" >/dev/null 2>&1 || { CLI_RESULT="failed:not-accepted-by-macos"; return 1; }
   mkdir -p "$CLI_HOME"
-  if [ -e "$have_app" ]; then CLI_RESULT="foreign"; return 1; fi
-  mv "$bundle" "$have_app" || { CLI_RESULT="failed:copy"; return 1; }
+  place "$bundle" "$have_app"; rc=$?
+  [ "$rc" != 3 ] || { CLI_RESULT="foreign"; return 1; }
+  [ "$rc" = 0 ] || { CLI_RESULT="failed:copy"; return 1; }
+  signed_by "$have_app" "$CLI_ID" || { rm -rf "$have_app"; CLI_RESULT="failed:signature-after-copy"; return 1; }
   link_cli || { CLI_RESULT="failed:link"; return 1; }
   "$CLI_LINK" --version >/dev/null 2>&1 || { CLI_RESULT="failed:does-not-start"; return 1; }
   CLI_RESULT="installed"

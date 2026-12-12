@@ -39,6 +39,7 @@ case "$1" in
   attach)
     mp=""; while [ $# -gt 0 ]; do [ "$1" = "-mountpoint" ] && mp="$2"; shift; done
     [ -z "$FAKE_ATTACH_FAIL" ] || exit 1
+    if [ -n "$FAKE_SYMLINK_APP" ]; then mkdir -p "$mp/real" && ln -s "$mp/real" "$mp/Aside.app"; exit 0; fi
     mkdir -p "$mp/Aside.app/Contents"
     printf 'Identifier=at.studio.AsideBrowser\\nTeamIdentifier=%s\\n' "\${FAKE_TEAM:-8CPD4K4TBB}" > "$mp/Aside.app/sig.txt"
     ;;
@@ -81,7 +82,7 @@ function rig(t, env = {}) {
   const run = (args = [], extra = {}) => {
     const r = spawnSync("/bin/bash", [script, ...args], {
       encoding: "utf8",
-      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: tmp, REEL_ASIDE_APPS_DIRS: apps, FAKE_LOG: log, FAKE_CASK: cask(), FAKE_DMG_BYTES: DMG_BYTES, FAKE_NET_DOWN: "", FAKE_ATTACH_FAIL: "", FAKE_VERIFY_FAIL: "", FAKE_SPCTL_FAIL: "", ...env, ...extra },
+      env: { HOME: home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, TMPDIR: tmp, REEL_ASIDE_APPS_DIRS: apps, FAKE_LOG: log, FAKE_CASK: cask(), FAKE_DMG_BYTES: DMG_BYTES, FAKE_NET_DOWN: "", FAKE_ATTACH_FAIL: "", FAKE_VERIFY_FAIL: "", FAKE_SPCTL_FAIL: "", FAKE_SYMLINK_APP: "", ...env, ...extra },
     });
     return { ...r, log: fs.readFileSync(log, "utf8"), results: Object.fromEntries([...r.stdout.matchAll(/^RESULT (\w+)=(.*)$/gm)].map((m) => [m[1], m[2]])) };
   };
@@ -125,6 +126,7 @@ for (const [name, env, reason, mounted] of [
   ["a download address outside releases.aside.com", { FAKE_CASK: JSON.stringify({ version: "1", url: "https://example.com/dev-updater/Aside-1.2.3-arm64.dmg", sha256: DMG_SHA }) }, "unexpected-download-address", false],
   ["a download address that is only a look-alike", { FAKE_CASK: JSON.stringify({ version: "1", url: "https://releases.aside.com.example.com/dev-updater/Aside-1.2.3-arm64.dmg", sha256: DMG_SHA }) }, "unexpected-download-address", false],
   ["a missing checksum", { FAKE_CASK: JSON.stringify({ version: "1", url: GOOD_DMG_URL, sha256: "no_check" }) }, "no-checksum", false],
+  ["an Aside.app that is only a link inside the image", { FAKE_SYMLINK_APP: "1" }, "app-not-in-image", true],
   ["an image that will not open", { FAKE_ATTACH_FAIL: "1" }, "open-image", false],
 ]) {
   test(`${name}: nothing is installed, the image is detached and the temp folder is removed`, (t) => {

@@ -183,3 +183,27 @@ test("the rule and skill text carry no dashes and no personal details", () => {
     assert.doesNotMatch(text, /\/Users\/|@[a-z0-9-]+\.[a-z]{2,}/i, file);
   }
 });
+
+test("the hook script starts the guard for anything that could spell aside, and never for ordinary calls", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const h = fs.mkdtempSync(path.join(os.tmpdir(), "aside-hook-"));
+  t.after(() => fs.rmSync(h, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(h, ".local", "bin"), { recursive: true });
+  const log = path.join(h, "calls.txt");
+  fs.writeFileSync(path.join(h, ".local", "bin", "reel"), `#!/bin/sh\ncat >/dev/null\necho "$@" >> "${log}"\nexit 0\n`, { mode: 0o755 });
+  const script = path.join(h, "hook.sh");
+  fs.writeFileSync(script, HOOK_SCRIPT, { mode: 0o755 });
+  const calledFor = (command) => {
+    fs.rmSync(log, { force: true });
+    const r = spawnSync("/bin/sh", [script], { input: JSON.stringify({ tool_name: "Bash", cwd: "/work", tool_input: { command } }), env: { HOME: h, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return fs.existsSync(log);
+  };
+  for (const cmd of ["git status", "ls -la", "npm test", "node --test test/x.test.mjs", "cat README.md", "grep -rn foo src"]) assert.equal(calledFor(cmd), false, `node-free: ${cmd}`);
+  for (const cmd of ['aside exec x', '"a"\'side\' exec x', 'a""side exec x', 'ASIDE exec x', 'asi?e exec x', 'a*e exec x', 'X=aside; $X exec', '$(printf aside) exec', 'echo "$(printf %s asi)de"', 'a[s]ide exec x', "printf '\\141side' | sh"]) assert.equal(calledFor(cmd), true, `guarded: ${cmd}`);
+  // A broken launcher blocks a call the pre-filter lets through to the guard.
+  fs.writeFileSync(path.join(h, ".local", "bin", "reel"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
+  const r = spawnSync("/bin/sh", [script], { input: JSON.stringify({ tool_input: { command: "aside repl 1" } }), env: { HOME: h, PATH: "/usr/bin:/bin" }, encoding: "utf8" });
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /reel aside in Terminal/);
+});

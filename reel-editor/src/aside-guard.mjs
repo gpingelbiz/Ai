@@ -1,16 +1,15 @@
-// Decides whether a shell command would start Aside's own AI agent. Claude may drive Aside only through
-// `aside repl`. Node built-ins only: this runs on every Bash call that mentions aside.
+// Decides whether a shell command may run. Claude may drive Aside only through `aside repl` and a few harmless
+// commands. This is an allowlist: a command that mentions aside anywhere passes only when every part that mentions it
+// is one of the allowed forms. Node built-ins only.
 
 // First words that never start the AI agent.
 const SAFE = new Set(["repl", "account", "login", "logout", "guide", "skills", "memory", "history", "host", "settings", "update", "help", "secret", "mcp"]);
-// `aside session <x>`: these hand the agent a prompt.
-const AGENT_SESSION = new Set(["resume", "steer", "queue"]);
 // Global options that take a value.
-const VALUE_OPTS = new Set(["--account", "--host", "--profile", "-m", "--model", "-p", "--provider", "-s", "--speed", "--effort", "--permission"]);
+const VALUE_OPTS = new Set(["--account", "--host", "--profile", "-m", "--model", "-p", "--provider", "-s", "--speed", "--effort", "--permission", "--agent", "--title"]);
 const INFO_FLAGS = new Set(["-h", "--help", "-V", "--version", "--update"]);
-const SHELLS = new Set(["bash", "sh", "zsh"]);
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 // Wrappers that run the next word; the options that take a value are skipped with it.
-const WRAPPERS = { env: new Set(["-u", "-C", "-S"]), command: new Set(), time: new Set(), nohup: new Set(), exec: new Set(), xargs: new Set(), caffeinate: new Set(), sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t"]) };
+const WRAPPERS = { env: new Set(["-u", "-C", "-S"]), command: new Set(), time: new Set(), nohup: new Set(), exec: new Set(), xargs: new Set(), caffeinate: new Set(), timeout: new Set(), nice: new Set(["-n"]), builtin: new Set(), stdbuf: new Set(), setsid: new Set(), sudo: new Set(["-u", "-g", "-h", "-p", "-C", "-U", "-r", "-t"]) };
 const SSH_VALUE_OPTS = new Set("bcDEeFIiJLlmOopQRSWw".split(""));
 const OPERATOR_CHARS = new Set([";", "&", "|", "(", ")", "\n", "`"]);
 
@@ -61,70 +60,94 @@ function* splitCommands(tokens) {
   if (cur.length) yield cur;
 }
 
-const isAside = (word) => word === "aside" || word.endsWith("/aside");
+const DENY = "`aside` appears in a command that is not one of the allowed forms (aside repl, aside account, login, guide and similar, open -b at.studio.AsideBrowser, or reel aside)";
+const isAssignment = (w) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w);
+const mentions = (words) => /aside/i.test(words.join(" "));
 
-/** args = the words after `aside`. Returns a reason when it would start the AI agent, else null. */
-function checkAside(args) {
+/** The words after `aside`. True only for the allowed first words. */
+function asideArgsAllowed(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (INFO_FLAGS.has(a)) return null;
+    if (INFO_FLAGS.has(a)) return true;
     if (VALUE_OPTS.has(a)) { i++; continue; }
     if (a.startsWith("-")) continue;
-    if (a === "exec") return "`aside exec` runs Aside's own AI agent";
-    if (a === "session") {
-      const next = args[i + 1] || "";
-      return AGENT_SESSION.has(next) ? `\`aside session ${next}\` hands Aside's AI agent a prompt` : null;
-    }
-    if (SAFE.has(a)) return null;
-    return "`aside <prompt or URL>` runs Aside's own AI agent";
+    if (a === "session") return args[i + 1] === "list";
+    return SAFE.has(a);
   }
-  return "bare `aside` starts Aside's own AI agent";
+  return false;
 }
 
-function sshRemote(args) {
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a.startsWith("-") && a.length === 2 && SSH_VALUE_OPTS.has(a[1])) { i++; continue; }
-    if (a.startsWith("-")) continue;
-    return args.slice(i + 1).join(" ");
+/** True when this whole segment is one of the allowed forms. */
+function segmentAllowed(words) {
+  const head = words[0], rest = words.slice(1);
+  if (head === "aside" || head.endsWith("/aside")) return asideArgsAllowed(rest);
+  if (head === "open") return rest.length === 3 && rest[0] === "-b" && rest[1] === "at.studio.AsideBrowser" && /^https?:\/\/\S+$/.test(rest[2]);
+  if (head === "reel" || head.endsWith("/reel")) return rest[0] === "aside" && rest.slice(1).every((a) => ["status", "guard", "--rule-only", "--no-open"].includes(a));
+  return false;
+}
+
+// A word with a glob that can spell aside (asi?e, a*e), as a whole word or as the last part of a path.
+function globSpellsAside(word) {
+  const base = word.slice(word.lastIndexOf("/") + 1);
+  if (!/[?*[]/.test(base)) return false;
+  let re = "";
+  for (let i = 0; i < base.length; i++) {
+    const c = base[i];
+    if (c === "*") re += ".*";
+    else if (c === "?") re += ".";
+    else if (c === "[") {
+      const close = base.indexOf("]", i + 2);
+      if (close < 0) return false;
+      re += `[${base.slice(i + 1, close).replace(/^!/, "^").replace(/\\/g, "\\\\")}]`;
+      i = close;
+    } else re += c.replace(/[.+^${}()|\\]/g, "\\$&");
   }
-  return "";
+  try { return new RegExp(`^${re}$`, "i").test("aside"); } catch { return false; }
 }
 
 function scan(cmd, depth = 0) {
-  if (depth > 5 || !/aside/.test(cmd)) return null;
+  if (depth > 5) return DENY;
   const tokens = tokenize(cmd);
   // A quoted piece can hold a command substitution: "$(aside exec x)".
   for (const t of tokens) {
     if (t.quoted && /\$\(|`/.test(t.text)) { const reason = scan(t.text, depth + 1); if (reason) return reason; }
   }
-  for (const group of splitCommands(tokens)) {
-    const words = group.map((t) => t.text);
+  const groups = [...splitCommands(tokens)].map((g) => g.map((t) => t.text));
+  const anyAssignment = groups.some((w) => w.some(isAssignment));
+  const ansiQuote = /\$'/.test(cmd);
+  for (const words of groups) {
+    if (mentions(words)) {
+      if (!segmentAllowed(words)) return DENY;
+      continue;
+    }
+    // No mention of aside: still refuse a command word that could expand to it.
     let i = 0;
     for (;;) {
-      if (i >= words.length) break;
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) { i++; continue; }
+      while (i < words.length && isAssignment(words[i])) i++;
       const wrapper = WRAPPERS[words[i]];
       if (!wrapper) break;
       i++;
-      while (i < words.length && words[i].startsWith("-")) { i += wrapper.has(words[i]) ? 2 : 1; }
+      while (i < words.length && (words[i].startsWith("-") || /^\d+$/.test(words[i]))) i += wrapper.has(words[i]) ? 2 : 1;
     }
     if (i >= words.length) continue;
     const head = words[i], rest = words.slice(i + 1);
+    if (globSpellsAside(head)) return DENY;
+    if (head.includes("$") && !head.includes("/") && (anyAssignment || ansiQuote)) return DENY;
     const name = head.slice(head.lastIndexOf("/") + 1);
-    let reason = null;
-    if (isAside(head)) reason = checkAside(rest);
-    else if (SHELLS.has(name)) {
+    let inner = null;
+    if (SHELLS.has(name)) {
       const at = rest.findIndex((a, j) => j < rest.length - 1 && a.startsWith("-") && a.includes("c"));
-      reason = at < 0 ? null : scan(rest[at + 1], depth + 1);
-    } else if (name === "eval") reason = scan(rest.join(" "), depth + 1);
-    else if (name === "ssh") reason = scan(sshRemote(rest), depth + 1);
-    if (reason) return reason;
+      inner = at < 0 ? null : rest[at + 1];
+      // A shell reading its commands from a pipe cannot be checked; refuse it when the text could spell aside.
+      if (at < 0 && rest.every((a) => a.startsWith("-")) && /side|asid|\\x|\\[0-7]|\$/i.test(cmd)) return DENY;
+    } else if (name === "eval") inner = rest.join(" ");
+    else if (name === "ssh") inner = sshRemote(rest);
+    if (inner) { const reason = scan(inner, depth + 1); if (reason) return reason; }
   }
   return null;
 }
 
-/** A plain reason when the command hands work to Aside's own AI, else null. */
+/** A plain reason when the command may not run, else null. */
 export function asideVerdict(command) {
   return scan(String(command || ""));
 }
