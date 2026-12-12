@@ -21,7 +21,7 @@ The complete record of one edit's decisions: every cut, caption, card, B-roll sh
 _Avoid_: Project, timeline
 
 **Step**:
-One named stage of an edit. The steps, in order: words, second opinion, word fix, cut plan, clean footage, captions and hook, cards, B-roll, audio extras. Each lives in its own module in `reel-editor/src/edit/`, and the edit only runs them in order (`EDIT_STEPS`). Setup comes first; the layout pass sits between B-roll and audio extras, where every step's results are placed on screen; the finish writes the edit plan and renders.
+One named stage of an edit. The steps, in order: words, second opinion, word fix, cut plan, clean footage, speaker follow, captions and hook, cards, B-roll, audio extras. Each lives in its own module in `reel-editor/src/edit/`, and the edit only runs them in order (`EDIT_STEPS`). Setup comes first; the layout pass sits between B-roll and audio extras, where every step's results are placed on screen; the finish writes the edit plan and renders.
 _Avoid_: Stage, phase, pass
 
 **Layout**:
