@@ -110,6 +110,8 @@ Usage
                                     resolved brand tokens as JSON, reusable CSS, or validation problems
   reel presets                      list presets
   reel doctor                       check ffmpeg, whisper, hyperframes, chrome, keys
+  reel selfcheck [--test-reel] [--json]
+                                    read only checklist: tools, folder watcher, drop folders, last reel, posting; never posts
   reel checkin [show|on|off]        client kits: the check-in to Greg (what it sends, turn it off or on)
 
 Options (edit / batch)
@@ -823,6 +825,12 @@ export async function main(argv, deps = {}) {
     case "doctor":
       if (rest.includes("--release-only")) { if (!releaseOnly()) process.exitCode = 1; return; }
       return doctor();
+    case "selfcheck": {
+      const { selfcheckCommand } = await import("./selfcheck.mjs");
+      const code = await selfcheckCommand(rest);
+      if (code) process.exitCode = code;
+      return;
+    }
     case "checkin": {
       const { checkinCommand } = await import("./checkin.mjs");
       const code = checkinCommand(rest);

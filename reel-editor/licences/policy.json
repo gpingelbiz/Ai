@@ -3,7 +3,7 @@
   "_note": "Licence gate for every reel release (scripts/licence-gate.mjs, run by release.mjs build on the final staging folder). Greg's rule: anything bundled in a client kit or the public Ai repo is MIT, Apache, BSD, ISC or MPL. Fonts, sounds and data files may also be OFL-1.1 or CC0-1.0 (free asset licences, not code). Anything else stops the release unless it is a named exception below that Greg approved. Unknown files and unreadable licences stop it too.",
   "allowed": ["MIT", "MIT-0", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "0BSD", "ISC", "MPL-2.0"],
   "assetAllowed": ["OFL-1.1", "CC0-1.0"],
-  "own": ["bin/", "src/", "scripts/", "kit/", "presets/", "runtime/", "examples/", "voice/", "licences/", "dist/helpers/", "dictionary.json", "install.sh", "package.json", "package-lock.json", "release.json"],
+  "own": ["bin/", "src/", "scripts/", "kit/", "client-skills/", "presets/", "runtime/", "examples/", "voice/", "licences/", "dist/helpers/", "dictionary.json", "install.sh", "package.json", "package-lock.json", "release.json"],
   "npmMetadata": ["node_modules/.bin/", "node_modules/.package-lock.json"],
   "dataPackages": {
     "mdn-data": "CSS and web API data tables (JSON) used by css-tree; no code of its own"
