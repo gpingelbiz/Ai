@@ -69,6 +69,7 @@ import { layoutStep } from "./edit/layout.mjs";
 import { finishEdit } from "./edit/finish.mjs";
 import { speakerFollowStep } from "./edit/speaker-follow.mjs";
 import { scanFaces, reframeClip } from "./speakers.mjs";
+import { withProgress, envProgress } from "./progress.mjs";
 export { prepareAudio };
 
 /**
@@ -115,7 +116,8 @@ export const EDIT_STEPS = Object.freeze({
 
 export async function runEdit(input, opts = {}, deps = {}) {
   const svc = editServices(deps);
-  const step = { ...EDIT_STEPS, ...deps.steps };
+  // Progress marks (src/progress.mjs): each step names its plain stage first. Best effort, never changes the edit.
+  const step = withProgress({ ...EDIT_STEPS, ...deps.steps }, deps.progress ?? envProgress());
   // 0. Setup: the preset, the dictionary, credits, and the recording's probe.
   let dict, meta, name, preset, requestedCredits, scriptPath, sourceScenes, workDir;
   ({ dict, input, meta, name, preset, requestedCredits, scriptPath, sourceScenes, workDir } = await step.setup({ input, opts, svc }));

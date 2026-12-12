@@ -8,6 +8,7 @@ import { readItem, fileItem, stop, tiktokData, publicReel, FAILED, SCHEDULED, SO
 import { reelDetails, reelMadeName, recordReelSuccess } from "./studio-reels.mjs";
 import { zonedNow, addDays } from "./daily.mjs";
 import { clientStatus, clientNotify } from "./client-status.mjs";
+import { recordPublish, publishNotice } from "./progress.mjs";
 import { hostFiles } from "./studio-host.mjs";
 import { PKG_ROOT, ensureDir } from "./util.mjs";
 import { probe, shortEligible } from "./publish-youtube.mjs";
@@ -524,6 +525,8 @@ export function finishPublish(s, entry, receipt = {}) {
   fs.unlinkSync(ledgerFile(t, claim.id, "claim"));
   publishHolds(t);
   if (t.client) clientStatus(t.paths, "publish", `${hook}: ${record.status} ${day} ${time}`);
+  // recordReelSuccess keeps the progress record; its own notice is silenced above, so the client gets one here.
+  if (t.client) { try { clientNotify(...publishNotice(t.config.client, hook, record.status === "draft", day, time)); } catch { /* an extra */ } }
   return completed;
 }
 
@@ -540,6 +543,7 @@ export function failPublish(s, entry, why, { owner } = {}) {
   const item = publishItem(t, entry, { settle: 0 });
   fileItem(item, { status: "failed", receipt: `Not posted: ${why}\nCheck Metricool before trying again.\n` });
   if (t.client) clientNotify(`${t.config.client}: reel not posted`, `${entry}: ${why}`);
+  recordPublish({ video: item.video, result: "failed", detail: why, name: entry });
   studioLog(t.paths, `REEL NOT POSTED ${entry}: ${why}`);
   if (t.client) clientStatus(t.paths, "publish", `Reel needs attention: ${entry}: ${why}`);
   return { entry, status: "not-posted", why };

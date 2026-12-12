@@ -10,6 +10,11 @@ async function start() {
     await setupCommand(args.slice(1));
     return;
   }
+  if (args[0] === "progress") {
+    const { progressCommand } = await import("../src/progress.mjs");
+    try { process.exitCode = await progressCommand(args.slice(1)); } catch (e) { console.error(e.message); process.exitCode = 1; }
+    return;
+  }
   if (args[0] === "accept") {
     const { acceptCommand } = await import("../src/acceptance.mjs");
     process.exitCode = await acceptCommand(args.slice(1));

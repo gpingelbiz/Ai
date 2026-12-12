@@ -9,6 +9,7 @@ import { runStudioPreflight, writeHeldReport } from "./studio-preflight.mjs";
 import { policyApplies, policyProblems } from "./policy.mjs";
 import { guideReady, clientStatus } from "./client-status.mjs";
 import { ensureDir, readJSON, writeJSON } from "./util.mjs";
+import { trackPost, STAGES } from "./progress.mjs";
 
 const text = (s) => typeof s === "string" ? s.trim() : "";
 const words = (s) => text(s).split(/\s+/).filter(Boolean).length;
@@ -88,13 +89,17 @@ export async function runStories(studio, { now = new Date(), noPublish = false, 
     const id = `${day}-${time.replace(":", "")}-story`;
     if (readPosts(studio.paths).some((p) => p.id === id && p.status !== "failed")) continue;
     let record;
+    const tr = trackPost({ id, name: `${day} ${time} story`, format: "story" });
     try {
       const game = await writeChecked(storyPrompt(studio, { day, time }, readPosts(studio.paths)), (reply) => parseStory(reply, studio), deps.writeStory || claudeCopy);
+      tr.stage(STAGES.slides);
       const spec = storySpec(game);
       const work = ensureDir(path.join(studio.paths.work, id));
       const pngs = await (deps.renderSlides || renderSlides)(spec, { brand: studio.tokens, outDir: work });
       const preflight = await runStudioPreflight({ spec, files: pngs, brand: studio.tokens, options: { neverSay: studio.config.neverSay } }, deps.preflightSlides);
+      tr.stage(STAGES.checking);
       if (preflight.verdict !== "schedule") {
+        tr.finish("held", { detail: "Held by its check." });
         const report = writeHeldReport(studio.paths.made, { day, time, format: "story" }, preflight);
         results.push({ id, day, time, format: "story", status: "held", why: `Story held by preflight: ${report}` });
         continue;
@@ -104,8 +109,10 @@ export async function runStories(studio, { now = new Date(), noPublish = false, 
       record = { id, day, time, format: "story", hook: game.question, made, files, text: game.visible, altText: [game.visible], ai: studio.config.ai.label === "always", preflight, status: "made" };
       writeJSON(path.join(made, "game.json"), game);
       logPost(studio.paths, record);
-      results.push(noPublish || studio.config.daily.publisher === "claude" ? record : await publishPost(studio, record, { deps }));
+      if (noPublish || studio.config.daily.publisher === "claude") { tr.finish("ready", { detail: "Saved in your Made folder." }); results.push(record); }
+      else { tr.stage(STAGES.sending); results.push(await publishPost(studio, record, { deps })); }
     } catch (e) {
+      tr.finish("failed", { detail: String(e.message).split("\n")[0] });
       record = { ...record, id, day, time, format: "story", status: record?.made ? "not-posted" : "failed", why: e.message };
       logPost(studio.paths, record); results.push(record);
     }

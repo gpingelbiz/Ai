@@ -194,18 +194,24 @@ test("reel-check skill: valid frontmatter, triggers, safe rules", () => {
   assert.doesNotMatch(text, /[—–]/);
 });
 
-test("installer copies only the reel-check skill, for client kits, and says so", () => {
+test("installer copies only the two desk skills, for client kits, each folder replaced on its own", () => {
   const sh = fs.readFileSync(path.join(PKG_ROOT, "install.sh"), "utf8");
-  const start = sh.indexOf('[ "$LOOK" = brand ] && [ -f "$APP/client-skills/reel-check/SKILL.md" ]');
+  const start = sh.indexOf('if [ "$LOOK" = brand ]; then\n  for skill in content-desk reel-check; do');
   assert.ok(start > 0, "guarded step");
   const step = sh.slice(start, sh.indexOf("\nfi\n", start));
   assert.match(step, /rm -rf "\$SKILL_DIR"/);
-  assert.match(step, /\$HOME\/\.claude\/skills\/reel-check/);
+  assert.match(step, /\$HOME\/\.claude\/skills\/\$skill/);
+  assert.match(step, /\[ -f "\$APP\/client-skills\/\$skill\/SKILL\.md" \] \|\| continue/);
   assert.doesNotMatch(step, /skills\/\*|rm -rf "\$HOME\/\.claude\/skills"/);
   assert.ok(step.includes("Claude check: type /reel-check in Claude to test your reels"));
+  assert.ok(step.includes("start a chat, name it Content desk and pin it"));
 });
 
 test("Start Here mentions /reel-check and releases ship client-skills", () => {
   assert.match(fs.readFileSync(path.join(PKG_ROOT, "kit/Start Here.html"), "utf8"), /\/reel-check/);
   assert.equal(allowedFile("client-skills/reel-check/SKILL.md"), true);
+  assert.equal(allowedFile("client-skills/content-desk/SKILL.md"), true);
+  const html = fs.readFileSync(path.join(PKG_ROOT, "kit/Start Here.html"), "utf8");
+  assert.match(html, /name it <b>Content desk<\/b> and pin it/);
+  assert.match(html, /where anything is, what is working, or to fix any reel or post/);
 });

@@ -7,6 +7,7 @@ import { scheduledPosts, postInput, createPost, metricoolCall } from "./studio-m
 import { hostFiles } from "./studio-host.mjs";
 import { hasCodex } from "./codex.mjs";
 import { zonedNow, addDays } from "./daily.mjs";
+import { recordPublish, friendlyWhen, publishNotice } from "./progress.mjs";
 import { ensureDir, readJSON, writeJSON, PKG_ROOT, log } from "./util.mjs";
 
 /**
@@ -317,6 +318,8 @@ export function recordReelSuccess(studio, record, r, deps = {}) {
   fs.rmSync(path.join(record.made, `${note}Not posted.txt`), { force: true });
   logPost(studio.paths, next);
   studioLog(studio.paths, `reel ${next.status} ${record.id} ${r.plannerUrl || ""}`);
-  (deps.notify || notify)(`${c.client}: reel ${draft ? "saved as a draft" : "scheduled"}`, `${record.hook}: ${record.day} ${record.time}`);
+  (deps.notify || notify)(...publishNotice(c.client, record.hook, draft, record.day, record.time));
+  // Progress: where the reel went. Best effort; trial copies are not separate reels to the client.
+  if (record.format !== "trial") recordPublish({ video: record.files?.[0] || record.id, result: draft ? "draft" : "scheduled", when: friendlyWhen(record.day, record.time), name: record.hook, format: "reel" });
   return next;
 }
