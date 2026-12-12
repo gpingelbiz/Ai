@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { MOTION_VERSION, MOTION_SOURCE, MOTION_LIMITS, MOTION_SCHEMA, SAMPLE_MOTION_REPLY, isMotionGraphic, spokenNumbers, inventedNumbers, staticGuard, motionGraphicPrompt, motionGraphicHTML, makeMotionGraphic } from "../src/broll-motion.mjs";
+import { ocrWordOk, MOTION_VERSION, MOTION_SOURCE, MOTION_LIMITS, MOTION_SCHEMA, SAMPLE_MOTION_REPLY, isMotionGraphic, spokenNumbers, inventedNumbers, staticGuard, motionGraphicPrompt, motionGraphicHTML, makeMotionGraphic } from "../src/broll-motion.mjs";
 import { zoneFor } from "../src/safe-zone.mjs";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "motion-tests-"));
@@ -19,7 +19,7 @@ const groups = [
 const pick = { line: 1, shows: "calendar", scene: "A month grid filling up.", kind: "graphic", action: "The days fill in.", need: "a calendar" };
 const shot = { line: 1, start: 6, duration: 2, text: groups[1].text, shows: pick.shows, scene: pick.scene };
 const goodOcr = { width: 1080, height: 1920, faces: [], lines: [{ text: "CALENDAR", confidence: 1, box: { x: 150 / 1080, y: 250 / 1920, w: 450 / 1080, h: 150 / 1920 }, spans: [] }] };
-const goodLook = JSON.stringify({ seen: "A calendar grid fills with gold squares under the word CALENDAR.", literal: true, pro: true, clipArt: false, childish: false, people: false, fakeUI: false, inventedNumbers: false, legible: true, insideSafeArea: true, moving: true, offBrand: false, defects: [], why: "clean" });
+const goodLook = JSON.stringify({ seen: "A calendar grid fills with gold squares under the word CALENDAR.", score: 8, polish: [], literal: true, clipArt: false, childish: false, people: false, fakeUI: false, inventedNumbers: false, legible: true, insideSafeArea: true, moving: true, offBrand: false, why: "clean" });
 
 function fixture(over = {}) {
   const dir = folder(), calls = { codex: [], renders: 0, looks: [], ocr: 0, logs: [] };
@@ -188,7 +188,7 @@ test("a Claude no sends one retry with the defect list and a second no returns n
   assert.equal(await makeMotionGraphic(f.args), null);
   assert.equal(f.calls.codex.length, 2); assert.equal(f.calls.renders, 2); assert.equal(f.calls.looks.length, 2);
   assert.ok(!/Your previous graphic failed/.test(f.calls.codex[0]));
-  assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*clipArt.*looks like clip art/);
+  assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*clipArt/);
   assert.ok(f.calls.logs.some((l) => /motion graphic retry:/.test(l)) && f.calls.logs.some((l) => /motion graphic rejected:/.test(l)));
   // The second try may pass.
   let asked = 0;
@@ -290,7 +290,7 @@ test("a clock time is one number, and two spoken numbers may count up side by si
   assert.ok(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), "two lanes rising to 90 and 40");
   assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%"]]), null, "the last frame must show both");
   assert.equal(await attempt([["0%", "0%"], ["90%", "40%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), null, "a lane going down");
-  assert.equal(await attempt([["0%", "0%", "5%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), null, "three tokens for two spoken numbers");
+  assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%", "16%"], ["85%", "35%"], ["90%", "40%"]]), null, "three tokens for two spoken numbers");
 });
 
 test("a row of box outlines read as repeated single digits is not a number on screen", async () => {
@@ -324,4 +324,53 @@ test("the graphic prompt is bold and literal and asks for high reasoning effort"
   const f = fixture({ codexExec: async (prompt, options) => { f.calls.options = options; return JSON.stringify(SAMPLE_MOTION_REPLY); } });
   await makeMotionGraphic(f.args);
   assert.equal(f.calls.options.effort, "high");
+});
+
+test("picture text scraps next to real words are not unspoken words, a real unspoken word still is", async () => {
+  const allowed = new Set(["family", "fourth", "calendar", "celebrate"]);
+  for (const w of ["familyi", "tfamilyi", "tt", "tr", "ll", "xx", "fuurth", "fam", "calen", "cele", "family", "calendars"]) assert.ok(ocrWordOk(w, allowed), w);
+  for (const w of ["mortgage", "money", "garage", "bank"]) assert.ok(!ocrWordOk(w, allowed), w);
+  const text = (...lines) => ({ ...goodOcr, lines: lines.map((x, i) => ({ ...goodOcr.lines[0], text: x, box: { ...goodOcr.lines[0].box, y: (250 + i * 200) / 1920 } })) });
+  const scraps = fixture({ ocrFrame: async () => text("CALENDAR", "tt", "calendari") });
+  assert.ok(await makeMotionGraphic(scraps.args), "scraps pass");
+  const real = fixture({ ocrFrame: async () => text("CALENDAR", "mortgage") });
+  assert.equal(await makeMotionGraphic(real.args), null, "a real unspoken word fails");
+});
+
+test("digit fragments of a declared number are not extra numbers, a different number still fails", async () => {
+  const spokenLine = [{ start: 6, text: "I'm four calls short and it's 4:40" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+  const reply = { ...SAMPLE_MOTION_REPLY, visibleText: ["4:40"], numbers: ["4:40"], markup: '<div id="title">4:40</div><canvas id="c" width="1080" height="1920"></canvas>' };
+  const text = (t) => ({ ...goodOcr, lines: t.map((x, i) => ({ ...goodOcr.lines[0], text: x, box: { ...goodOcr.lines[0].box, y: (250 + i * 200) / 1920 } })) });
+  const attempt = async (frames) => {
+    let n = 0;
+    const f = fixture({ codexExec: async () => JSON.stringify(reply), ocrFrame: async () => text(frames[n++ % frames.length]) });
+    return makeMotionGraphic({ ...f.args, groups: spokenLine, pick: { ...pick, line: 0 }, shot: { ...shot, line: 0, start: 6, text: spokenLine[0].text } });
+  };
+  assert.ok(await attempt([["4:40", "4", "0", "40", "$4"]]), "fragments of 4:40 in the same frame");
+  assert.equal(await attempt([["4:40", "5:30"]]), null, "a different number");
+  assert.equal(await attempt([["4", "0", "40"]]), null, "the fragments alone are not the spoken number on the last frame");
+});
+
+test("the look check has hard gates and a 1 to 10 ship score of 7, and polish notes alone do not fail", async () => {
+  const look = (over) => JSON.stringify({ ...JSON.parse(goodLook), ...over });
+  const run = async (over) => { const f = fixture({ claudeLook: async (p) => { f.calls.looks.push(p); return look(over); } }); return { out: await makeMotionGraphic(f.args), f }; };
+  const ok = await run({ score: 7, polish: ["the ticks are thin", "the card is a little tight"] });
+  assert.ok(ok.out, "score 7 with notes ships");
+  const verdict = JSON.parse(fs.readFileSync(path.join(ok.f.dir, "motion-1-6", "verdict.json"), "utf8"));
+  assert.equal(verdict.score, 7);
+  assert.deepEqual(verdict.notes, ["the ticks are thin", "the card is a little tight"]);
+  const low = await run({ score: 6, polish: ["hands overlap"] });
+  assert.equal(low.out, null);
+  assert.match(low.f.calls.codex[1], /scores it 6 of 10.*hands overlap/);
+  assert.equal((await run({ score: undefined })).out, null, "no score fails");
+  for (const gate of [{ literal: false }, { people: true }, { fakeUI: true }, { inventedNumbers: true }, { clipArt: true }, { childish: true }, { offBrand: true }, { legible: false }, { moving: false }, { insideSafeArea: false }]) assert.equal((await run({ score: 10, ...gate })).out, null, JSON.stringify(gate));
+  const prompt = (await run({ score: 9 })).f.calls.looks[0];
+  assert.match(prompt, /top motion designer/);
+  assert.match(prompt, /close to a limit but not past it is inside/);
+});
+
+test("drawn shapes that the text reader turns into foreign letters are not judged as text outside the safe area", async () => {
+  const wide = (text) => fixture({ ocrFrame: async () => ({ ...goodOcr, lines: [...goodOcr.lines, { ...goodOcr.lines[0], text, box: { x: 20 / 1080, y: 300 / 1920, w: 300 / 1080, h: 100 / 1920 } }] }) });
+  const fw = wide("ПІШІ"); const outFw = await makeMotionGraphic(fw.args); assert.ok(outFw, fw.calls.logs.join(" | "));
+  assert.equal(await makeMotionGraphic(wide("CALENDAR").args), null, "real text outside the safe area still fails");
 });

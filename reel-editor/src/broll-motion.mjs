@@ -21,7 +21,11 @@ import { run, ensureDir, writeJSON, r3, PKG_ROOT, fontFile } from "./util.mjs";
  * Nothing here calls Runway or Higgsfield.
  */
 export const MOTION_VERSION = "motion-graphic-v1";
+/** Greg 2026-12-12: the graphics are written by GPT Astra 6.3 (needs Codex CLI 0.177 or later; older CLIs refuse it and fall back). broll.motionModel overrides it. */
+export const MOTION_MODEL = "gpt-6.3-astra";
 export const MOTION_SOURCE = "motion-graphic";
+/** A top motion designer would ship it: Claude scores 1 to 10 and this is the pass line. */
+export const MOTION_SHIP_SCORE = 7;
 export const MOTION_LIMITS = { minMean: 0.6, minMovingShare: 0.4, maxWords: 4, maxHtmlBytes: 60000, frames: 6, fps: 30, width: 1080, height: 1920 };
 
 export const MOTION_SCHEMA = {
@@ -154,6 +158,33 @@ function wordSet(text) {
   const set = new Set();
   for (const w of wordsOf(text)) { set.add(w); set.add(subjectStem(w)); }
   return set;
+}
+/** Edit distance, capped: returns cap + 1 when it is bigger than cap. */
+function editDistance(a, b, cap = 2) {
+  if (Math.abs(a.length - b.length) > cap) return cap + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = row;
+  }
+  return prev[b.length];
+}
+/** The picture text reader turns drawn lines into scraps next to real words ("familyi", "tt", "fuurth", "fam" mid reveal).
+ *  A word on screen is fine when it is 2 letters or fewer, is allowed, holds an allowed word plus up to 2 stray letters,
+ *  is a partial of one (text mid reveal), or is a close misspelling of one. A real unspoken word is none of those. */
+export function ocrWordOk(word, allowed) {
+  const w = String(word || "").toLowerCase();
+  if (w.length <= 2 || !/[a-z]/.test(w) || /^(.)\1{2,}$/.test(w)) return true; // 2 letters or fewer, or no Latin letters at all (a drawn shape read as foreign letters)
+  if (allowed.has(w) || allowed.has(subjectStem(w))) return true;
+  for (const a of allowed) {
+    if (a.length < 3) continue;
+    if (w.includes(a) && w.length - a.length <= 2) return true;
+    if (a.startsWith(w)) return true;
+    const cap = a.length >= 5 ? 2 : 1;
+    if (editDistance(w, a, cap) <= cap) return true;
+  }
+  return false;
 }
 const markupText = (markup) => String(markup || "").replace(/<[^>]*>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&[#\w]+;/g, " ");
 
@@ -327,14 +358,14 @@ async function probeVideo(file, runFn) {
   return { width: Number(j.streams?.[0]?.width), height: Number(j.streams?.[0]?.height), duration: Number(j.format?.duration) };
 }
 
-const VISION_FLAGS = { good: ["literal", "pro", "legible", "insideSafeArea", "moving"], bad: ["clipArt", "childish", "people", "fakeUI", "inventedNumbers", "offBrand"] };
+const VISION_FLAGS = { good: ["literal", "legible", "insideSafeArea", "moving"], bad: ["clipArt", "childish", "people", "fakeUI", "inventedNumbers", "offBrand"] };
 
 /** Every check a rendered graphic must pass. Anything not clearly good fails. */
 export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups = [], spoken = "", dir = path.dirname(file), caption = {}, deps = {} }) {
   const runFn = deps.runFn || run, defects = [], W = MOTION_LIMITS.width, H = MOTION_LIMITS.height;
   const lineText = shot.text || groups[pick.line]?.text || "";
   const said = `${spoken} ${lineText}`;
-  const result = { ok: false, defects, seen: "", motion: null, ocr: [] };
+  const result = { ok: false, defects, seen: "", motion: null, ocr: [], score: null, notes: [] };
   const finish = () => { result.ok = defects.length === 0; try { writeJSON(path.join(dir, "verdict.json"), { ...result, version: MOTION_VERSION, idea: reply?.idea, visibleText: reply?.visibleText, numbers: reply?.numbers }); } catch {} return result; };
   const evidence = ensureDir(path.join(dir, "check"));
   for (const f of fs.readdirSync(evidence)) fs.rmSync(path.join(evidence, f), { recursive: true, force: true });
@@ -366,6 +397,8 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
   const allowedWords = wordSet(`${(reply?.visibleText || []).join(" ")} ${said}`);
   const spokenValues = spokenNumbers(said);
   const declared = [...new Set((reply?.numbers || []).map(valueOf).filter((v) => v != null && spokenValues.has(v)))];
+  const digitsOf = (t) => String(t).replace(/\D/g, "");
+  const declaredDigits = [...new Set((reply?.numbers || []).filter((x) => { const v = valueOf(x); return v != null && declared.includes(v); }).map(digitsOf).filter(Boolean))];
   let ocrFailed = false, previous = [];
   for (const [i, frame] of frames.entries()) {
     const seen = [];
@@ -378,9 +411,10 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
     for (const line of ocr.lines) {
       const x0 = line.box.x * ocr.width * scale, x1 = (line.box.x + line.box.w) * ocr.width * scale;
       const y0 = line.box.y * ocr.height * scale, y1 = (line.box.y + line.box.h) * ocr.height * scale;
-      if (x0 < zone.left - 6 || x1 > rightLimit(zone, y0, y1) + 6 || y0 < zone.top - 6 || y1 > captionTop + 6) defects.push(`the text "${line.text}" is outside the safe area at ${frame.time}s`);
+      // Drawn lines (a fence, bars) read as foreign letters or symbols; only text with Latin letters or digits is judged here. The picture check judges the drawn shapes.
+      if (/[A-Za-z0-9]/.test(line.text) && (x0 < zone.left - 6 || x1 > rightLimit(zone, y0, y1) + 6 || y0 < zone.top - 6 || y1 > captionTop + 6)) defects.push(`the text "${line.text}" is outside the safe area at ${frame.time}s`);
       // Shapes (a row of crosses, box outlines) can read as "xxxxxxx" or as a low confidence scrap; real type reads cleanly.
-      for (const w of wordsOf(line.text)) if (line.confidence >= 0.5 && !/^(.)\1{2,}$/.test(w) && w.length > 1 && !hasDigit(w) && !allowedWords.has(w) && !allowedWords.has(subjectStem(w))) defects.push(`the word "${w}" on screen at ${frame.time}s is not spoken`);
+      for (const w of wordsOf(line.text)) if (line.confidence >= 0.5 && !hasDigit(w) && !ocrWordOk(w, allowedWords)) defects.push(`the word "${w}" on screen at ${frame.time}s is not spoken`);
       // A row of box outlines reads as "1 1 1" or "7 7 7" to the text reader; that is not a number on screen.
       const parts = line.text.trim().split(/\s+/);
       const outlines = (parts.length >= 2 && parts.every((x) => x === parts[0] && /^\d$/.test(x))) || (line.text.trim().length === 1 && line.confidence < 0.6);
@@ -389,6 +423,11 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
     // Numbers: with none declared, any digit fails. With declared spoken numbers it is a count up: no more tokens than
     // numbers he said, each rank never going down from frame to frame, never past the top spoken value, and the last
     // frame shows every spoken number. (Largest first, so two bars racing to 90 and 40 are two lanes.)
+    // Drawn lines and spacing split "4:40" into "4", "0", "40" or "$4": a digit fragment of a declared number is not another number.
+    for (let k = seen.length - 1; k >= 0; k--) {
+      const d = digitsOf(seen[k].text);
+      if (d && declaredDigits.some((full) => full.length > d.length && full.includes(d))) seen.splice(k, 1);
+    }
     if (!declared.length) {
       for (const n of seen) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
     } else {
@@ -415,16 +454,16 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
 Scale: each tile is exactly one third of the real frame (360 by 640 for 1080 by 1920), so multiply any position or size you read from a tile by 3 before you compare it with the limits below. The lower part of the real frame is left empty on purpose, because captions and the platform buttons sit there; an empty lower half is correct and is never a defect. Content that touches but stays inside the limits is inside the limits.
 First describe what you see in plain words, frame by frame, before you judge anything. Then answer each question strictly: if unsure, answer the way that fails the graphic.
 literal: it shows what those spoken words literally say, as one clear idea.
-pro: it looks like clean professional motion design (Apple keynote or Stripe), flat and matte.
 clipArt: it looks like clip art or a stock icon pack. childish: it has mascots, cartoons or childish shapes.
 people: it shows any face, person, hand, silhouette, avatar or emoji.
 fakeUI: it shows a fake dashboard, app screen, screenshot, browser, chat window or logo.
 inventedNumbers: it shows a number that is not in the spoken words, apart from a count up that lands on the spoken number.
 legible: every word is large, sharp and easy to read.
-insideSafeArea: all content sits inside x 150 to 900 and y 200 to 1150 of the frame, clear of the top bar and the caption band.
+insideSafeArea: true unless content actually goes past x 150 to 900 or y 200 to 1150 of the frame, into the top bar or the caption band. Content that sits close to a limit but not past it is inside.
 moving: the frames clearly change from one to the next.
 offBrand: anything beyond an obsidian background, bone text and lines and one gold accent, or any glow, gloss, shadow, blue or purple.
-Reply JSON only: {"seen":"...","literal":true,"pro":true,"clipArt":false,"childish":false,"people":false,"fakeUI":false,"inventedNumbers":false,"legible":true,"insideSafeArea":true,"moving":true,"offBrand":false,"defects":[],"why":"..."}`;
+score: a whole number from 1 to 10 for "would a top motion designer ship this as a 2 second social cutaway": 10 is Apple keynote or Stripe quality, 7 is good enough to ship, 4 is amateur. Small polish points go in polish, not in the hard answers above; only a real failure of a hard answer makes it false.
+Reply JSON only: {"seen":"...","score":8,"polish":["..."],"literal":true,"clipArt":false,"childish":false,"people":false,"fakeUI":false,"inventedNumbers":false,"legible":true,"insideSafeArea":true,"moving":true,"offBrand":false,"why":"..."}`;
     let verdict;
     for (let attempt = 0; attempt < 2 && !verdict; attempt++) {
       try { const v = visionJSON(await look(ask, { cwd: evidence })); if (typeof v.seen === "string" && v.seen.trim()) verdict = v; } catch {}
@@ -434,7 +473,11 @@ Reply JSON only: {"seen":"...","literal":true,"pro":true,"clipArt":false,"childi
       result.seen = verdict.seen;
       for (const key of VISION_FLAGS.good) if (verdict[key] !== true) defects.push(`the visual check says it is not ${key}${verdict.why ? `: ${String(verdict.why).split("\n")[0]}` : ""}`);
       for (const key of VISION_FLAGS.bad) if (verdict[key] !== false) defects.push(`the visual check flags ${key}${verdict.why ? `: ${String(verdict.why).split("\n")[0]}` : ""}`);
-      if (!Array.isArray(verdict.defects) || verdict.defects.length) defects.push(...(Array.isArray(verdict.defects) ? verdict.defects.map(String) : ["the visual check gave no defect list"]));
+      const notes = [...(Array.isArray(verdict.polish) ? verdict.polish : []), ...(Array.isArray(verdict.defects) ? verdict.defects : [])].map(String).filter(Boolean);
+      result.score = Number(verdict.score);
+      result.notes = notes;
+      if (!(result.score >= 1 && result.score <= 10)) defects.push("the visual check gave no 1 to 10 score");
+      else if (result.score < MOTION_SHIP_SCORE) defects.push(`the visual check scores it ${result.score} of 10 and ${MOTION_SHIP_SCORE} is needed to ship${notes.length ? `: ${notes.join("; ")}` : ""}`);
     }
   } catch (e) { defects.push(`the visual check failed: ${String(e.message).split("\n")[0]}`); }
   return finish();
@@ -463,7 +506,7 @@ export async function makeMotionGraphic({ pick, shot, groups, dir, settings = {}
     const later = (why) => brollStep(pick, attempt === 1 ? `motion graphic retry: ${why}` : `motion graphic rejected: ${why}`, deps);
     let reply;
     try {
-      const raw = await exec(motionGraphicPrompt({ pick, shot, spoken, lineText, duration: shot.duration, colors: style.colors, defects }), { cwd: folder, schema: MOTION_SCHEMA, timeoutMs: 600000, effort: "high" });
+      const raw = await exec(motionGraphicPrompt({ pick, shot, spoken, lineText, duration: shot.duration, colors: style.colors, defects }), { cwd: folder, schema: MOTION_SCHEMA, timeoutMs: 600000, effort: "high", model: settings.motionModel || MOTION_MODEL });
       try { fs.writeFileSync(path.join(keep, "raw.txt"), String(raw)); } catch {}
       reply = firstJSON(raw);
     } catch (e) {
