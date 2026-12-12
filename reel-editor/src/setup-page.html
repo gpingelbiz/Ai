@@ -11,7 +11,7 @@
 <h1>Your Reels setup</h1>
 <p>Your answers are saved on this Mac after every choice. You can stop and come back any time. Account sign ins happen on the provider’s own page.</p>
 <p id="notice" role="status"></p><main id="steps"></main>
-<footer><button id="finish">Finish</button><p>Photo post times stay empty until you finish your brand guide and choose them here. Posting stays off until you choose Turn on posting.</p></footer>
+<footer><button id="finish">Finish</button><p>Once your brand guide is finished, one carousel at 10 AM and one static post at 4 PM are made each day. Change or clear these times here. Posting stays off until you choose Turn on posting.</p></footer>
 <script nonce="__NONCE__">
 'use strict';
 const token = new URL(location.href).searchParams.get('token');
@@ -31,7 +31,7 @@ function describe(id, answer) {
   if (answer.choice) return answer.choice === 'later' ? 'Add later.' : 'Skipped.';
   if (answer.signedIn) return 'Signed in.';
   if (id === 'metricool' && answer.brand) return `${answer.brand}: ${answer.networks.join(', ')}. Time zone: ${answer.timezone}.`;
-  if (id === 'photos') return answer.folder || '';
+  if (id === 'photos') return answer.source === 'apple' ? (answer.personName ? `Apple Photos: photos of ${answer.personName}${answer.albumName ? `, album ${answer.albumName}` : ''}${answer.since ? `, taken since ${answer.since}` : ''}.` : 'Apple Photos is on.') : (answer.folder || '');
   if (id === 'media') return answer.route === 'tunnel' ? 'Directly from this Mac.' : `${answer.route === 'drive' ? 'Google Drive' : 'Dropbox'}: ${answer.folder}`;
   if (id === 'schedule') return `Posting is ${answer.posting === 'off' ? 'off' : 'on'}. Auto post: ${({off:'Off',draft:'Drafts',on:'On'})[answer.autoPost] || 'Off'}. Photo times: ${answer.slots?.map((s) => `${s.format} at ${s.time}`).join(', ') || 'None'}.`;
   if (answer.saved) return answer.verified ? 'Key saved and checked.' : 'Key already saved. It has not been checked here.';
@@ -90,8 +90,30 @@ function render(state) {
         button(section, 'Save brand', () => send(step.id, {brand:chosen?.name,brandId:chosen?.id,networks:networks.filter(([,c]) => c.checked).map(([name]) => name),confirm:confirm.checked}));
       }
     } else if (step.id === 'photos') {
-      const folder = field(section, 'Folder path on this Mac', 'text', step.answer.folder || `${state.studioRoot}/Photos`);
-      button(section, 'Save folder', () => send(step.id, {folder:folder.value}));
+      node('p', step.intro || 'Choose where your posts get their photos.', section);
+      const apple = node('div', '', section); node('h3', 'Apple Photos (recommended)', apple);
+      button(apple, 'Set up Apple Photos', () => send(step.id, {source:'apple', action:'set-up'}));
+      button(apple, 'Open settings', () => send(step.id, {action:'open-settings', pane:step.apple?.pane || 'files'}));
+      if (step.apple?.people?.length) {
+        node('p', 'Which one is you?', apple);
+        let person = '';
+        step.apple.people.forEach((p) => {
+          const label = node('label', '', apple), radio = node('input', '', label); radio.type = 'radio'; radio.name = 'person'; radio.value = p.uuid;
+          radio.addEventListener('change', () => { person = p.uuid; });
+          if (p.thumb) { const img = node('img', '', label); img.src = p.thumb; img.alt = p.name; img.width = 64; img.height = 64; img.style.cssText = 'object-fit:cover;border-radius:8px;vertical-align:middle;margin:0 8px'; }
+          label.append(document.createTextNode(`${p.name}, ${p.photos} photos`));
+        });
+        const albumLabel = node('label', 'Only use photos from this album', apple), album = node('select', '', albumLabel);
+        const all = node('option', 'All photos of me', album); all.value = '';
+        (step.apple.albums || []).forEach((a) => { const opt = node('option', `${a.title}, ${a.photos} photos`, album); opt.value = a.uuid; });
+        const since = field(apple, 'Only use photos taken on or after this date', 'date', '');
+        const confirm = field(apple, 'This is me. Use photos of this person for my posts.', 'checkbox');
+        button(apple, 'Use these photos', () => send(step.id, {source:'apple', person, album:album.value, since:since.value, confirm:confirm.checked}));
+      }
+      const folderBox = node('div', '', section); node('h3', 'A folder', folderBox);
+      node('p', 'Posts use the photos you put in this folder. Each photo is used once.', folderBox);
+      const folder = field(folderBox, 'Folder path on this Mac', 'text', step.answer.folder || `${state.studioRoot}/Photos`);
+      button(folderBox, 'Use this folder', () => send(step.id, {folder:folder.value}));
     } else if (step.id === 'media') {
       node('p', 'Directly from this Mac is the default. Metricool copies the files from a temporary private link while your Mac is on.', section);
       button(section, 'Use this Mac', () => send(step.id, {route:'tunnel'}));
