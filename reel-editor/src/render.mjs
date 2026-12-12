@@ -60,14 +60,87 @@ export async function check(projectDir) {
   return { errors: errors.length, warnings };
 }
 
-export async function render(projectDir, output, { quality = "looks", fps } = {}) {
-  const bin = hyperframesBin();
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  const args = [...bin.slice(1), "render", projectDir, "-o", output, "-q", quality];
-  if (fps) args.push("-f", String(fps));
-  // GPU encoding on a Mac (VideoToolbox): same look, faster final encode. REEL_SW_ENCODE=1 keeps libx264.
-  if (process.platform === "darwin" && process.env.REEL_SW_ENCODE !== "1") args.push("--gpu");
-  await run(bin[0], args, { env: renderEnv() });
-  if (!fs.existsSync(output) || fs.statSync(output).size === 0) throw new Error(`render produced no file at ${output}`);
+/** Hidden folders a render writes into before its file is moved into place: `.render-tmp-<pid>-<ms>-<random>`. */
+export const RENDER_TMP = ".render-tmp-";
+
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === "EPERM"; }
+};
+
+/** A render folder a crashed run left behind: the process that made it is gone. A live process's folder is never touched, whatever its age. */
+function sweepStaleRenderFolders(dir) {
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  for (const name of names) {
+    const m = name.match(/^\.render-tmp-(\d+)-\d+-/);
+    if (!m || Number(m[1]) === process.pid || alive(Number(m[1]))) continue;
+    fs.rmSync(path.join(dir, name), { recursive: true, force: true });
+  }
+}
+
+// While a render is running, Ctrl-C (SIGINT) or a stop (SIGTERM) removes its folder before the process ends: no `finally`
+// runs on a signal. One listener per signal serves every render in this process and is taken off again when the last one
+// ends, so renders never pile listeners up. SIGKILL, a crash or a power cut cannot be caught; the next render into that
+// folder sweeps what they leave.
+const running = new Set();
+let listeners = null;
+function listen() {
+  if (listeners) return;
+  listeners = {};
+  for (const signal of ["SIGINT", "SIGTERM"]) {
+    listeners[signal] = () => {
+      unlisten();
+      for (const dir of running) { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} }
+      running.clear();
+      // With nothing else listening the signal now does what it would have done without us (end the process by that signal).
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+    };
+    process.on(signal, listeners[signal]);
+  }
+}
+function unlisten() {
+  if (!listeners) return;
+  for (const [signal, listener] of Object.entries(listeners)) process.off(signal, listener);
+  listeners = null;
+}
+
+/**
+ * Make `output` only from a finished file. `produce(file)` writes into a hidden folder beside `output` (same disk, so the
+ * move is one atomic rename and a folder watcher never sees a half-written file); the move happens only when it
+ * returned and left bytes behind. A render that fails, ends with a SIGINT or SIGTERM to this process, or leaves nothing
+ * never touches the last good file at `output`, and its folder is removed. Two renders to one path each get their own
+ * folder; the last to finish wins. A symlink at `output` is written through, as before: the file it points to is replaced.
+ */
+export async function keepLastGood(output, produce, { label = "render" } = {}) {
+  let target = output;
+  try { if (fs.lstatSync(output).isSymbolicLink()) target = fs.realpathSync(output); } catch {}
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true });
+  sweepStaleRenderFolders(dir);
+  const tmpDir = fs.mkdtempSync(path.join(dir, `${RENDER_TMP}${process.pid}-${Date.now()}-`));
+  const tmp = path.join(tmpDir, path.basename(target));
+  running.add(tmpDir);
+  listen();
+  try {
+    await produce(tmp);
+    if (!fs.existsSync(tmp) || fs.statSync(tmp).size === 0) throw new Error(`${label} produced no file at ${output}`);
+    fs.renameSync(tmp, target);
+  } finally {
+    running.delete(tmpDir);
+    if (!running.size) unlisten();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
   return output;
+}
+
+/** `bin` is the renderer command as hyperframesBin() gives it (a command and any leading arguments); a test hands in a fake. */
+export async function render(projectDir, output, { quality = "looks", fps, bin = hyperframesBin() } = {}) {
+  const cmd = [].concat(bin);
+  return keepLastGood(output, async (tmp) => {
+    const args = [...cmd.slice(1), "render", projectDir, "-o", tmp, "-q", quality];
+    if (fps) args.push("-f", String(fps));
+    // GPU encoding on a Mac (VideoToolbox): same look, faster final encode. REEL_SW_ENCODE=1 keeps libx264.
+    if (process.platform === "darwin" && process.env.REEL_SW_ENCODE !== "1") args.push("--gpu");
+    await run(cmd[0], args, { env: renderEnv() });
+  });
 }

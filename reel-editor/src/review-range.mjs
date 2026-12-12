@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { hyperframesBin, renderEnv } from "./render.mjs";
+import { hyperframesBin, renderEnv, keepLastGood } from "./render.mjs";
 import { readJSON, run, log, PKG_ROOT } from "./util.mjs";
 
 /**
@@ -49,7 +49,8 @@ function renderer() {
   try { return JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "node_modules", "hyperframes", "package.json"), "utf8")).version; } catch { return "0.0.0"; }
 }
 
-export async function renderReview(workDir, { from, to, quality = "draft", version = renderer() } = {}) {
+/** `bin` and `ffmpeg` are commands as hyperframesBin() gives them (a command and any leading arguments); a test hands in fakes. */
+export async function renderReview(workDir, { from, to, quality = "draft", version = renderer(), bin, ffmpeg = ["ffmpeg"] } = {}) {
   const projectDir = path.join(workDir, "project");
   if (!fs.existsSync(path.join(projectDir, "index.html"))) throw new Error(`review: no HyperFrames project in ${workDir} (run reel build ${workDir} --no-render first)`);
   const plan = readJSON(path.join(workDir, "plan.json"));
@@ -57,20 +58,20 @@ export async function renderReview(workDir, { from, to, quality = "draft", versi
   const range = reviewRange({ from, to, duration, fps: plan.render?.fps || plan.video?.fps || 30 });
   const tag = (s) => String(s).replace(".", "_");
   const output = path.join(workDir, "review", `review-${tag(range.start)}-${tag(range.end)}.mp4`);
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  const bin = hyperframesBin();
+  const cmd = bin ? [].concat(bin) : hyperframesBin(), ff = [].concat(ffmpeg);
   const t0 = Date.now();
   const single = newerOrSame(version, SINGLE_PASS_RANGE);
-  if (single) await run(bin[0], [...bin.slice(1), ...rangeArgs(projectDir, output, { ...range, quality })], { env: renderEnv() });
-  else {
-    // The whole draft, then the stretch cut out frame-exact (re-encoded so it starts on its first frame).
-    const full = path.join(path.dirname(output), ".review-full.mp4");
-    const args = rangeArgs(projectDir, full, { ...range, quality }).filter((a, i, all) => !(["--start", "--end"].includes(a) || ["--start", "--end"].includes(all[i - 1])));
-    await run(bin[0], [...bin.slice(1), ...args], { env: renderEnv() });
-    await run("ffmpeg", ["-y", "-loglevel", "error", "-ss", String(range.start), "-to", String(range.end), "-i", full, "-c:v", process.platform === "darwin" ? "h264_videotoolbox" : "libx264", ...(process.platform === "darwin" ? ["-q:v", "70"] : ["-preset", "veryfast", "-crf", "20"]), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", output]);
-    fs.rmSync(full, { force: true });
-  }
-  if (!fs.existsSync(output) || fs.statSync(output).size === 0) throw new Error(`review: the render produced no file at ${output}`);
+  // Rendered beside the review file and moved in only when finished: a failed or killed review leaves the last good one.
+  await keepLastGood(output, async (tmp) => {
+    if (single) await run(cmd[0], [...cmd.slice(1), ...rangeArgs(projectDir, tmp, { ...range, quality })], { env: renderEnv() });
+    else {
+      // The whole draft (in the same hidden folder, so it goes with it), then the stretch cut out frame-exact (re-encoded so it starts on its first frame).
+      const full = path.join(path.dirname(tmp), ".review-full.mp4");
+      const args = rangeArgs(projectDir, full, { ...range, quality }).filter((a, i, all) => !(["--start", "--end"].includes(a) || ["--start", "--end"].includes(all[i - 1])));
+      await run(cmd[0], [...cmd.slice(1), ...args], { env: renderEnv() });
+      await run(ff[0], [...ff.slice(1), "-y", "-loglevel", "error", "-ss", String(range.start), "-to", String(range.end), "-i", full, "-c:v", process.platform === "darwin" ? "h264_videotoolbox" : "libx264", ...(process.platform === "darwin" ? ["-q:v", "70"] : ["-preset", "veryfast", "-crf", "20"]), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", tmp]);
+    }
+  }, { label: "review: the render" });
   const seconds = Math.round((Date.now() - t0) / 100) / 10;
   log(`review: ${range.start}-${range.end} s of ${duration} s ${single ? "rendered on its own" : "cut from a full draft"} in ${seconds} s → ${output}`);
   return { output, ...range, seconds, single };
