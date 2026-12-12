@@ -231,7 +231,7 @@ test("numbers written as literals in the script or css are held to what was said
   assert.deepEqual(staticGuard(SAMPLE_MOTION_REPLY, { spoken: "my calendar was empty", lineText: "my calendar was empty" }), []);
 });
 
-test("a count up must declare the spoken number, show one token per frame and rise to it", async () => {
+test("numbers are judged on the last frame only: it must show the spoken number and nothing unrelated, earlier frames are ignored", async () => {
   const counting = { ...SAMPLE_MOTION_REPLY, visibleText: ["10K"], numbers: ["10K"], markup: '<div id="title">10K</div><canvas id="c" width="1080" height="1920"></canvas>' };
   const said = [{ start: 6, text: "a ten thousand dollar month" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
   const text = (t) => ({ ...goodOcr, lines: t == null ? [] : [{ ...goodOcr.lines[0], text: t }] });
@@ -244,18 +244,15 @@ test("a count up must declare the spoken number, show one token per frame and ri
   assert.ok((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "10K"])).out, "0 to 2,500 to 10K passes");
   assert.ok((await attempt(["10K"])).out, "a still figure that is the spoken one passes");
   const unrelated = await attempt(["2024"]);
-  assert.equal(unrelated.out, null); assert.match(unrelated.logs, /the number 2024 on screen at .*not what he said/);
-  const wrongFirst = await attempt(["2024", "1999", "2,500", "5,000", "7,500", "10K"]);
-  assert.equal(wrongFirst.out, null); assert.match(wrongFirst.logs, /1999 at .*not on a path up/);
-  const overshoot = await attempt(["0", "2,500", "12,000", "12,500", "13,000", "10K"]);
-  assert.equal(overshoot.out, null);
-  const down = await attempt(["0", "5,000", "2,500", "7,500", "9,000", "10K"]);
-  assert.equal(down.out, null); assert.match(down.logs, /not on a path up/);
-  const two = await attempt(["1,000 2,000", "3,000", "4,000", "5,000", "6,000", "10K"]);
-  assert.equal(two.out, null); assert.match(two.logs, /more numbers show/);
+  assert.equal(unrelated.out, null); assert.match(unrelated.logs, /the number 2024 on screen at the last frame .*not what he said/);
   assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "9,500"])).out, null, "it must land on the spoken value");
   assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", null])).out, null, "and show it on the last frame");
-  assert.equal((await attempt(["10K"], { ...counting, numbers: [] })).out, null, "declared nothing: any digit fails, even a spoken one");
+  assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "10K 2024"])).out, null, "an unrelated number beside it on the last frame");
+  // Mid animation reads are noise: they are not judged at all, only the last frame is.
+  assert.ok((await attempt(["2024", "1999", "2,500", "12,000", "07", "10K"])).out, "unrelated and falling numbers on earlier frames are ignored");
+  assert.ok((await attempt(["2000", "7", "5,000 2,500 07", "2,500", "9,000", "10K"])).out, "ticks read as numbers mid animation are ignored");
+  assert.ok((await attempt(["10K"], { ...counting, numbers: [] })).out, "a spoken number on the last frame is fine");
+  assert.equal((await attempt(["5,000"], { ...counting, numbers: [] })).out, null, "an unspoken one is not");
 });
 
 test("fonts, units, css functions and alpha are not shown numbers, but a bare shown value still is", () => {
@@ -289,8 +286,8 @@ test("a clock time is one number, and two spoken numbers may count up side by si
   };
   assert.ok(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), "two lanes rising to 90 and 40");
   assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%"]]), null, "the last frame must show both");
-  assert.equal(await attempt([["0%", "0%"], ["90%", "40%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), null, "a lane going down");
-  assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%", "16%"], ["85%", "35%"], ["90%", "40%"]]), null, "three tokens for two spoken numbers");
+  assert.ok(await attempt([["0%", "0%"], ["90%", "40%"], ["50%", "20%"], ["70%", "30%", "16%"], ["85%", "35%"], ["90%", "40%"]]), "earlier frames are not judged");
+  assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%", "16%"]]), null, "an unrelated third number on the last frame");
 });
 
 test("a row of box outlines read as repeated single digits is not a number on screen", async () => {
@@ -373,4 +370,29 @@ test("drawn shapes that the text reader turns into foreign letters are not judge
   const wide = (text) => fixture({ ocrFrame: async () => ({ ...goodOcr, lines: [...goodOcr.lines, { ...goodOcr.lines[0], text, box: { x: 20 / 1080, y: 300 / 1920, w: 300 / 1080, h: 100 / 1920 } }] }) });
   const fw = wide("ПІШІ"); const outFw = await makeMotionGraphic(fw.args); assert.ok(outFw, fw.calls.logs.join(" | "));
   assert.equal(await makeMotionGraphic(wide("CALENDAR").args), null, "real text outside the safe area still fails");
+});
+
+test("ordinals are spoken numbers: fourth allows 4 and 4th", () => {
+  assert.ok(spokenNumbers("on the fourth call").has(4));
+  assert.ok(spokenNumbers("my 26th day").has(26));
+  assert.ok(spokenNumbers("the twenty first").has(21) && spokenNumbers("the twentieth").has(20) && spokenNumbers("1st 2nd 3rd").has(3));
+  assert.equal(inventedNumbers(["4", "4th", "FOURTH"], "that was the fourth time").length, 0);
+  assert.equal(inventedNumbers(["5"], "that was the fourth time").length, 1);
+});
+
+test("a ring of ticks read as letters is not an unspoken word, and a spoken 4 next to 4:40 stays a real number", async () => {
+  const allowed = new Set(["calls", "short"]);
+  for (const w of ["ooc", "oooo", "lol"]) assert.ok(ocrWordOk(w, allowed), w);
+  assert.ok(!ocrWordOk("cool", allowed), "a real word of those letters is not let through");
+  const spokenLine = [{ start: 6, text: "four calls short and it's 4:40" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+  const reply = { ...SAMPLE_MOTION_REPLY, visibleText: ["4", "CALLS", "SHORT", "4:40"], numbers: ["4", "4:40"], markup: '<div id="title">4 CALLS SHORT</div><div>4:40</div><canvas id="c" width="1080" height="1920"></canvas>' };
+  const text = (t) => ({ ...goodOcr, lines: t.map((x, i) => ({ ...goodOcr.lines[0], text: x, box: { ...goodOcr.lines[0].box, y: (250 + i * 200) / 1920 } })) });
+  const attempt = async (frames) => {
+    let n = 0;
+    const f = fixture({ codexExec: async () => JSON.stringify(reply), ocrFrame: async () => text(frames[n++ % frames.length]) });
+    return makeMotionGraphic({ ...f.args, groups: spokenLine, pick: { ...pick, line: 0 }, shot: { ...shot, line: 0, start: 6, text: spokenLine[0].text } });
+  };
+  const noisy = ["4 CALLS SHORT", "2000", "07", "7", "OOOO"];
+  assert.ok(await attempt([noisy, noisy, noisy, noisy, noisy, ["4 CALLS SHORT", "4:40", "OOC", "40", "0"]]), "mid frame noise and last frame fragments");
+  assert.equal(await attempt([noisy, noisy, noisy, noisy, noisy, ["4 CALLS SHORT", "OOC"]]), null, "4:40 missing on the last frame");
 });

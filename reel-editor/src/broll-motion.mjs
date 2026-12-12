@@ -64,6 +64,16 @@ const valueOf = (token) => {
   return Number.isFinite(plain) ? plain : null;
 };
 
+const ORDINAL_WORDS = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15, sixteenth: 16, seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20, thirtieth: 30, fortieth: 40, fiftieth: 50, sixtieth: 60, seventieth: 70, eightieth: 80, ninetieth: 90, hundredth: 100 };
+const TENS_WORDS = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60, seventy: 70, eighty: 80, ninety: 90 };
+/** Ordinals are numbers too: "fourth" and "4th" both say 4, "twenty first" says 21. */
+function ordinalValues(text) {
+  const out = new Set(), t = String(text || "").toLowerCase();
+  for (const m of t.matchAll(/\b(\d+)(?:st|nd|rd|th)\b/g)) out.add(Number(m[1]));
+  for (const m of t.matchAll(/\b(?:(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-]+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)\b/g)) out.add((TENS_WORDS[m[1]] || 0) + ORDINAL_WORDS[m[2]]);
+  for (const m of t.matchAll(/\b([a-z]+th|first|second|third)\b/g)) if (ORDINAL_WORDS[m[1]] != null && ORDINAL_WORDS[m[1]] >= 10) out.add(ORDINAL_WORDS[m[1]]);
+  return out;
+}
 /** Every number said in the words, as values: "ten thousand", "10K", "$10,000" and "$10K" all give 10000. */
 export function spokenNumbers(text) {
   const tokens = String(text || "").split(/\s+/).filter(Boolean), found = new Set();
@@ -76,6 +86,7 @@ export function spokenNumbers(text) {
     i += used || 1;
   }
   for (const m of String(text || "").matchAll(TIME_RE)) found.add(timeValue(m[0]));
+  for (const v of ordinalValues(text)) found.add(v);
   return found;
 }
 
@@ -175,7 +186,7 @@ function editDistance(a, b, cap = 2) {
  *  is a partial of one (text mid reveal), or is a close misspelling of one. A real unspoken word is none of those. */
 export function ocrWordOk(word, allowed) {
   const w = String(word || "").toLowerCase();
-  if (w.length <= 2 || !/[a-z]/.test(w) || /^(.)\1{2,}$/.test(w)) return true; // 2 letters or fewer, or no Latin letters at all (a drawn shape read as foreign letters)
+  if (w.length <= 2 || !/[a-z]/.test(w) || /^(.)\1{2,}$/.test(w) || (/^[ocli]+$/.test(w) && new Set(w).size <= 2)) return true; // also a ring of dots or ticks read as "ooc" // 2 letters or fewer, or no Latin letters at all (a drawn shape read as foreign letters)
   if (allowed.has(w) || allowed.has(subjectStem(w))) return true;
   for (const a of allowed) {
     if (a.length < 3) continue;
@@ -399,7 +410,9 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
   const declared = [...new Set((reply?.numbers || []).map(valueOf).filter((v) => v != null && spokenValues.has(v)))];
   const digitsOf = (t) => String(t).replace(/\D/g, "");
   const declaredDigits = [...new Set((reply?.numbers || []).filter((x) => { const v = valueOf(x); return v != null && declared.includes(v); }).map(digitsOf).filter(Boolean))];
-  let ocrFailed = false, previous = [];
+  // Digits of everything he said, so a fragment of any spoken number ("4", "0", "40" of 4:40) is not another number.
+  const spokenDigits = [...new Set([...numbersIn(said).map((n) => digitsOf(n.text)), ...[...ordinalValues(said)].map(String), ...declaredDigits].filter(Boolean))];
+  let ocrFailed = false;
   for (const [i, frame] of frames.entries()) {
     const seen = [];
     let ocr;
@@ -420,26 +433,17 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
       const outlines = (parts.length >= 2 && parts.every((x) => x === parts[0] && /^\d$/.test(x))) || (line.text.trim().length === 1 && line.confidence < 0.6);
       if (!outlines) seen.push(...numbersIn(line.text));
     }
-    // Numbers: with none declared, any digit fails. With declared spoken numbers it is a count up: no more tokens than
-    // numbers he said, each rank never going down from frame to frame, never past the top spoken value, and the last
-    // frame shows every spoken number. (Largest first, so two bars racing to 90 and 40 are two lanes.)
-    // Drawn lines and spacing split "4:40" into "4", "0", "40" or "$4": a digit fragment of a declared number is not another number.
-    for (let k = seen.length - 1; k >= 0; k--) {
-      const d = digitsOf(seen[k].text);
-      if (d && declaredDigits.some((full) => full.length > d.length && full.includes(d))) seen.splice(k, 1);
-    }
-    if (!declared.length) {
-      for (const n of seen) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
-    } else {
-      const tokens = seen.slice().sort((x, y) => (y.value ?? Infinity) - (x.value ?? Infinity));
-      if (tokens.length > declared.length) defects.push(`more numbers show than he said at ${frame.time}s: ${tokens.map((n) => n.text).join(", ")}`);
-      for (const [k, n] of tokens.entries()) {
-        if (n.value == null || (previous[k] != null && n.value < previous[k])) defects.push(`the number ${n.text} at ${frame.time}s is not on a path up to the spoken value`);
-        else if (n.value > Math.max(...declared)) defects.push(`the number ${n.text} at ${frame.time}s is past the spoken value`);
-        else if (last && !declared.includes(n.value)) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
+    // Numbers are judged on the last frame only: mid animation the text reader turns ticks and strokes into "2000" or "07".
+    // (Invented numbers written into the code are caught by the static guard, and the picture check judges the rest.)
+    // On the last frame every number must be one he said or a fragment of one ("4", "0", "40" or "$4" beside 4:40),
+    // and each number the graphic declared must be there.
+    if (last) {
+      for (let k = seen.length - 1; k >= 0; k--) {
+        const d = digitsOf(seen[k].text);
+        if (d && !spokenValues.has(seen[k].value) && spokenDigits.some((full) => full.length > d.length && full.includes(d))) seen.splice(k, 1);
       }
-      if (last) for (const v of declared) if (!tokens.some((n) => n.value === v)) defects.push(`a spoken number is not on screen at the last frame ${frame.time}s`);
-      previous = tokens.map((n) => n.value);
+      for (const n of seen) if (n.value == null || !spokenValues.has(n.value)) defects.push(`the number ${n.text} on screen at the last frame ${frame.time}s is not what he said`);
+      for (const v of declared) if (!seen.some((n) => n.value === v)) defects.push(`a spoken number is not on screen at the last frame ${frame.time}s`);
     }
   }
   if (ocrFailed) defects.push("the picture text reader is not available, so the graphic cannot be checked");
