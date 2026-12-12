@@ -60,6 +60,8 @@ test("off by default: no graphic is made, the speaker stays, the schema and prom
   assert.equal(text({}), text({ motionGraphics: false }));
   assert.notEqual(text({}), text({ motionGraphics: true }));
   assert.match(text({ motionGraphics: true }), /kind "graphic"/);
+  assert.match(text({ motionGraphics: true }), /Actively prefer these graphic lines: a spoken number, time, date, percentage or count/);
+  assert.match(text({ motionGraphics: true }), /use the full count of picks you are given/);
   assert.equal(MOTION_PICKS_SCHEMA.properties.picks.items.properties.kind.enum.join(), "action,ambient,graphic");
   assert.notEqual(MOTION_PICKS_SCHEMA, PICKS_SCHEMA);
   assert.equal(STILL_PICKS_SCHEMA.properties.picks.items.properties.kind.enum.join(), "action,ambient");

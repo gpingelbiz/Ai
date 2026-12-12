@@ -62,6 +62,7 @@ test("the static guard passes the known good reply and catches every banned item
   for (const extra of ['<img src="x">', "<video></video>", "<audio></audio>", "<iframe></iframe>", "<link rel=x>", "<script>1</script>", "<object></object>", "<embed>", "<a href=\"https://x.test\">x</a>", "<div>EXTRA</div>"]) bad("markup", extra);
   for (const extra of ["fetch('x')", "new XMLHttpRequest()", "new WebSocket('x')", "import('x')", "new Worker('x')", "Math.random()", "new Date()", "performance.now()", "requestAnimationFrame(draw)", "setTimeout(draw, 1)", "setInterval(draw, 1)", "const u = 'https://x.test'", "const u = '//cdn.x.test/a.js'", "const rand = 1", "el.getBoundingClientRect()", "ctx.shadowBlur = 20", "eval('1')"]) bad("script", extra);
   assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, script: "const x = 1;" }, ctx).some((p) => /draw/.test(p)), "a missing draw function");
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, script: `${SAMPLE_MOTION_REPLY.script}\n}` }, ctx).some((p) => /syntax error/.test(p)), "a script that does not parse");
   assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, css: `${SAMPLE_MOTION_REPLY.css}\n/*${"x".repeat(MOTION_LIMITS.maxHtmlBytes)}*/` }, ctx).some((p) => /bytes/.test(p)), "over 60 KB");
   // Brand colours are fine, with or without alpha; the style's own palette replaces them.
   assert.deepEqual(staticGuard({ ...SAMPLE_MOTION_REPLY, css: `${SAMPLE_MOTION_REPLY.css}\n#title{border-color:#C8A24B80;color:#f5f1e8}` }, ctx), []);
@@ -251,8 +252,76 @@ test("a count up must declare the spoken number, show one token per frame and ri
   const down = await attempt(["0", "5,000", "2,500", "7,500", "9,000", "10K"]);
   assert.equal(down.out, null); assert.match(down.logs, /not on a path up/);
   const two = await attempt(["1,000 2,000", "3,000", "4,000", "5,000", "6,000", "10K"]);
-  assert.equal(two.out, null); assert.match(two.logs, /more than one number/);
+  assert.equal(two.out, null); assert.match(two.logs, /more numbers show/);
   assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", "9,500"])).out, null, "it must land on the spoken value");
   assert.equal((await attempt(["0", "2,500", "5,000", "7,500", "9,000", null])).out, null, "and show it on the last frame");
   assert.equal((await attempt(["10K"], { ...counting, numbers: [] })).out, null, "declared nothing: any digit fails, even a spoken one");
+});
+
+test("fonts, units, css functions and alpha are not shown numbers, but a bare shown value still is", () => {
+  const ctx = { spoken: "my calendar was empty", lineText: "my calendar was empty" };
+  const problems = (extra) => staticGuard({ ...SAMPLE_MOTION_REPLY, script: `${SAMPLE_MOTION_REPLY.script}\n${extra}` }, ctx).filter((p) => /invented/.test(p));
+  for (const ok of [
+    'ctx.font = "600 96px Inter";', 'ctx.font = "bold 80px Anton";', "ctx.font = `${size}px Anton`;", 'ctx.font = "italic 700 48px Inter";',
+    'el.style.fontWeight = "600";', 'el.style.transform = "translateY(30px) scale(1.2)";', 'el.style.transition = "opacity 0.3s ease";',
+    'svg.setAttribute("viewBox", "0 0 1080 1920");', 'c.setAttribute("r", "40");', 'const w = "50%";'.replace("50%", "left: 50%"),
+    'const t = "rotate(45deg)";', 'const e = "cubic-bezier(0.4, 0, 0.2, 1)";', 'const h = "100vh";', 'const g = "1fr 2fr";', 'const d = "250ms";',
+  ]) assert.deepEqual(problems(ok), [], ok);
+  for (const bad of ['const t = "600";', 'const t = "$50K";', 'const t = "90%";', 'const t = "50% off";', 'const t = "4:40";', 'ctx.fillText("2024", 10, 10);', 'el.textContent = "600 deals";']) assert.ok(problems(bad).length > 0, bad);
+  const spokenAll = { spoken: "somebody is 90% and somebody is 40% and it's 4:40", lineText: "somebody is 90% and somebody is 40% and it's 4:40" };
+  const said = (extra) => staticGuard({ ...SAMPLE_MOTION_REPLY, script: `${SAMPLE_MOTION_REPLY.script}\n${extra}` }, spokenAll).filter((p) => /invented/.test(p));
+  assert.deepEqual(said('const a = "90%", b = "40%", c = "4:40";'), [], "spoken percentages and a spoken clock time are fine");
+  assert.equal(said('const c = "4:41";').length, 1);
+});
+
+test("a clock time is one number, and two spoken numbers may count up side by side", async () => {
+  assert.ok(spokenNumbers("it's 4:40").has(280));
+  assert.equal(inventedNumbers(["4:40"], "it's 4:40").length, 0);
+  assert.equal(inventedNumbers(["4:41"], "it's 4:40").length, 1);
+  const base = { ...SAMPLE_MOTION_REPLY };
+  const bars = { ...base, visibleText: ["90%", "40%"], numbers: ["90%", "40%"], markup: '<div id="title">90% 40%</div><canvas id="c" width="1080" height="1920"></canvas>' };
+  const spokenLine = [{ start: 6, text: "one is 90% and one is 40% now" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+  const text = (t) => ({ ...goodOcr, lines: t.map((x, i) => ({ ...goodOcr.lines[0], text: x, box: { ...goodOcr.lines[0].box, y: (250 + i * 200) / 1920 } })) });
+  const attempt = async (frames, reply = bars) => {
+    let n = 0;
+    const f = fixture({ codexExec: async () => JSON.stringify(reply), ocrFrame: async () => text(frames[n++ % frames.length]) });
+    return makeMotionGraphic({ ...f.args, groups: spokenLine, pick: { ...pick, line: 0 }, shot: { ...shot, line: 0, start: 6, text: spokenLine[0].text } });
+  };
+  assert.ok(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), "two lanes rising to 90 and 40");
+  assert.equal(await attempt([["0%", "0%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%"]]), null, "the last frame must show both");
+  assert.equal(await attempt([["0%", "0%"], ["90%", "40%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), null, "a lane going down");
+  assert.equal(await attempt([["0%", "0%", "5%"], ["30%", "10%"], ["50%", "20%"], ["70%", "30%"], ["85%", "35%"], ["90%", "40%"]]), null, "three tokens for two spoken numbers");
+});
+
+test("a row of box outlines read as repeated single digits is not a number on screen", async () => {
+  const f = fixture({ ocrFrame: async () => ({ ...goodOcr, lines: [...goodOcr.lines, { ...goodOcr.lines[0], text: "7 7 7", box: { x: 0.2, y: 0.208, w: 0.4, h: 0.055 } }, { ...goodOcr.lines[0], text: "1", confidence: 0.5, box: { x: 0.2, y: 0.3, w: 0.02, h: 0.03 } }] }) });
+  assert.ok(await makeMotionGraphic(f.args));
+  const real = fixture({ ocrFrame: async () => ({ ...goodOcr, lines: [...goodOcr.lines, { ...goodOcr.lines[0], text: "7", confidence: 1, box: { x: 0.2, y: 0.3, w: 0.2, h: 0.1 } }] }) });
+  assert.equal(await makeMotionGraphic(real.args), null, "a confident, real 7 still fails");
+});
+
+test("every attempt keeps its reply and its problems, even when the static guard stops it", async () => {
+  const f = fixture({ codexExec: async () => JSON.stringify({ ...SAMPLE_MOTION_REPLY, numbers: ["$50K"] }) });
+  assert.equal(await makeMotionGraphic(f.args), null);
+  const folder = path.join(f.dir, "motion-1-6");
+  for (const n of [1, 2]) {
+    const keep = path.join(folder, `attempt-${n}`);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(keep, "reply.json"), "utf8")).numbers[0], "$50K");
+    const outcome = JSON.parse(fs.readFileSync(path.join(keep, "outcome.json"), "utf8"));
+    assert.equal(outcome.stage, "guard"); assert.match(outcome.defects.join(" "), /invented number \$50K/);
+    assert.ok(fs.existsSync(path.join(keep, "raw.txt")));
+  }
+  const g = fixture();
+  const out = await makeMotionGraphic(g.args);
+  const keep = path.join(path.dirname(out.file), "attempt-1");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(keep, "outcome.json"), "utf8")).stage, "pass");
+  assert.ok(fs.existsSync(path.join(keep, "graphic.mp4")) && fs.existsSync(path.join(keep, "verdict.json")));
+});
+
+test("the graphic prompt is bold and literal and asks for high reasoning effort", async () => {
+  const p = motionGraphicPrompt({ pick, shot, spoken: "x", lineText: "x", duration: 2 });
+  for (const s of ["140 px", "70 percent", "sound off", "no long holds", "calendar month grid", "clock face", "progress bars", "scoreboard", "funnel", "checklist", "counting up"]) assert.ok(p.toLowerCase().includes(s.toLowerCase()), s);
+  const f = fixture({ codexExec: async (prompt, options) => { f.calls.options = options; return JSON.stringify(SAMPLE_MOTION_REPLY); } });
+  await makeMotionGraphic(f.args);
+  assert.equal(f.calls.options.effort, "high");
 });

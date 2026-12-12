@@ -387,7 +387,8 @@ export function codexStillInstructions({ style = "" } = {}) {
 
 /** Added to the picker's instructions only when motion graphics are on, so the flag off prompt is unchanged. */
 const GRAPHIC_PICKS_PARAGRAPH = `
-kind "graphic": a line that names something concrete you cannot film, such as a calendar filling up, a pipeline, a number he says out loud, a funnel or a checklist, may be a graphic pick. Set kind to "graphic", set shows to the exact spoken word or number as the caption writes it, and set stockQuery to an empty string and stockSynonyms to []. scene and action describe the flat shapes that would be drawn. Never make a mood line a graphic pick, never show a number he did not say, and keep every filmable moment as action or ambient.`;
+kind "graphic": a line that names something concrete you cannot film, such as a calendar filling up, a pipeline, a number he says out loud, a funnel or a checklist, may be a graphic pick. Set kind to "graphic", set shows to the exact spoken word or number as the caption writes it, and set stockQuery to an empty string and stockSynonyms to []. scene and action describe the flat shapes that would be drawn. Never make a mood line a graphic pick, never show a number he did not say, and keep every filmable moment as action or ambient.
+Actively prefer these graphic lines: a spoken number, time, date, percentage or count ("26 days away", "four calls short", "90% and 40%"), a scoreboard, a countdown, a calendar, a checklist, a funnel or any countable concrete thing. They read best as a graphic, so choose them before weak filmable moments, and use the full count of picks you are given.`;
 
 function legacyPicksPrompt(options) {
   const file = options.sourcesFirst ? "" : "broll-1.png";

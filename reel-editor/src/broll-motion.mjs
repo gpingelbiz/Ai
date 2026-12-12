@@ -48,8 +48,12 @@ export const isMotionGraphic = (shot) => !!shot && shot.source === MOTION_SOURCE
 
 // ---- numbers ------------------------------------------------------------------------------------------------------
 
-const NUMBER_RE = /[$£€]?\d[\d,]*(?:\.\d+)?(?:\s?(?:thousand|million|billion|percent)\b|[kmb]\b|%)?/gi;
+const NUMBER_RE = /\d{1,2}:\d{2}(?::\d{2})?(?!\d)|[$£€]?\d[\d,]*(?:\.\d+)?(?:\s?(?:thousand|million|billion|percent)\b|[kmb]\b|%)?/gi;
+const TIME_RE = /\d{1,2}:\d{2}(?::\d{2})?(?!\d)/g;
+/** A clock time is one figure: its value is the seconds it counts (4:40 is 280), the same whoever writes it. */
+const timeValue = (token) => String(token).split(":").reduce((total, part) => total * 60 + Number(part), 0);
 const valueOf = (token) => {
+  if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(String(token).trim())) return timeValue(String(token).trim());
   const parsed = parseBoldNumber(token);
   if (parsed) return parsed.value;
   const plain = Number(String(token).replace(/[^\d.]/g, ""));
@@ -67,6 +71,7 @@ export function spokenNumbers(text) {
     }
     i += used || 1;
   }
+  for (const m of String(text || "").matchAll(TIME_RE)) found.add(timeValue(m[0]));
   return found;
 }
 
@@ -80,12 +85,29 @@ export function inventedNumbers(texts, spokenText) {
 
 // Numbers written into string literals of the script (and css content values). Computed values are fine, literals are
 // not. A digit run counts only when it stands alone ("2d" and "30px" are not numbers); 0 and 1 are let through.
-const LITERAL_NUMBER_RE = /(?<![\w.#])[$£€]?\d[\d,]*(?:\.\d+)?(?:\s?(?:thousand|million|billion|percent)\b|[kmb]\b|%)?(?!\w)/gi;
+const LITERAL_NUMBER_RE = /(?<![\w.#:])\d{1,2}:\d{2}(?::\d{2})?(?![\w:])|(?<![\w.#:])[$£€]?\d[\d,]*(?:\.\d+)?(?:\s?(?:thousand|million|billion|percent)\b|[kmb]\b|%)?(?!\w)/gi;
 const STRING_LITERAL_RE = /(["'])(?:\\.|(?!\1)[^\\\n])*\1|`(?:\\.|[^\\`])*`/g;
+// Code that sets how something looks, never what it says, is cut out before the literals are read: attributes, style
+// properties and font weights. Then each literal drops its font shorthand prefix, CSS function arguments and numbers with units.
+const NOT_SHOWN_CODE = [
+  /\.setAttribute(?:NS)?\s*\([^)]*\)/g,
+  /\.style\.\w+\s*=\s*(?:"[^"\n]*"|'[^'\n]*')/g,
+  /\.style\.setProperty\s*\([^)]*\)/g,
+  /\bfont-?[wW]eight["']?\s*[:=,]\s*["']?\d{3}["']?/g,
+];
+const CSS_FUNCTION = /\b(?:translate[XYZ3d]*|scale[XYZ3d]*|rotate[XYZ3d]*|skew[XY]?|matrix(?:3d)?|perspective|cubic-bezier|steps|calc|rgba?|hsla?|var|(?:linear|radial|conic)-gradient)\s*\([^)]*\)/gi;
+const FONT_PREFIX = /^\s*(?:(?:italic|oblique|bold|bolder|lighter|normal|small-caps)\s+)*(?:\d{1,3}\s+)?\d+(?:\.\d+)?(?:px|pt|em|rem)\b/i;
+const UNIT_NUMBER = /(?<![\w.#])-?\d+(?:\.\d+)?(?:px|pt|ms|s|deg|rad|turn|em|rem|vh|vw|vmin|vmax|fr)\b/gi;
+const PERCENT_NUMBER = /(?<![\w.#])-?\d+(?:\.\d+)?%/g;
+const cssOnly = (text) => text.replace(CSS_FUNCTION, " ").replace(FONT_PREFIX, " ").replace(UNIT_NUMBER, " ");
+/** A percent is a unit inside CSS ("left: 50%") but a shown value on its own ("90%"). */
+const withoutCssPercent = (text) => (/[(:;,]/.test(text) || /^\s*(?:-?\d+(?:\.\d+)?%\s*){2,}$/.test(text) ? text.replace(PERCENT_NUMBER, " ") : text);
 export function literalTexts(script, css = "") {
-  const texts = [...String(script || "").matchAll(STRING_LITERAL_RE)].map((m) => m[0].slice(1, -1).replace(/\$\{[^}]*\}/g, " "));
+  let code = String(script || "");
+  for (const re of NOT_SHOWN_CODE) code = code.replace(re, " ");
+  const texts = [...code.matchAll(STRING_LITERAL_RE)].map((m) => m[0].slice(1, -1).replace(/\$\{[^}]*\}/g, " "));
   for (const m of String(css || "").matchAll(/\bcontent\s*:\s*(["'])((?:\\.|(?!\1)[^\\\n])*)\1/g)) texts.push(m[2]);
-  return texts;
+  return texts.map((t) => withoutCssPercent(cssOnly(t)));
 }
 /** Numbers, as digits or number words, that sit in the texts and that nobody said. */
 export function inventedLiteralNumbers(texts, spokenText) {
@@ -154,6 +176,7 @@ export function staticGuard(reply, { spoken = "", lineText = "", colors } = {}) 
   }))];
   if (offBrand.length) problems.push(`it uses colours outside the brand: ${offBrand.join(", ")}`);
   if (!HAS_DRAW.test(r.script)) problems.push("the script has no draw(t) function");
+  else { try { new Function(r.script); } catch (e) { problems.push(`the script has a syntax error: ${String(e.message).slice(0, 120)}`); } }
   if (Buffer.byteLength(all) > MOTION_LIMITS.maxHtmlBytes) problems.push(`the page is over ${MOTION_LIMITS.maxHtmlBytes} bytes`);
 
   const shown = r.visibleText.flatMap(wordsOf);
@@ -183,14 +206,24 @@ export function motionGraphicPrompt({ pick = {}, shot = {}, spoken = "", lineTex
     `What it should show: ${JSON.stringify(pick.shows || "")}. What the viewer must see: ${JSON.stringify(pick.need || "")}. Scene idea: ${JSON.stringify(pick.scene || "")}.`,
     `It plays for ${r3(D)} seconds, full screen, 1080 by 1920.`,
     "",
-    "Show literally what those words say. Never mood filler (sunrise, rocket, lightbulb, handshake). One idea per graphic.",
-    `Brand colours only: Obsidian ${c.obsidian} is the background, Bone ${c.bone} is for text and lines, Signet Gold ${c.gold} is the one accent. Flat and matte. No glow, gloss, bevel or shadow on gold, and no blue or purple. Write colours as var(--obsidian), var(--bone), var(--gold) or BRAND.obsidian, BRAND.bone, BRAND.gold; alpha through opacity or globalAlpha is fine. No other hex, rgb or hsl colour.`,
-    "Fonts: Anton (headlines, all caps) and Inter are already loaded. Use no other fonts, no @font-face and no @import.",
-    "Text: at most 4 words in total, every one taken from the spoken words, each listed in visibleText. Show a number only if he says it, written the way he said it, and list it in numbers. A count up may pass lower values but must land on the spoken number. If he says no number, show no digits at all. Every word in the markup must appear in visibleText.",
-    "Never show faces, people, hands, silhouettes, avatars or emoji. Never a fake dashboard, app screen, screenshot, browser or chat window, logo or brand name. Never clip art, mascots or childish shapes.",
-    "Style: Apple keynote or Stripe motion. Flat geometric shapes, lots of negative space, eased motion (cubic in out), moving by 0.2 s, settling about 0.2 s before the end, no full frame flashes.",
-    "Layout on the 1080 by 1920 frame: keep all content inside x 150 to 900 and y 200 to 1150. Nothing at x above 900 from y 672 down. Keep the caption band below about y 1250 quiet. Make the main shape at least 600 px wide.",
-    "Technique: your markup goes inside #stage (a 1080 by 1920 layer): one <canvas id=\"c\" width=\"1080\" height=\"1920\">, inline SVG or divs. Write function draw(t) in the script, where t is the time in seconds from 0 to DURATION. draw(t) sets the whole picture from t alone. It is called again and again and in any order, so it keeps no state, uses no timers, requestAnimationFrame, Date or Math.random (use rand(i), a fixed hash from 0 to 1), and does no DOM measuring inside draw. The page defines DURATION, BRAND and rand(i) for you; do not declare them again. Do not load anything from the network.",
+    "It must read instantly with the sound off, in under a second. Be bold and literal: show the thing itself, large. Never a timid, small or abstract picture.",
+    "Anchor: the key spoken word or number is in big Anton type, at least 140 px tall letters, all caps, in Bone (or Gold for the one number that matters). A large drawn object, at least 70 percent of the safe width (525 px or more), shows the thing itself. One idea per graphic. Never mood filler (sunrise, rocket, lightbulb, handshake, arrows, dots drifting).",
+    "Motion: continuous eased motion for the whole clip, no long holds. Something large keeps moving from the first frame until about 0.2 s before the end, then it settles. Many shapes should change at once (a sweep, a fill, a stagger) so the change between frames is obvious. Use cubic in out easing. No full frame flashes. Motion is measured as the average change between frames of a tiny greyscale copy, and thin lines or small shapes barely register. So move or fill large solid areas (bars, panels, big fills, a large shape sliding, scaling or rotating) so that at least 3 percent of the frame changes every eighth of a second, from the first frame to near the end. A big static headline is fine as long as the large object under it keeps changing.",
+    "Recipes to adapt to his words (pick the one that shows his words literally, or invent a bolder one):",
+    "  1. A big number counting up and landing on the spoken value, with a thin bar or ring filling beside it.",
+    "  2. A calendar month grid (7 columns by 5 rows, no day numbers) with the days crossed off one by one by a gold stroke, and the spoken days or the word in big type.",
+    "  3. A clock face (a large ring with tick marks) with two hands sweeping round to the spoken time, and the time in big type.",
+    "  4. Two progress bars racing to the spoken percentages, each labelled with its own number in big type.",
+    "  5. A scoreboard: a tall panel of rows with bars or blocks, the spoken numbers at the ends of the rows, one row in gold.",
+    "  6. A funnel or pipe with drops falling through and some leaking out of the side.",
+    "  7. A checklist of empty boxes being ticked one by one with a gold tick.",
+    "Brand colours only: Obsidian " + c.obsidian + " is the background, Bone " + c.bone + " is for text and lines, Signet Gold " + c.gold + " is the one accent. Flat and matte. No glow, gloss, bevel or shadow on gold, and no blue or purple. Write colours as var(--obsidian), var(--bone), var(--gold) or BRAND.obsidian, BRAND.bone, BRAND.gold; alpha through opacity or globalAlpha is fine. No other hex, rgb or hsl colour.",
+    "Fonts: Anton (headlines, all caps) and Inter are already loaded. In canvas use ctx.font = \"140px Anton\" or \"48px Inter\". Use no other fonts, no @font-face and no @import.",
+    "Text: at most 4 words in total, every one taken from the spoken words, each listed in visibleText. Show a number only if he says it, written the way he said it (4:40, 90%, 26), and list each spoken number you show in numbers. A number that counts must only go up toward the spoken value, never down, and land on the spoken value by the last frame. Show no other digits anywhere, so no day numbers, no axis labels, no tick labels. If he says no number, show no digits at all. Every word in the markup must appear in visibleText. In the script never write a number inside a string except the spoken figure; keep other numbers as plain numbers.",
+    "Never show faces, people, hands, silhouettes, avatars or emoji. Never a fake dashboard, app screen, screenshot, browser or chat window, logo or brand name. Never clip art, mascots, cartoon or childish shapes.",
+    "Style: Apple keynote or Stripe motion. Flat geometric shapes with sharp or slightly rounded corners, strong contrast, lots of negative space, thick lines (6 px or more).",
+    "Layout on the 1080 by 1920 frame: keep all content inside x 150 to 900 and y 200 to 1150. Nothing at x above 900 from y 672 down. Keep the caption band below about y 1250 quiet. Use it like this: the anchor type sits in the headline zone, y 240 to 440, centred on x 525, never above y 220, and no wider than 700 px (a long word gets a smaller size to fit, but never below 120 px; leave 20 px of air each side). The big drawn object fills the object zone, y 500 to 1100, and is 700 to 740 px wide centred on x 525, so a safe margin stays around it. Do not leave the object zone small or half empty. Polish: keep every number and word at least 24 px inside any box, bar or header that holds it, never touching an edge. Draw round things (a clock face, a dial) with ctx.arc at equal width and height, never with a non-uniform scale. The last frame must say the line at a glance: if the line says empty, the end state is dark and empty, not filled or bright. Keep the object bottom at or above y 1100 even at its biggest, and give blocks and cells solid fills, never faded half-dark ones. Let the motion keep going until the last frame, with no frozen last half second. Start state and end state must differ: the first frame never already shows the final answer, and the reveal moves one way, smoothly, not on and off. Text keeps one colour; never let a fill edge cut through glyphs, and keep letter spacing at least 4 px. Check that the code parses: every brace closed and nothing after the last function that breaks it.",
+    "Technique: your markup goes inside #stage (a 1080 by 1920 layer): one <canvas id=\"c\" width=\"1080\" height=\"1920\">, inline SVG or divs. Write function draw(t) in the script, where t is the time in seconds from 0 to DURATION. draw(t) sets the whole picture from t alone, using only t and DURATION. It is called again and again and in any order, so it keeps no state, uses no timers, requestAnimationFrame, Date or Math.random (use rand(i), a fixed hash from 0 to 1), and does no DOM measuring inside draw. The page defines DURATION, BRAND and rand(i) for you; do not declare them again. Do not load anything from the network.",
     "",
     'Reply: {"idea":"one plain sentence","visibleText":["WORD"],"numbers":[],"css":"...","markup":"...","script":"..."}',
     ...(defects.length ? ["", `Your previous graphic failed these checks: ${defects.join("; ")}. Fix every one.`] : []),
@@ -332,8 +365,8 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
   const captionTop = Number.isFinite(caption.top) ? Math.min(zone.bottom, caption.top * H) : zone.bottom;
   const allowedWords = wordSet(`${(reply?.visibleText || []).join(" ")} ${said}`);
   const spokenValues = spokenNumbers(said);
-  const declared = (reply?.numbers || []).map(valueOf).filter((v) => v != null && spokenValues.has(v));
-  let ocrFailed = false, previous = null;
+  const declared = [...new Set((reply?.numbers || []).map(valueOf).filter((v) => v != null && spokenValues.has(v)))];
+  let ocrFailed = false, previous = [];
   for (const [i, frame] of frames.entries()) {
     const seen = [];
     let ocr;
@@ -346,22 +379,28 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
       const x0 = line.box.x * ocr.width * scale, x1 = (line.box.x + line.box.w) * ocr.width * scale;
       const y0 = line.box.y * ocr.height * scale, y1 = (line.box.y + line.box.h) * ocr.height * scale;
       if (x0 < zone.left - 6 || x1 > rightLimit(zone, y0, y1) + 6 || y0 < zone.top - 6 || y1 > captionTop + 6) defects.push(`the text "${line.text}" is outside the safe area at ${frame.time}s`);
-      for (const w of wordsOf(line.text)) if (w.length > 1 && !hasDigit(w) && !allowedWords.has(w) && !allowedWords.has(subjectStem(w))) defects.push(`the word "${w}" on screen at ${frame.time}s is not spoken`);
-      seen.push(...numbersIn(line.text));
+      // Shapes (a row of crosses, box outlines) can read as "xxxxxxx" or as a low confidence scrap; real type reads cleanly.
+      for (const w of wordsOf(line.text)) if (line.confidence >= 0.5 && !/^(.)\1{2,}$/.test(w) && w.length > 1 && !hasDigit(w) && !allowedWords.has(w) && !allowedWords.has(subjectStem(w))) defects.push(`the word "${w}" on screen at ${frame.time}s is not spoken`);
+      // A row of box outlines reads as "1 1 1" or "7 7 7" to the text reader; that is not a number on screen.
+      const parts = line.text.trim().split(/\s+/);
+      const outlines = (parts.length >= 2 && parts.every((x) => x === parts[0] && /^\d$/.test(x))) || (line.text.trim().length === 1 && line.confidence < 0.6);
+      if (!outlines) seen.push(...numbersIn(line.text));
     }
-    // Numbers: with none declared, any digit fails. With a declared spoken number it is a count up: one number token
-    // per frame, never going down, landing on the spoken value on the last frame.
+    // Numbers: with none declared, any digit fails. With declared spoken numbers it is a count up: no more tokens than
+    // numbers he said, each rank never going down from frame to frame, never past the top spoken value, and the last
+    // frame shows every spoken number. (Largest first, so two bars racing to 90 and 40 are two lanes.)
     if (!declared.length) {
       for (const n of seen) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
     } else {
-      if (seen.length > 1) defects.push(`more than one number shows at ${frame.time}s: ${seen.map((n) => n.text).join(", ")}`);
-      const n = seen[0];
-      if (n) {
-        if (n.value == null || (previous != null && n.value < previous)) defects.push(`the number ${n.text} at ${frame.time}s is not on a path up to the spoken value`);
+      const tokens = seen.slice().sort((x, y) => (y.value ?? Infinity) - (x.value ?? Infinity));
+      if (tokens.length > declared.length) defects.push(`more numbers show than he said at ${frame.time}s: ${tokens.map((n) => n.text).join(", ")}`);
+      for (const [k, n] of tokens.entries()) {
+        if (n.value == null || (previous[k] != null && n.value < previous[k])) defects.push(`the number ${n.text} at ${frame.time}s is not on a path up to the spoken value`);
+        else if (n.value > Math.max(...declared)) defects.push(`the number ${n.text} at ${frame.time}s is past the spoken value`);
         else if (last && !declared.includes(n.value)) defects.push(`the number ${n.text} on screen at ${frame.time}s is not what he said`);
-        else if (!last && n.value > Math.max(...declared)) defects.push(`the number ${n.text} at ${frame.time}s is past the spoken value`);
-        if (n.value != null) previous = n.value;
-      } else if (last) defects.push(`the spoken number is not on screen at the last frame ${frame.time}s`);
+      }
+      if (last) for (const v of declared) if (!tokens.some((n) => n.value === v)) defects.push(`a spoken number is not on screen at the last frame ${frame.time}s`);
+      previous = tokens.map((n) => n.value);
     }
   }
   if (ocrFailed) defects.push("the picture text reader is not available, so the graphic cannot be checked");
@@ -373,6 +412,7 @@ export async function checkMotionGraphic({ file, reply, pick = {}, shot, groups 
     try { fs.copyFileSync(sheet, path.join(dir, "timeline-1.png")); } catch {}
     const look = deps.claudeLook || claudeLook;
     const ask = `Inspect the contact sheet ${JSON.stringify(path.basename(sheet))}: six frames of one short animated graphic in time order, each labelled with its time. The graphic fills a 1080 by 1920 reel frame and replaces the speaker while he says ${JSON.stringify(spoken)}. The writer's idea: ${JSON.stringify(reply?.idea || "")}.
+Scale: each tile is exactly one third of the real frame (360 by 640 for 1080 by 1920), so multiply any position or size you read from a tile by 3 before you compare it with the limits below. The lower part of the real frame is left empty on purpose, because captions and the platform buttons sit there; an empty lower half is correct and is never a defect. Content that touches but stays inside the limits is inside the limits.
 First describe what you see in plain words, frame by frame, before you judge anything. Then answer each question strictly: if unsure, answer the way that fails the graphic.
 literal: it shows what those spoken words literally say, as one clear idea.
 pro: it looks like clean professional motion design (Apple keynote or Stripe), flat and matte.
@@ -412,25 +452,38 @@ export async function makeMotionGraphic({ pick, shot, groups, dir, settings = {}
   const spoken = spokenInShot(shot, groups, { len: shot.duration }), lineText = shot.text || groups[pick.line]?.text || "";
   let defects = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
+    // Everything an attempt produced stays in attempt-N/, even when the static guard stops it, so a rejection can be read.
+    const keep = ensureDir(path.join(folder, `attempt-${attempt}`));
+    const record = (stage, list, extra = {}) => {
+      try {
+        writeJSON(path.join(keep, "outcome.json"), { stage, defects: list, ...extra });
+        for (const name of ["graphic.mp4", "verdict.json", "timeline-1.png"]) if (stage !== "guard" && stage !== "codex" && fs.existsSync(path.join(folder, name))) fs.copyFileSync(path.join(folder, name), path.join(keep, name));
+      } catch {}
+    };
     const later = (why) => brollStep(pick, attempt === 1 ? `motion graphic retry: ${why}` : `motion graphic rejected: ${why}`, deps);
     let reply;
     try {
-      reply = firstJSON(await exec(motionGraphicPrompt({ pick, shot, spoken, lineText, duration: shot.duration, colors: style.colors, defects }), { cwd: folder, schema: MOTION_SCHEMA, timeoutMs: 600000 }));
+      const raw = await exec(motionGraphicPrompt({ pick, shot, spoken, lineText, duration: shot.duration, colors: style.colors, defects }), { cwd: folder, schema: MOTION_SCHEMA, timeoutMs: 600000, effort: "high" });
+      try { fs.writeFileSync(path.join(keep, "raw.txt"), String(raw)); } catch {}
+      reply = firstJSON(raw);
     } catch (e) {
       if (e instanceof CodexLimited) { brollStep(pick, "motion graphic rejected: Codex hit its rate limit", deps); return null; }
       defects = [`the reply was not usable: ${String(e.message).split("\n")[0]}`];
+      record("codex", defects);
       later(defects[0]);
       continue;
     }
+    try { writeJSON(path.join(keep, "reply.json"), reply); } catch {}
     const problems = staticGuard(reply, { spoken, lineText, colors: style.colors });
-    if (problems.length) { defects = problems; later(problems.join("; ")); continue; }
+    if (problems.length) { defects = problems; record("guard", problems); later(problems.join("; ")); continue; }
     let file;
     try { file = await renderMotionGraphic({ reply, dir: folder, duration: shot.duration, style, deps }); }
-    catch (e) { defects = [`the render failed: ${String(e.message).split("\n")[0]}`]; later(defects[0]); continue; }
+    catch (e) { defects = [`the render failed: ${String(e.message).split("\n")[0]}`]; record("render", defects); later(defects[0]); continue; }
     let checked;
     try { checked = await checkMotionGraphic({ file, reply, pick, shot, groups, spoken, dir: folder, caption, deps }); }
     catch (e) { checked = { ok: false, defects: [`the check failed: ${String(e.message).split("\n")[0]}`] }; }
-    if (!checked.ok) { defects = checked.defects; later(defects.join("; ")); continue; }
+    if (!checked.ok) { defects = checked.defects; record("check", defects, { seen: checked.seen, motion: checked.motion }); later(defects.join("; ")); continue; }
+    record("pass", [], { seen: checked.seen, motion: checked.motion });
     return { ...shot, file, video: true, move: "none", motion: "none", kind: "graphic", action: pick.action || "", source: MOTION_SOURCE,
       graphic: { ok: true, check: "pass", version: MOTION_VERSION, idea: reply.idea, visibleText: reply.visibleText, numbers: reply.numbers, project: path.join(folder, "project"), seen: checked.seen, motion: { mean: r3(checked.motion.mean), movingShare: r3(checked.motion.movingShare) }, attempts: attempt } };
   }
