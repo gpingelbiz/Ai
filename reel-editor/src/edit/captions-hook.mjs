@@ -23,7 +23,7 @@ import { writeReview } from "../review.mjs";
  * canvas, and the caption height. Also writes review.txt. Zooms start empty here; they are planned once cards and
  * B-roll are known.
  */
-export async function captionsHookStep({ cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir }) {
+export async function captionsHookStep({ speakerFollowed = false, cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir }) {
   // 4. Captions, hook, zooms
   // The caption lines are the timing backbone for everything (cards, stills, punch-ins, callouts, chapters, the
   // srt), so they are always built; whether they show on screen is captions.enabled.
@@ -84,7 +84,7 @@ export async function captionsHookStep({ cleanMeta, cleanScenes, cleanWords, cut
     const det = await svc.detectFaces(videoSrc, Array.from({ length: 12 }, (_, i) => r3(Math.min(duration - 0.05, 0.5 + (i * duration) / 12))));
     face = faceBox(det);
     people = peopleFrom(det);
-    if (people.length >= 2) {
+    if (people.length >= 2 && !speakerFollowed) {
       // Two or more people in the shot: fit all of them, and aim the camera at whoever talks.
       const g = groupFraming(people, { max: preset.framing.max ?? 1.3, eyeLine: preset.framing.eyeLine ?? 0.42 });
       framing = { scale: g.scale, origin: g.origin, shift: g.shift, multi: true, people };

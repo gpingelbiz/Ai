@@ -67,6 +67,8 @@ import { prepareAudio, audioExtrasStep } from "./edit/audio-extras.mjs";
 import { setupEdit } from "./edit/setup.mjs";
 import { layoutStep } from "./edit/layout.mjs";
 import { finishEdit } from "./edit/finish.mjs";
+import { speakerFollowStep } from "./edit/speaker-follow.mjs";
+import { scanFaces, reframeClip } from "./speakers.mjs";
 export { prepareAudio };
 
 /**
@@ -82,7 +84,7 @@ export const EDIT_SERVICES = Object.freeze({
   detectMirrored, detectFaces, makeCutout, makeCutoutBroll, makePopoutSlams, makePremise, makeTimeLabels, makeStructure,
   makeProGraphics, makeGraphics, makeEvidence, restyleBold, restyleGlow, composeProject, renderProject,
   scoreCoverFrames, makeCover, makeFrameCover,
-  chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline, whisperCpp: whisperCppWords,
+  chooseMoods, measureProLoudness, measureSfxFile, run, eleven, voicestudio, speakerTimeline, scanFaces, reframeClip, whisperCpp: whisperCppWords,
   hearWindows,
 });
 
@@ -102,6 +104,7 @@ export const EDIT_STEPS = Object.freeze({
   cutPlan: cutPlanStep,
   earCheck: earCheckStep,
   cleanFootage: cleanFootageStep,
+  speakerFollow: speakerFollowStep,
   captionsHook: captionsHookStep,
   cards: cardsStep,
   broll: brollStep,
@@ -137,15 +140,19 @@ export async function runEdit(input, opts = {}, deps = {}) {
   // 3. Clean footage
   let { cleanMeta, cleanWords, duration, mirrored, videoSrc } = await step.cleanFootage({ cuts, cutsOn, early, input, meta, opts, preset, sourceScenes, svc, words, workDir });
 
+  // 3b. Speaker follow: a wide two-person shot becomes a portrait source that follows whoever talks.
+  let speakerFollowed = false, speakerSplits = [];
+  ({ cleanMeta, speakerFollowed, speakerSplits, videoSrc } = await step.speakerFollow({ cleanMeta, cleanWords, duration, opts, preset, svc, videoSrc, workDir }));
+
   // 4. Captions and hook
-  let { behindHead, behindPlan, canvas0, captionTop, cta, detection, face, framing, hook, hookHead, premise, protectedPhrases, reframe, sameShape, sceneFaces, showCaptions, shownGroups, timeLabels, zoomedHead, zooms } = await step.captionsHook({ cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir });
+  let { behindHead, behindPlan, canvas0, captionTop, cta, detection, face, framing, hook, hookHead, premise, protectedPhrases, reframe, sameShape, sceneFaces, showCaptions, shownGroups, timeLabels, zoomedHead, zooms } = await step.captionsHook({ speakerFollowed, cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir });
 
   // 4b. Cards
   let { allCards, allGraphics, evidence, graphicsSchema, proGraphics, proOn, progress, sceneSchema, structure, tail, tightFrame, transientCards, vslPlan } = await step.cards({ behindHead, behindPlan, canvas0, captionTop, cleanScenes, cleanWords, cta, detection, dict, duration, face, framing, hook, opts, preset, sceneFaces, scriptPath, shownGroups, svc, videoSrc, words, workDir, zoomedHead });
   // 4c. B-roll
   let { broll } = await step.broll({ cleanScenes, cta, duration, evidence, hook, opts, preset, proGraphics, shownGroups, svc, tail, transientCards, videoSrc, workDir });
   // 4d. Layout
-  const layoutStepResult = await step.layout({ allCards, allGraphics, behindPlan, broll, canvas0, captionTop, cleanMeta, cleanScenes, cleanWords, detection, dict, duration, evidence, face, framing, graphicsSchema, hook, hookHead, premise, preset, proGraphics, proOn, progress, reframe, requestedCredits, sameShape, sceneFaces, showCaptions, shownGroups, structure, svc, tail, tightFrame, timeLabels, transientCards, videoSrc, workDir, zoomedHead, zooms });
+  const layoutStepResult = await step.layout({ speakerSplits, allCards, allGraphics, behindPlan, broll, canvas0, captionTop, cleanMeta, cleanScenes, cleanWords, detection, dict, duration, evidence, face, framing, graphicsSchema, hook, hookHead, premise, preset, proGraphics, proOn, progress, reframe, requestedCredits, sameShape, sceneFaces, showCaptions, shownGroups, structure, svc, tail, tightFrame, timeLabels, transientCards, videoSrc, workDir, zoomedHead, zooms });
   let { coldOpen, icons, lowerThird, motion, proCaptionSource, projectDir, slams } = layoutStepResult;
   ({ allCards, allGraphics, broll, premise, proGraphics, shownGroups, timeLabels, zooms } = layoutStepResult);
   // 5. Audio extras

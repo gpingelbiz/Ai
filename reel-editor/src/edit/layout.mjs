@@ -1,5 +1,6 @@
 import { PRO_MIN_CARDS, applyCaptionSwaps, attachProWordMarks, placeProGraphics, proCaptionBand, resolveProCollisions, seamCaptions } from "../pro.mjs";
 import { aimZooms } from "../group.mjs";
+import { quietZoomsDuring } from "./speaker-follow.mjs";
 import { boldEnabled } from "../bold.mjs";
 import { cardHeadTop, faceBox, headBoxFor, placeCredentialLowerThird, zoomDuring } from "../placement.mjs";
 import { credentialDimensions, scheduleCredits } from "../credentials.mjs";
@@ -25,7 +26,7 @@ import { timeLabelGeometry } from "../time-labels.mjs";
  * accents, frame-aware card and slam placement, the premise band, spoken icons, credential lower thirds and the
  * final pro caption and card placement. Not one of the nine named steps: it is where their results meet the frame.
  */
-export async function layoutStep({ allCards, allGraphics, behindPlan, broll, canvas0, captionTop, cleanMeta, cleanScenes, cleanWords, detection, dict, duration, evidence, face, framing, graphicsSchema, hook, hookHead, premise, preset, proGraphics, proOn, progress, reframe, requestedCredits, sameShape, sceneFaces, showCaptions, shownGroups, structure, svc, tail, tightFrame, timeLabels, transientCards, videoSrc, workDir, zoomedHead, zooms }) {
+export async function layoutStep({ speakerSplits = [], allCards, allGraphics, behindPlan, broll, canvas0, captionTop, cleanMeta, cleanScenes, cleanWords, detection, dict, duration, evidence, face, framing, graphicsSchema, hook, hookHead, premise, preset, proGraphics, proOn, progress, reframe, requestedCredits, sameShape, sceneFaces, showCaptions, shownGroups, structure, svc, tail, tightFrame, timeLabels, transientCards, videoSrc, workDir, zoomedHead, zooms }) {
   let speakerPlan = null;
   if (preset.zooms.enabled && !boldEnabled(preset, { preset: preset.name, canvas: canvas0 })) {
     // onKey uses transcript punctuation: caption grouping strips sentence-ending periods from the display text.
@@ -41,6 +42,12 @@ export async function layoutStep({ allCards, allGraphics, behindPlan, broll, can
       zooms = aimZooms(zooms, { people: framing.people, base: framing.scale, originX: ox, at: speakerPlan?.at });
       log(speakerPlan ? `speakers: ${speakerPlan.turns.length} turn${speakerPlan.turns.length === 1 ? "" : "s"}, ${zooms.filter((z) => z.who != null).length} of ${zooms.filter((z) => z.scale > 1).length} punch-ins and cuts aimed at the person talking` : "speakers: could not tell who talks, zooms aim at the middle of the group");
     }
+  }
+  if (speakerSplits.length && zooms.length) {
+    const before = zooms.filter((z) => z.scale > 1).length;
+    zooms = quietZoomsDuring(zooms, speakerSplits);
+    const dropped = before - zooms.filter((z) => z.scale > 1).length;
+    if (dropped) log(`zooms: ${dropped} punch-in${dropped === 1 ? "" : "s"} dropped over the split screen`);
   }
   if (cleanScenes) zooms = sceneZooms(zooms, cleanScenes, cleanWords);
   if (requestedCredits.length && framing.multi && !speakerPlan) speakerPlan = await svc.speakerTimeline(videoSrc, cleanWords, { duration, people: framing.people });

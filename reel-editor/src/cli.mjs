@@ -155,6 +155,7 @@ Options (edit / batch)
   --no-cuts                keep every frame                --no-zooms      no magic zooms
   --no-captions            no captions                     --active-word   karaoke pop on the spoken word
   --words-per-line <n>     captions words per line (preset default 3)
+  --no-layout              keep a wide two-person shot as shot (no speaker follow / split screen)
   --canvas <c>             auto (default) | portrait | landscape | square | source
   --music <file>           music bed, normalized and trimmed to length   --music-volume <0-1>  default 0.10
   --music-dir <folder>     pick the bed from a folder of "<Mood> - Title - Artist.mp3" files by the mood of what
@@ -249,6 +250,7 @@ const EDIT_OPTIONS = {
   script: { type: "string" },
   engine: { type: "string" },
   "no-verify": { type: "boolean" },
+  "no-layout": { type: "boolean" },
   model: { type: "string" },
   language: { type: "string" },
   hook: { type: "string" },
