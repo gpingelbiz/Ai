@@ -22,3 +22,13 @@ test("AI label: a shot with no source on record (older plans) keeps the label", 
   assert.equal(aiLabel({ broll: [{ file: "broll/broll-1.png" }] }), true);
   assert.equal(aiLabel({ broll: [{ kind: "action", imageModel: "nano_banana_2.1", videoModel: "gen4.5" }] }), true);
 });
+
+test("AI label: a flat graphic drawn from code is not realistic AI video, so it never earns the label", () => {
+  const graphic = { source: "motion-graphic", kind: "graphic", file: "broll/motion-1-6/graphic.mp4", graphic: { ok: true } };
+  assert.equal(shotOrigin(graphic), "motion-graphic");
+  assert.equal(aiShot(graphic), false);
+  assert.equal(aiLabel({ broll: [graphic] }), false, "a reel whose only b-roll is graphics gets no label");
+  assert.equal(aiLabel({ broll: [graphic, { source: "pexels" }] }), false);
+  assert.equal(aiLabel({ broll: [graphic, { stillSource: "codex" }] }), true, "an AI picture beside it still earns the label");
+  assert.equal(aiLabel({ broll: [graphic], aiVoice: true }), true);
+});

@@ -1,0 +1,219 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MOTION_VERSION, MOTION_SOURCE, MOTION_LIMITS, MOTION_SCHEMA, SAMPLE_MOTION_REPLY, isMotionGraphic, spokenNumbers, inventedNumbers, staticGuard, motionGraphicPrompt, motionGraphicHTML, makeMotionGraphic } from "../src/broll-motion.mjs";
+import { zoneFor } from "../src/safe-zone.mjs";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "motion-tests-"));
+process.env.REEL_CACHE = root;
+process.env.REEL_BROLL_RECENT = path.join(root, "recent.json");
+after(() => fs.rmSync(root, { recursive: true, force: true }));
+const folder = () => fs.mkdtempSync(path.join(root, "case-"));
+const fail = () => { throw new Error("unexpected Runway or Higgsfield call"); };
+
+const groups = [
+  { start: 0, text: "a day at work" }, { start: 6, text: "my calendar was empty" }, { start: 9, text: "then I kept going" },
+].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+const pick = { line: 1, shows: "calendar", scene: "A month grid filling up.", kind: "graphic", action: "The days fill in.", need: "a calendar" };
+const shot = { line: 1, start: 6, duration: 2, text: groups[1].text, shows: pick.shows, scene: pick.scene };
+const goodOcr = { width: 1080, height: 1920, faces: [], lines: [{ text: "CALENDAR", confidence: 1, box: { x: 150 / 1080, y: 250 / 1920, w: 450 / 1080, h: 150 / 1920 }, spans: [] }] };
+const goodLook = JSON.stringify({ seen: "A calendar grid fills with gold squares under the word CALENDAR.", literal: true, pro: true, clipArt: false, childish: false, people: false, fakeUI: false, inventedNumbers: false, legible: true, insideSafeArea: true, moving: true, offBrand: false, defects: [], why: "clean" });
+
+function fixture(over = {}) {
+  const dir = folder(), calls = { codex: [], renders: 0, looks: [], ocr: 0, logs: [] };
+  const deps = {
+    logFn: (s) => calls.logs.push(s), env: { REEL_CACHE: dir },
+    hasCodex: () => true, codexPausedUntil: () => 0,
+    codexExec: async (prompt) => { calls.codex.push(prompt); return JSON.stringify(SAMPLE_MOTION_REPLY); },
+    renderComposition: async (_project, out) => { calls.renders++; fs.writeFileSync(out, "video"); },
+    runFn: async (cmd) => { if (cmd === "ffprobe") return { out: JSON.stringify({ streams: [{ width: 1080, height: 1920 }], format: { duration: "2.0" } }) }; throw new Error("no ffmpeg in tests"); },
+    measureGraphicMotion: async () => ({ mean: 1.8, movingShare: 0.85 }),
+    motionFrames: async (_file, times) => times.map((time, i) => ({ file: `frame-${i}.png`, time })),
+    ocrFrame: async () => { calls.ocr++; return goodOcr; },
+    motionContactSheet: async (_f, _d, { dir: where }) => { const sheet = path.join(where, "timeline-1.png"); fs.writeFileSync(sheet, "sheet"); return { sheet, sheets: [sheet] }; },
+    claudeLook: async (prompt) => { calls.looks.push(prompt); return goodLook; },
+    hasRunway: fail, makeClip: fail, animateStill: fail, makeRunwayBroll: fail, higgsfield: fail,
+    ...over,
+  };
+  return { dir, calls, deps, args: { pick, shot, groups, dir, settings: { motionGraphics: true }, style: {}, caption: { top: 0.626 }, deps } };
+}
+
+test("the number reader matches spelled out and digit forms of the same figure", () => {
+  const said = spokenNumbers("it was ten thousand dollars, a $10K month, then 10,000 again and fifty percent");
+  assert.ok(said.has(10000)); assert.ok(said.has(50));
+  assert.equal(spokenNumbers("no figures here, only words").size, 0);
+  assert.equal(inventedNumbers(["$10K"], "a $10K month").length, 0);
+  assert.equal(inventedNumbers(["$50K"], "a $10K month").length, 1);
+  assert.equal(inventedNumbers(["10,000"], "ten thousand a month").length, 0);
+  assert.equal(inventedNumbers(["ten thousand"], "a 10K month").length, 0);
+  assert.equal(inventedNumbers(["lost 3 deals and 12%"], "lost 3 deals").length, 1);
+});
+
+test("the static guard passes the known good reply and catches every banned item", () => {
+  const ctx = { spoken: "my calendar was empty", lineText: "my calendar was empty" };
+  assert.deepEqual(staticGuard(SAMPLE_MOTION_REPLY, ctx), []);
+  const bad = (field, extra, pattern) => {
+    const problems = staticGuard({ ...SAMPLE_MOTION_REPLY, [field]: `${SAMPLE_MOTION_REPLY[field]}\n${extra}` }, ctx);
+    assert.ok(problems.length > 0 && (!pattern || problems.some((p) => pattern.test(p))), `${extra} -> ${JSON.stringify(problems)}`);
+  };
+  for (const extra of ["a { background: url(x.png) }", "@import 'x.css';", "@font-face { font-family: X }", "a { color: #ff00ff }", "a { color: #fff }", "a { color: rgb(1,2,3) }", "a { color: hsl(1,2%,3%) }", "a { color: white }", "a { box-shadow: 0 0 9px #C8A24B }"]) bad("css", extra);
+  for (const extra of ['<img src="x">', "<video></video>", "<audio></audio>", "<iframe></iframe>", "<link rel=x>", "<script>1</script>", "<object></object>", "<embed>", "<a href=\"https://x.test\">x</a>", "<div>EXTRA</div>"]) bad("markup", extra);
+  for (const extra of ["fetch('x')", "new XMLHttpRequest()", "new WebSocket('x')", "import('x')", "new Worker('x')", "Math.random()", "new Date()", "performance.now()", "requestAnimationFrame(draw)", "setTimeout(draw, 1)", "setInterval(draw, 1)", "const u = 'https://x.test'", "const u = '//cdn.x.test/a.js'", "const rand = 1", "el.getBoundingClientRect()", "ctx.shadowBlur = 20", "eval('1')"]) bad("script", extra);
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, script: "const x = 1;" }, ctx).some((p) => /draw/.test(p)), "a missing draw function");
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, css: `${SAMPLE_MOTION_REPLY.css}\n/*${"x".repeat(MOTION_LIMITS.maxHtmlBytes)}*/` }, ctx).some((p) => /bytes/.test(p)), "over 60 KB");
+  // Brand colours are fine, with or without alpha; the style's own palette replaces them.
+  assert.deepEqual(staticGuard({ ...SAMPLE_MOTION_REPLY, css: `${SAMPLE_MOTION_REPLY.css}\n#title{border-color:#C8A24B80;color:#f5f1e8}` }, ctx), []);
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, css: `${SAMPLE_MOTION_REPLY.css}\n#title{color:#C8A24B}` }, { ...ctx, colors: { bg: "#111111", text: "#EEEEEE", accent: "#FF0000" } }).length > 0);
+});
+
+test("the static guard holds the words and numbers to what was said", () => {
+  const ctx = { spoken: "my calendar was empty", lineText: "my calendar was empty" };
+  const withText = (visibleText, markup, numbers = []) => staticGuard({ ...SAMPLE_MOTION_REPLY, visibleText, numbers, markup }, ctx);
+  assert.ok(withText(["CALENDAR", "FULL"], '<div id="title">CALENDAR FULL</div>').some((p) => /"full" is not spoken/.test(p)));
+  assert.ok(withText(["MY", "CALENDAR", "WAS", "EMPTY", "NOW"], "<div>x</div>").some((p) => /5 words/.test(p)));
+  assert.ok(withText(["CALENDAR"], '<div id="title">CALENDAR</div><div>WAS</div>').some((p) => /does not list it/.test(p)));
+  assert.ok(withText(["CALENDAR"], '<div id="title">CALENDAR</div>', ["$50K"]).some((p) => /invented number \$50K/.test(p)));
+  assert.ok(withText(["50K"], "<div>50K</div>").some((p) => /invented number 50K/.test(p)));
+  assert.deepEqual(staticGuard({ ...SAMPLE_MOTION_REPLY, visibleText: ["$10K"], numbers: ["$10K"], markup: "<div>$10K</div>" }, { spoken: "a ten thousand dollar month", lineText: "a ten thousand dollar month" }).filter((p) => /invented/.test(p)), [], "a spoken number may be written as digits");
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, css: "" }, ctx).length > 0);
+  assert.ok(staticGuard({ ...SAMPLE_MOTION_REPLY, visibleText: "CALENDAR" }, ctx).length > 0);
+});
+
+test("the prompt carries the brand rules and the retry list", () => {
+  const p = motionGraphicPrompt({ pick, shot, spoken: "my calendar was empty", lineText: "my calendar was empty", duration: 2, defects: ["it is frozen"] });
+  for (const s of ["#0B0B0D", "#C8A24B", "#F5F1E8", "draw(t)", "Anton", "Inter", "my calendar was empty", "x 150 to 900", "y 200 to 1150", "Reply with JSON only"]) assert.ok(p.includes(s), s);
+  assert.ok(p.includes("Your previous graphic failed these checks: it is frozen. Fix every one."));
+  assert.ok(!/Your previous graphic failed/.test(motionGraphicPrompt({ pick, shot, spoken: "x", lineText: "x", duration: 2 })));
+  assert.deepEqual(MOTION_SCHEMA.required.sort(), ["css", "idea", "markup", "numbers", "script", "visibleText"]);
+  assert.equal(MOTION_SCHEMA.properties.visibleText.maxItems, 4);
+});
+
+test("the wrapper page has local fonts, the paused timeline and nothing from the network", () => {
+  const html = motionGraphicHTML(SAMPLE_MOTION_REPLY, { duration: 2 });
+  assert.ok(!/https?:|\/\/fonts|@import/.test(html));
+  for (const s of ["assets/fonts/Anton-Regular.ttf", "assets/fonts/Inter.ttf", "assets/vendor/gsap.min.js", "window.__timelines", "paused: true", 'data-composition-id="motion"', 'data-duration="2"', 'data-fps="30"', "--obsidian:#0B0B0D", "--gold:#C8A24B", "--bone:#F5F1E8", "const rand", "document.fonts.ready", "draw(0)"]) assert.ok(html.includes(s), s);
+  const zone = zoneFor(1080, 1920);
+  assert.equal(zone.left, 150);
+});
+
+test("a graphic that passes every check comes back in the stock shot shape and never calls Runway", async () => {
+  const f = fixture();
+  const out = await makeMotionGraphic(f.args);
+  assert.ok(out);
+  assert.equal(out.source, MOTION_SOURCE); assert.equal(out.video, true); assert.equal(out.move, "none"); assert.equal(out.motion, "none");
+  assert.equal(out.kind, "graphic"); assert.equal(out.action, "The days fill in."); assert.equal(out.start, 6); assert.equal(out.duration, 2);
+  assert.match(out.file, /motion-1-6[\\/]graphic\.mp4$/); assert.ok(fs.existsSync(out.file));
+  assert.equal(out.moves, undefined, "no moves: the clip bank refuses it"); assert.equal(out.licence, undefined); assert.equal(out.stillSource, undefined);
+  assert.deepEqual({ ok: out.graphic.ok, check: out.graphic.check, version: out.graphic.version, attempts: out.graphic.attempts }, { ok: true, check: "pass", version: MOTION_VERSION, attempts: 1 });
+  assert.deepEqual(out.graphic.visibleText, ["CALENDAR"]);
+  assert.deepEqual(out.graphic.motion, { mean: 1.8, movingShare: 0.85 });
+  assert.ok(out.graphic.seen.includes("calendar"));
+  assert.equal(isMotionGraphic(out), true);
+  assert.equal(isMotionGraphic({ ...out, graphic: { ...out.graphic, check: "fail" } }), false);
+  assert.equal(isMotionGraphic({ ...out, graphic: { ...out.graphic, version: "old" } }), false);
+  assert.equal(isMotionGraphic({ ...out, file: out.file.replace(/\.mp4$/, ".png") }), false);
+  assert.equal(isMotionGraphic({ ...out, source: "pexels" }), false);
+  assert.equal(isMotionGraphic({}), false);
+  const folder = path.dirname(out.file), verdict = JSON.parse(fs.readFileSync(path.join(folder, "verdict.json"), "utf8"));
+  assert.equal(verdict.ok, true); assert.ok(fs.existsSync(path.join(folder, "reply.json"))); assert.ok(fs.existsSync(path.join(folder, "project", "index.html")));
+  assert.equal(f.calls.codex.length, 1); assert.equal(f.calls.renders, 1); assert.equal(f.calls.ocr, MOTION_LIMITS.frames); assert.equal(f.calls.looks.length, 1);
+  assert.ok(!f.calls.logs.some((l) => / [-–—] /.test(l)), "log lines use no dashes as punctuation");
+});
+
+test("an invented number fails the static guard twice, returns null and never renders", async () => {
+  const f = fixture({ codexExec: async (prompt) => { f.calls.codex.push(prompt); return JSON.stringify({ ...SAMPLE_MOTION_REPLY, numbers: ["$50K"] }); } });
+  assert.equal(await makeMotionGraphic(f.args), null);
+  assert.equal(f.calls.codex.length, 2); assert.equal(f.calls.renders, 0); assert.equal(f.calls.looks.length, 0);
+  assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*invented number \$50K/);
+  assert.ok(f.calls.logs.some((l) => /motion graphic retry: .*invented number/.test(l)));
+  assert.ok(f.calls.logs.some((l) => /motion graphic rejected: .*invented number/.test(l)));
+});
+
+test("a number the picture text reader finds on the last frame is rejected, a count up on earlier frames is allowed", async () => {
+  const counting = { ...SAMPLE_MOTION_REPLY, visibleText: ["10K"], numbers: ["10K"], markup: '<div id="title">10K</div><canvas id="c" width="1080" height="1920"></canvas>' };
+  const said = [{ start: 6, text: "a ten thousand dollar month" }].map((g) => ({ ...g, words: g.text.split(" ").map((text, i) => ({ text, start: g.start + i * 0.4, end: g.start + i * 0.4 + 0.4 })) }));
+  const text = (t) => ({ ...goodOcr, lines: [{ ...goodOcr.lines[0], text: t }] });
+  const run = async (finalText) => {
+    let frame = 0;
+    const f = fixture({ codexExec: async () => JSON.stringify(counting), ocrFrame: async () => text(++frame % MOTION_LIMITS.frames === 0 ? finalText : `${frame * 1200}`) });
+    const result = await makeMotionGraphic({ ...f.args, groups: said, pick: { ...pick, line: 0 }, shot: { ...shot, line: 0, start: 6, text: said[0].text } });
+    return { result, f };
+  };
+  const good = await run("10,000");
+  assert.ok(good.result, JSON.stringify(good.f.calls.logs));
+  const wrong = await run("9,000");
+  assert.equal(wrong.result, null);
+  assert.ok(wrong.f.calls.logs.some((l) => /the number 9,000 on screen at .*is not what he said/.test(l)));
+  const none = fixture({ ocrFrame: async () => text("12") });
+  assert.equal(await makeMotionGraphic(none.args), null, "digits where he said no number");
+});
+
+test("faces, text outside the safe area, unspoken words and a missing text reader are rejected", async () => {
+  const cases = {
+    face: { ...goodOcr, faces: [{ confidence: 0.9, box: { x: 0.4, y: 0.4, w: 0.2, h: 0.1 } }] },
+    right: { ...goodOcr, lines: [{ ...goodOcr.lines[0], box: { x: 700 / 1080, y: 900 / 1920, w: 330 / 1080, h: 100 / 1920 } }] },
+    caption: { ...goodOcr, lines: [{ ...goodOcr.lines[0], box: { x: 150 / 1080, y: 1300 / 1920, w: 400 / 1080, h: 100 / 1920 } }] },
+    word: { ...goodOcr, lines: [{ ...goodOcr.lines[0], text: "SUNRISE" }] },
+  };
+  for (const [name, ocr] of Object.entries(cases)) {
+    const f = fixture({ ocrFrame: async () => ocr });
+    assert.equal(await makeMotionGraphic(f.args), null, name);
+  }
+  const missing = fixture({ ocrFrame: async () => null });
+  assert.equal(await makeMotionGraphic(missing.args), null, "no reader means no graphic");
+  assert.ok(missing.calls.logs.some((l) => /text reader is not available/.test(l)));
+});
+
+test("frozen or mostly still motion is rejected", async () => {
+  for (const motion of [{ mean: 0.1, movingShare: 0.9 }, { mean: 2, movingShare: 0.1 }]) {
+    const f = fixture({ measureGraphicMotion: async () => motion });
+    assert.equal(await makeMotionGraphic(f.args), null);
+    assert.ok(f.calls.logs.some((l) => /frozen|mostly still/.test(l)));
+    assert.equal(f.calls.looks.length, 0, "no point asking Claude about a frozen graphic");
+  }
+});
+
+test("a wrong size or short video is rejected", async () => {
+  const f = fixture({ runFn: async () => ({ out: JSON.stringify({ streams: [{ width: 720, height: 1280 }], format: { duration: "1.2" } }) }) });
+  assert.equal(await makeMotionGraphic(f.args), null);
+  assert.ok(f.calls.logs.some((l) => /1280/.test(l)));
+});
+
+test("a Claude no sends one retry with the defect list and a second no returns null", async () => {
+  const no = JSON.stringify({ ...JSON.parse(goodLook), clipArt: true, defects: ["looks like clip art"] });
+  const f = fixture({ claudeLook: async (prompt) => { f.calls.looks.push(prompt); return no; } });
+  assert.equal(await makeMotionGraphic(f.args), null);
+  assert.equal(f.calls.codex.length, 2); assert.equal(f.calls.renders, 2); assert.equal(f.calls.looks.length, 2);
+  assert.ok(!/Your previous graphic failed/.test(f.calls.codex[0]));
+  assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*clipArt.*looks like clip art/);
+  assert.ok(f.calls.logs.some((l) => /motion graphic retry:/.test(l)) && f.calls.logs.some((l) => /motion graphic rejected:/.test(l)));
+  // The second try may pass.
+  let asked = 0;
+  const g = fixture({ claudeLook: async () => (++asked === 1 ? no : goodLook) });
+  const out = await makeMotionGraphic(g.args);
+  assert.equal(out.graphic.attempts, 2);
+  // A reply that is not JSON gets one fresh ask before it counts.
+  let tries = 0;
+  const h = fixture({ claudeLook: async () => (++tries === 1 ? "I cannot say" : goodLook) });
+  assert.ok(await makeMotionGraphic(h.args)); assert.equal(tries, 2);
+});
+
+test("the flag off, Codex missing or Codex paused returns null without a Codex call", async () => {
+  const off = fixture();
+  for (const settings of [{}, { motionGraphics: false }]) assert.equal(await makeMotionGraphic({ ...off.args, settings }), null);
+  const missing = fixture({ hasCodex: () => false }), paused = fixture({ codexPausedUntil: () => Date.now() + 60000 });
+  assert.equal(await makeMotionGraphic(missing.args), null); assert.equal(await makeMotionGraphic(paused.args), null);
+  for (const f of [off, missing, paused]) { assert.equal(f.calls.codex.length, 0); assert.equal(f.calls.renders, 0); }
+});
+
+test("the render and Codex failures count as attempts and the stubs for paid engines are never called", async () => {
+  let n = 0;
+  const f = fixture({ renderComposition: async () => { n++; throw new Error("browser missing"); } });
+  assert.equal(await makeMotionGraphic(f.args), null);
+  assert.equal(n, 2);
+  assert.match(f.calls.codex[1], /the render failed: browser missing/);
+  const g = fixture({ codexExec: async () => "not json at all" });
+  assert.equal(await makeMotionGraphic(g.args), null);
+});

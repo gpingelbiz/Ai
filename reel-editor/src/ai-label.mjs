@@ -5,6 +5,8 @@
  * the label.
  */
 const REAL = new Set(["pixabay", "pexels", "wikimedia", "own"]);
+// Flat graphics rendered from code, like the graphic cards, are not realistic AI video, so they never earn the label.
+const NOT_AI = new Set(["motion-graphic"]);
 
 /** Where a B-roll shot's picture came from. A library clip carries the licence of the place it first came from. */
 export function shotOrigin(shot = {}) {
@@ -13,7 +15,10 @@ export function shotOrigin(shot = {}) {
   return shot.licence?.provider || shot.provider || null;
 }
 
-export const aiShot = (shot) => !REAL.has(String(shotOrigin(shot) || "").toLowerCase());
+export const aiShot = (shot) => {
+  const origin = String(shotOrigin(shot) || "").toLowerCase();
+  return !REAL.has(origin) && !NOT_AI.has(origin);
+};
 
 /** Whether a reel's plan.json earns Instagram's AI label. */
 export function aiLabel(plan = {}) {
