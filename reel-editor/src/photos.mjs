@@ -148,22 +148,52 @@ export function readLedger(file) {
   try { return readJSON(file); } catch { return {}; }
 }
 
-/** Record photos as spent: {key: {file, post, date, moment}}. A spent photo is never offered again. */
+/**
+ * Record photos as spent: {key: {file, post, date, moment}}. A spent photo is never offered again. A photo that came
+ * from Apple Photos is also recorded as apple:<UUID>, so a re-export with different bytes is still the same photo.
+ */
 export function markUsed(file, photos, { post, date }) {
   const ledger = readLedger(file);
-  for (const p of photos) ledger[p.key] = { file: p.file, post, date, moment: p.moment || null };
+  for (const p of photos) {
+    const entry = { file: p.file, post, date, moment: p.moment || null };
+    if (p.key) ledger[p.key] = entry;
+    if (p.appleUuid) ledger[`apple:${p.appleUuid}`] = entry;
+  }
   writeJSON(file, ledger);
   return ledger;
+}
+
+/** The Apple Photos state file (.studio/apple-photos.json): {version, items: {<UUID>: {file, moment, date, status, ...}}}. */
+export function readAppleMap(file) {
+  const raw = file ? readLedger(file) : {};
+  return { version: 1, ...raw, items: raw.items && typeof raw.items === "object" ? raw.items : {} };
+}
+
+/** What the ledger already holds from Apple Photos: the photo UUIDs and the Photos moments (ZMOMENT) spent. */
+export function appleLedger(ledger = {}) {
+  const uuids = new Set(), moments = new Set();
+  for (const [key, u] of Object.entries(ledger)) {
+    if (key.startsWith("apple:")) uuids.add(key.slice(6));
+    if (typeof u?.moment === "string" && u.moment.startsWith("apple:")) moments.add(u.moment.slice(6));
+  }
+  return { uuids, moments };
 }
 
 /* ---------- the pool ---------- */
 
 /**
- * Every photo in `dir` with its check, from the cache when the file has not changed (`.studio/photo-checks.json`).
- * Returns {all, usable, used, skipped}: usable = fit to post and never used, best first.
+ * Every photo in `dirOrDirs` (a folder, or a list of folders) with its check, from the cache when the file has not
+ * changed (`.studio/photo-checks.json`). `appleFile` is the Apple Photos state file: a photo that matches one of its
+ * items carries `appleUuid`, its moment is the Photos moment, and it counts as used when the ledger holds
+ * `apple:<UUID>` even if the file's bytes changed. Returns {all, usable, used, skipped}: usable = fit to post and
+ * never used, best first.
  */
-export async function photoPool(dir, { checksFile, ledgerFile, detect = detectPhotos, rules = PHOTO_RULES } = {}) {
-  const files = listPhotos(dir);
+export async function photoPool(dirOrDirs, { checksFile, ledgerFile, appleFile, detect = detectPhotos, rules = PHOTO_RULES } = {}) {
+  const dirs = Array.isArray(dirOrDirs) ? dirOrDirs : [dirOrDirs];
+  const seen = new Set();
+  const files = [];
+  for (const dir of dirs) for (const f of listPhotos(dir)) if (!seen.has(f.file)) { seen.add(f.file); files.push(f); }
+  files.sort((a, b) => a.rel.localeCompare(b.rel, undefined, { numeric: true }));
   const cache = checksFile ? readLedger(checksFile) : {};
   const fresh = files.filter((f) => { const c = cache[f.file]; return !c || c.size !== f.size || c.mtimeMs !== f.mtimeMs; });
   if (fresh.length) {
@@ -180,12 +210,17 @@ export async function photoPool(dir, { checksFile, ledgerFile, detect = detectPh
   for (const k of Object.keys(cache)) if (!live.has(k)) delete cache[k];
   if (checksFile && fresh.length) writeJSON(checksFile, cache);
   const ledger = ledgerFile ? readLedger(ledgerFile) : {};
+  const apple = readAppleMap(appleFile).items;
+  const byAppleFile = new Map(Object.entries(apple).filter(([, it]) => it?.file && it.status !== "pruned").map(([uuid, it]) => [it.file, { uuid, moment: it.moment }]));
   const all = files.map((f) => {
     const c = cache[f.file];
     const report = { ...(c?.report || {}), file: f.file, key: c?.key };
-    return { ...report, rel: f.rel, key: c?.key, moment: momentOf({ ...report, key: c?.key }), score: photoScore(report), why: badShot(report, rules), used: !!(c?.key && ledger[c.key]) };
+    const fromApple = byAppleFile.get(path.basename(f.file));
+    const moment = fromApple?.moment ? `apple:${fromApple.moment}` : momentOf({ ...report, key: c?.key });
+    const used = !!((c?.key && ledger[c.key]) || (fromApple && ledger[`apple:${fromApple.uuid}`]));
+    return { ...report, rel: f.rel, key: c?.key, ...(fromApple ? { appleUuid: fromApple.uuid } : {}), moment, score: photoScore(report), why: badShot(report, rules), used };
   });
-  const usedMoments = new Set(Object.values(ledger).map((u) => u.moment).filter((m) => m && m.startsWith("t:")));
+  const usedMoments = new Set(Object.values(ledger).map((u) => u.moment).filter((m) => m && (m.startsWith("t:") || m.startsWith("apple:"))));
   const usable = all.filter((p) => !p.why && !p.used && p.key).sort((a, b) => b.score - a.score || a.rel.localeCompare(b.rel));
   // A moment already on an earlier post comes last: same day, same outfit, same place.
   usable.sort((a, b) => (usedMoments.has(a.moment) ? 1 : 0) - (usedMoments.has(b.moment) ? 1 : 0));

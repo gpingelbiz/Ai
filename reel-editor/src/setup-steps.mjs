@@ -5,7 +5,7 @@ import readline from "node:readline";
 import { ReadStream, WriteStream } from "node:tty";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { initStudio, withDefaults, parseTime, hhmm, studioPaths, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
+import { initStudio, withDefaults, parseTime, hhmm, studioPaths, effectiveSlots, NETWORKS, AUTO_POST_MODES } from "./content-studio.mjs";
 import { guideReady } from "./client-status.mjs";
 import { renderBrandPrompt, kitBrandPaths, PLAIN_CHOICE } from "./brand-prompt.mjs";
 import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
@@ -141,7 +141,7 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
     {
       id: "schedule", title: "Posting and photo times", optional: false, skip: false,
       async check(state) {
-        const answer = { posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost };
+        const answer = { posting: config().publish.mode, slots: effectiveSlots(config(), readGuide(studioRoot)), autoPost: config().autoPost };
         return state.steps.schedule?.status === "done" ? done(answer) : needs("Choose whether to keep posting off or turn it on.", { answer });
       },
       async run(state, answer) {
@@ -169,9 +169,11 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
           const times = slots.map((s) => parseTime(s.time)).map((t) => t.h * 60 + t.m).sort((a, b) => a - b);
           if (times.some((t, i) => i && t - times[i - 1] < 120)) return needs("Leave at least two hours between photo posts.");
           changes.slots = slots;
+          // Times the client chose (or cleared) replace the new kit starting times for good.
+          changes.slotsWhenGuideReady = [];
         }
         patch(changes);
-        return done({ posting: config().publish.mode, slots: config().slots, autoPost: config().autoPost });
+        return done({ posting: config().publish.mode, slots: effectiveSlots(config(), readGuide(studioRoot)), autoPost: config().autoPost });
       },
     },
     ...Object.keys(KEY_NAMES).map((service) => ({
@@ -272,7 +274,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
     reload();
     const current = config();
     const photos = expand(path.isAbsolute(current.photos) || current.photos.startsWith("~/") ? current.photos : path.join(studioRoot, current.photos), home);
-    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: current.slots, photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)) };
+    return { version: state.version, studioRoot, steps: steps.map(({ id, title, optional, skip, secret, prompt, plainChoice }) => ({ id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...(state.steps[id] || {}) })), posting: current.publish.mode, autoPost: current.autoPost, slots: effectiveSlots(current, readGuide(studioRoot)), photos, hosting: current.hosting, brandReady: guideReady(readGuide(studioRoot)) };
   };
   return {
     steps, stateFile, studioRoot, snapshot,

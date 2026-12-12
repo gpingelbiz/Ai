@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { resolveBrandTokens, upgradeBrandV1, derivedColors, contrast } from "./brandtokens.mjs";
 import { ensureDir, readJSON, writeJSON, PKG_ROOT } from "./util.mjs";
+import { guideReady } from "./client-status.mjs";
 
 /**
  * Content Studio: a client's one folder that makes and schedules their posts by itself. Never Greg's own setup (his
@@ -46,6 +47,9 @@ export function studioPaths(dir) {
     posts: path.join(state, "posts.jsonl"),
     used: path.join(state, "used-photos.json"),
     checks: path.join(state, "photo-checks.json"),
+    applePhotos: path.join(state, "apple-photos.json"),
+    appleSync: path.join(state, "apple-sync.json"),
+    appleDir: path.join(root, "Photos", "Apple Photos"),
     work: path.join(state, "work"),
     reels: path.join(state, "reels"),
     log: path.join(state, "studio.log"),
@@ -58,10 +62,17 @@ export const STUDIO_DEFAULTS = {
   client: "",
   timezone: "",
   photos: "Photos",
+  // Photos of the client from the Apple Photos app (read on the client's own Mac by the Reels Photos helper).
+  // person and album are Photos UUIDs, never row numbers: Photos renumbers those.
+  applePhotos: { enabled: false, person: "", personName: "", album: "", albumName: "", since: "", library: "", buffer: 30 },
+  // Photos that must never go on a post. Progress shots (shirtless, swimwear, before and after) are banned unless allowed here.
+  photoRules: { allowProgress: false },
   slots: [
     { time: "10:00", format: "carousel" },
     { time: "18:00", format: "static" },
   ],
+  // Slots a new kit starts with once its brand guide is filled in (see NEW_KIT_SLOTS). Empty: nothing is added.
+  slotsWhenGuideReady: [],
   daysAhead: 3,
   maxPerRun: 4,
   carouselSlides: [5, 8],
@@ -81,6 +92,9 @@ export const STUDIO_DEFAULTS = {
   cta: "",
   slideColors: {},
 };
+
+/** What a new kit posts each day once its brand guide is filled in, until the client picks other times or clears them. */
+export const NEW_KIT_SLOTS = [{ time: "10:00", format: "carousel" }, { time: "16:00", format: "static" }];
 
 export const FORMATS = ["carousel", "static"];
 export const HOSTING_ROUTES = ["tunnel", "drive", "dropbox"];
@@ -128,13 +142,24 @@ export function checkStudio(config, { publishing = true } = {}) {
   const out = [];
   if (!String(c.client || "").trim()) out.push("client is missing (the client's name)");
   if (c.timezone && !validZone(c.timezone)) out.push(`timezone "${c.timezone}" is not a time zone (like America/Chicago)`);
-  if (!Array.isArray(c.slots)) out.push("slots must be a list like [{\"time\":\"10:00\",\"format\":\"carousel\"}]");
-  else c.slots.forEach((s, i) => {
-    if (!parseTime(s?.time)) out.push(`slots[${i}].time "${s?.time}" is not a time of day (like 10:00 or 6:00 PM)`);
-    if (!FORMATS.includes(s?.format)) out.push(`slots[${i}].format is "carousel" or "static"`);
-  });
-  const times = (c.slots || []).map((s) => parseTime(s?.time)).filter(Boolean).map((t) => t.h * 60 + t.m).sort((a, b) => a - b);
-  for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < 120) out.push("two posting slots are less than 2 hours apart");
+  for (const key of ["slots", "slotsWhenGuideReady"]) {
+    if (!Array.isArray(c[key])) { out.push(`${key} must be a list like [{"time":"10:00","format":"carousel"}]`); continue; }
+    c[key].forEach((s, i) => {
+      if (!parseTime(s?.time)) out.push(`${key}[${i}].time "${s?.time}" is not a time of day (like 10:00 or 6:00 PM)`);
+      if (!FORMATS.includes(s?.format)) out.push(`${key}[${i}].format is "carousel" or "static"`);
+    });
+    const times = c[key].map((s) => parseTime(s?.time)).filter(Boolean).map((t) => t.h * 60 + t.m).sort((a, b) => a - b);
+    for (let i = 1; i < times.length; i++) if (times[i] - times[i - 1] < 120) out.push(`two ${key === "slots" ? "posting" : "new kit posting"} slots are less than 2 hours apart`);
+  }
+  const ap = c.applePhotos;
+  if (!ap || typeof ap !== "object" || Array.isArray(ap)) out.push("applePhotos is settings like {\"enabled\": false}");
+  else {
+    if (typeof ap.enabled !== "boolean") out.push("applePhotos.enabled is true or false");
+    if (ap.enabled === true && !String(ap.person || "").trim()) out.push("applePhotos.person is missing (run reel setup and open Your photos to choose who you are)");
+    if (ap.since && !/^\d{4}-\d{2}-\d{2}$/.test(String(ap.since))) out.push("applePhotos.since is empty or a date like 2024-01-31");
+    if (!(Number(ap.buffer) >= 5 && Number(ap.buffer) <= 100)) out.push("applePhotos.buffer is how many ready photos to keep, 5 to 100");
+  }
+  if (typeof c.photoRules?.allowProgress !== "boolean") out.push("photoRules.allowProgress is true or false (false never posts shirtless, swimwear or before and after photos)");
   if (!(Number(c.daysAhead) >= 0 && Number(c.daysAhead) <= 14)) out.push("daysAhead is a number of days, 0 (today only) to 14");
   const [lo, hi] = c.carouselSlides || [];
   if (!(lo >= 3 && hi <= 10 && lo <= hi)) out.push("carouselSlides is [least, most] between 3 and 10, like [5, 8]");
@@ -194,6 +219,26 @@ export function photosDir(config, paths) {
   return path.isAbsolute(p) ? p : path.join(paths.root, p);
 }
 
+/**
+ * Every folder the photo pool reads: the photo folder, plus the folder Apple Photos exports into when it is on.
+ * The Apple folder is dropped when it already sits inside the photo folder (the default), so no photo is listed twice.
+ */
+export function photoDirs(config, paths) {
+  const main = photosDir(config, paths);
+  const out = [main];
+  if (config.applePhotos?.enabled === true) {
+    const rel = path.relative(main, paths.appleDir);
+    if (rel.startsWith("..") || path.isAbsolute(rel)) out.push(paths.appleDir);
+  }
+  return out;
+}
+
+/** The posting slots in force: studio.json's own, or a new kit's starting slots once its brand guide is filled in. */
+export function effectiveSlots(config, guide) {
+  if (Array.isArray(config.slots) && config.slots.length) return config.slots;
+  return guideReady(guide) && Array.isArray(config.slotsWhenGuideReady) ? config.slotsWhenGuideReady : [];
+}
+
 /** Open-licensed fonts the editor ships (assets/fonts), used when a brand names one of them and brings no file. */
 export const BUNDLED_FONTS = Object.fromEntries([
   ["anton", "Anton-Regular.ttf"], ["inter", "Inter.ttf"], ["dm serif display", "DMSerifDisplay-Regular.ttf"],
@@ -234,7 +279,10 @@ export function loadStudio(dir, { publishing = true } = {}) {
   if (problems.length) throw new Error(`studio.json needs fixing:\n- ${problems.join("\n- ")}`);
   const brand = studioBrand(paths, config.slideColors);
   for (const d of [paths.state, paths.made, paths.publish, ...(config.reels.rawIntake === false ? [] : [paths.rawReels])]) ensureDir(d);
-  return { paths, config, brand: brand.raw, tokens: brand.tokens, voice: readText(paths.voice), guide: readText(paths.guide), photos: photosDir(config, paths) };
+  const guide = readText(paths.guide);
+  // studio.json keeps slots: []; a new kit's starting slots apply only while the guide is ready and the client has not chosen times.
+  config.slots = effectiveSlots(config, guide);
+  return { paths, config, brand: brand.raw, tokens: brand.tokens, voice: readText(paths.voice), guide, photos: photosDir(config, paths), photoDirs: photoDirs(config, paths) };
 }
 
 /* ---------- the post log: .studio/posts.jsonl, append-only, the latest line per id wins ---------- */
@@ -286,7 +334,7 @@ export function takeLock(paths, name = "run") {
 }
 
 /** A new studio folder: the subfolders, studio.json (kept when present) and the brand files copied from `brandFrom`. */
-export function initStudio(dir, { config = {}, brandFrom = null } = {}) {
+export function initStudio(dir, { config = {}, brandFrom = null, newKitSlots = NEW_KIT_SLOTS } = {}) {
   const paths = studioPaths(dir);
   for (const d of [paths.root, paths.publish, paths.made, paths.brand, paths.state]) ensureDir(d);
   if (brandFrom) {
@@ -311,7 +359,7 @@ export function initStudio(dir, { config = {}, brandFrom = null } = {}) {
   const existing = fs.existsSync(paths.config) ? readJSON(paths.config) : {};
   // Defaults at creation are separate from runtime defaults: old configs with no trial key keep normal reels.
   const defaults = structuredClone(STUDIO_DEFAULTS);
-  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; defaults.poster = { storyClip: true }; }
+  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; defaults.poster = { storyClip: true }; defaults.slotsWhenGuideReady = structuredClone(newKitSlots); }
   const next = merge(merge(defaults, existing), config);
   if (next.reels.rawIntake !== false) ensureDir(paths.rawReels);
   writeJSON(paths.config, { _how: "Your reels and posts settings. Edit and save; the next run uses them. Times are in timezone. Re-run the installer to change the Metricool brand or the image route.", ...next });
