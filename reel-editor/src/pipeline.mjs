@@ -142,7 +142,7 @@ export async function runEdit(input, opts = {}, deps = {}) {
 
   // 3b. Speaker follow: a wide two-person shot becomes a portrait source that follows whoever talks.
   let speakerFollowed = false, speakerSplits = [];
-  ({ cleanMeta, speakerFollowed, speakerSplits, videoSrc } = await step.speakerFollow({ cleanMeta, cleanWords, duration, opts, preset, svc, videoSrc, workDir }));
+  ({ cleanMeta, speakerFollowed, speakerSplits, videoSrc } = await step.speakerFollow({ cleanMeta, cleanWords, cuts, duration, input, opts, preset, svc, videoSrc, workDir }));
 
   // 4. Captions and hook
   let { behindHead, behindPlan, canvas0, captionTop, cta, detection, face, framing, hook, hookHead, premise, protectedPhrases, reframe, sameShape, sceneFaces, showCaptions, shownGroups, timeLabels, zoomedHead, zooms } = await step.captionsHook({ speakerFollowed, cleanMeta, cleanScenes, cleanWords, cuts, dict, duration, name, opts, preset, requestedCredits, review, svc, videoSrc, workDir });

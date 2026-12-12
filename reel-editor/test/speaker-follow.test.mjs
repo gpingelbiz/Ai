@@ -35,7 +35,9 @@ function setup(t, over = {}) {
     reframeClip: async (src, out) => { calls.reframe++; if (over.throws) throw new Error("ffmpeg exploded\nmore"); fs.writeFileSync(out, "p"); return { out, plan }; },
     probe: async () => portraitMeta,
   };
-  const args = { cleanMeta: over.meta || wide, cleanWords: words, duration: 60, opts: over.opts || {}, preset: { canvas: "auto", render: { fps: 30 }, ...(over.preset || {}) }, svc, videoSrc, workDir: dir };
+  const input = path.join(dir, "take.mp4");
+  fs.writeFileSync(input, "the original recording");
+  const args = { input, cuts: { segments: [{ start: 0, end: 60 }] }, cleanMeta: over.meta || wide, cleanWords: words, duration: 60, opts: over.opts || {}, preset: { canvas: "auto", render: { fps: 30 }, ...(over.preset || {}) }, svc, videoSrc, workDir: dir };
   return { args, calls, videoSrc, dir };
 }
 
@@ -65,6 +67,56 @@ test("a second run reuses the cache; --force rebuilds", async (t) => {
   assert.ok(lines.some((l) => /\(cached\)/.test(l)));
   await capture(() => speakerFollowStep({ ...args, opts: { force: true } }));
   assert.equal(calls.reframe, 2);
+});
+
+test("cache keys on content: clean.mp4 rewritten between runs still hits; a changed word or cut rebuilds", async (t) => {
+  const { args, calls, videoSrc } = setup(t);
+  await capture(() => speakerFollowStep(args));
+  fs.writeFileSync(videoSrc, "clean.mp4 written again with a new mtime");
+  fs.utimesSync(videoSrc, new Date(Date.now() + 5000), new Date(Date.now() + 5000));
+  await capture(() => speakerFollowStep(args));
+  assert.equal(calls.scan, 1); assert.equal(calls.reframe, 1);
+  const edited = words.map((w, i) => (i === 7 ? { ...w, text: "changed" } : w));
+  await capture(() => speakerFollowStep({ ...args, cleanWords: edited }));
+  assert.equal(calls.reframe, 2, "a changed word rebuilds");
+  const retimed = words.map((w, i) => (i === 7 ? { ...w, start: w.start + 0.1 } : w));
+  await capture(() => speakerFollowStep({ ...args, cleanWords: retimed }));
+  assert.equal(calls.reframe, 3, "a changed word time rebuilds");
+  await capture(() => speakerFollowStep({ ...args, cuts: { segments: [{ start: 0, end: 30 }, { start: 31, end: 60 }] } }));
+  assert.equal(calls.reframe, 4, "a changed cut rebuilds");
+  await capture(() => speakerFollowStep({ ...args, preset: { ...args.preset, render: { fps: 24 } } }));
+  assert.equal(calls.reframe, 5, "a changed layout setting rebuilds");
+  fs.appendFileSync(args.input, " edited");
+  await capture(() => speakerFollowStep(args));
+  assert.equal(calls.reframe, 6, "a changed source rebuilds");
+});
+
+test("skips worth knowing about say so; portrait sources and landscape canvases stay silent", async (t) => {
+  const one = setup(t, { scan: scan("silent") });
+  const a = await capture(() => speakerFollowStep(one.args));
+  assert.ok(a.lines.some((l) => /speaker framing: off \(one speaker/.test(l)), a.lines.join("|"));
+  const again = await capture(() => speakerFollowStep(one.args));
+  assert.ok(again.lines.some((l) => /speaker framing: off \(one speaker.*cached/.test(l)));
+  const none = setup(t, { scan: { frames: [] } });
+  assert.ok((await capture(() => speakerFollowStep(none.args))).lines.some((l) => /speaker framing: off \(no faces\)/.test(l)));
+  for (const over of [{ meta: portraitMeta }, { preset: { canvas: "landscape" } }, { opts: { noLayout: true } }]) {
+    const s = setup(t, over);
+    assert.deepEqual((await capture(() => speakerFollowStep(s.args))).lines, [], JSON.stringify(over));
+  }
+});
+
+test("the B-roll and Runway B-roll watcher routes go through runEdit with a canvas the step accepts", async () => {
+  const sh = fs.readFileSync(new URL("../scripts/watch-reel.sh", import.meta.url), "utf8");
+  assert.match(sh, /EDIT_CMD=edit\n/);
+  assert.match(sh, /reel "\$EDIT_CMD" "\$FILE"/);
+  assert.match(sh, /EDIT_CMD=stitch/);
+  assert.match(sh, /\n  broll\) flags\+=\(--broll-engine/);
+  assert.match(sh, /--preset pingel-runway/);
+  const { loadPreset } = await import("../src/presets.mjs");
+  for (const name of ["pingel-brand", "pingel-runway"]) assert.equal(loadPreset(name).canvas, "auto", name);
+  // The edit command hands the options straight to runEdit, where the step runs for every preset that is not landscape.
+  const cli = fs.readFileSync(new URL("../src/cli.mjs", import.meta.url), "utf8");
+  assert.match(cli, /\(deps\.runEdit \|\| runEdit\)\(positionals\[0\], editOpts\)/);
 });
 
 test("one talker and a second face that never speaks: not used (and the verdict is cached)", async (t) => {

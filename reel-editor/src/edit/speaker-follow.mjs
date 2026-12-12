@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { log, r3, readJSON, warn, writeJSON } from "../util.mjs";
+import { log, r3, readJSON, sha1, warn, writeJSON } from "../util.mjs";
 import { trackFaces, speakingFaces, describeLayout } from "../speakers.mjs";
 
 /**
@@ -14,7 +14,7 @@ import { trackFaces, speakingFaces, describeLayout } from "../speakers.mjs";
  * recording with no faces, `--no-layout`, stitched scenes. Any error warns and the edit carries on with the footage
  * it had. The verdict and the portrait are cached in the work dir; `--force` rebuilds them.
  */
-export async function speakerFollowStep({ cleanMeta, cleanWords, duration, opts, preset, svc, videoSrc, workDir }) {
+export async function speakerFollowStep({ cleanMeta, cleanWords, cuts, duration, input, opts, preset, svc, videoSrc, workDir }) {
   const same = { cleanMeta, speakerFollowed: false, speakerSplits: [], videoSrc };
   if (opts.layout === false || opts.noLayout || opts.scenes) return same;
   if (!(cleanMeta.width > cleanMeta.height * 1.05)) return same;
@@ -23,27 +23,34 @@ export async function speakerFollowStep({ cleanMeta, cleanWords, duration, opts,
   const dir = path.join(workDir, "speaker-follow");
   const portrait = path.join(dir, "source-portrait.mp4");
   const verdictPath = path.join(dir, "verdict.json");
+  // The cache keys on content, not on clean.mp4 (which is rewritten on every run): the original recording, the cut
+  // list, every word's text and time, and the layout settings.
   let stat;
-  try { stat = fs.statSync(videoSrc); } catch { return same; }
-  const key = { video: path.basename(videoSrc), size: stat.size, mtime: Math.round(stat.mtimeMs), duration: r3(duration), words: cleanWords.length };
+  try { stat = fs.statSync(input || videoSrc); } catch { return same; }
+  const key = {
+    v: 1, source: path.resolve(input || videoSrc), size: stat.size, mtime: Math.round(stat.mtimeMs), duration: r3(duration),
+    cuts: sha1(JSON.stringify(cuts?.segments || [])), words: sha1(JSON.stringify(cleanWords.map((w) => [w.text, r3(w.start), r3(w.end)]))),
+    layout: sha1(JSON.stringify({ fps: preset.render?.fps || 30, canvas: opts.canvas || preset.canvas })),
+  };
   try {
     let verdict;
     try { verdict = readJSON(verdictPath); } catch {}
     const cached = !opts.force && verdict && JSON.stringify(verdict.key) === JSON.stringify(key);
-    if (cached && !verdict.used) return same;
+    if (cached && !verdict.used) { log(`speaker framing: off (${verdict.why || "one speaker"}, cached)`); return same; }
     if (cached && fs.existsSync(portrait)) {
       log(`speaker framing: ${verdict.describe} (cached)`);
       return { cleanMeta: await svc.probe(portrait), speakerFollowed: true, speakerSplits: verdict.splits || [], videoSrc: portrait };
     }
     fs.mkdirSync(dir, { recursive: true });
-    const skip = () => { writeJSON(verdictPath, { key, used: false }); return same; };
+    const skip = (why) => { log(`speaker framing: off (${why})`); writeJSON(verdictPath, { key, used: false, why }); return same; };
     const scan = await svc.scanFaces(videoSrc, { from: 0, to: duration, step: 0.25 });
-    if (!scan?.frames?.length) return skip();
+    if (!scan?.frames?.length) return skip("no faces");
     const tracks = trackFaces(scan.frames);
+    if (!tracks.length) return skip("no faces");
     const { speakers } = speakingFaces(tracks, cleanWords, { duration });
-    if (speakers.length < 2) return skip();
+    if (speakers.length < 2) return skip(tracks.length < 2 ? "one speaker" : "one speaker, the other face never talks");
     const r = await svc.reframeClip(videoSrc, portrait, { words: cleanWords, meta: cleanMeta, fps: preset.render?.fps || 30, scan });
-    if (!r) return skip();
+    if (!r) return skip("no faces");
     const splits = r.plan.segments.filter((s) => s.mode === "split").map((s) => [s.start, s.end]);
     const describe = describeLayout(r.plan);
     log(`speaker framing: ${describe}`);
