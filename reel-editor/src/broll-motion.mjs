@@ -489,7 +489,7 @@ Reply JSON only: {"seen":"...","score":8,"polish":["..."],"literal":true,"clipAr
 
 // ---- the route ------------------------------------------------------------------------------------------------------
 
-/** One graphic for one pick, or null. Two Codex tries at most; the second is told what failed. */
+/** One graphic for one pick, or null. Three Codex tries by default (broll.motionTries); each retry is told what failed. */
 export async function makeMotionGraphic({ pick, shot, groups, dir, settings = {}, style = {}, caption = {}, deps = {} }) {
   if (settings.motionGraphics !== true) return null;
   const has = deps.hasCodex || hasCodex, paused = deps.codexPausedUntil || codexPausedUntil, exec = deps.codexExec || codexExec;
@@ -498,7 +498,8 @@ export async function makeMotionGraphic({ pick, shot, groups, dir, settings = {}
   const folder = ensureDir(path.join(dir, `motion-${pick.line}-${shot.start}`));
   const spoken = spokenInShot(shot, groups, { len: shot.duration }), lineText = shot.text || groups[pick.line]?.text || "";
   let defects = [];
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const tries = Math.max(1, Math.min(5, Number(settings.motionTries) || 3));
+  for (let attempt = 1; attempt <= tries; attempt++) {
     // Everything an attempt produced stays in attempt-N/, even when the static guard stops it, so a rejection can be read.
     const keep = ensureDir(path.join(folder, `attempt-${attempt}`));
     const record = (stage, list, extra = {}) => {
@@ -507,7 +508,7 @@ export async function makeMotionGraphic({ pick, shot, groups, dir, settings = {}
         for (const name of ["graphic.mp4", "verdict.json", "timeline-1.png"]) if (stage !== "guard" && stage !== "codex" && fs.existsSync(path.join(folder, name))) fs.copyFileSync(path.join(folder, name), path.join(keep, name));
       } catch {}
     };
-    const later = (why) => brollStep(pick, attempt === 1 ? `motion graphic retry: ${why}` : `motion graphic rejected: ${why}`, deps);
+    const later = (why) => brollStep(pick, attempt < tries ? `motion graphic retry: ${why}` : `motion graphic rejected: ${why}`, deps);
     let reply;
     try {
       const raw = await exec(motionGraphicPrompt({ pick, shot, spoken, lineText, duration: shot.duration, colors: style.colors, defects }), { cwd: folder, schema: MOTION_SCHEMA, timeoutMs: 600000, effort: "high", model: settings.motionModel || MOTION_MODEL });

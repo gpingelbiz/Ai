@@ -123,10 +123,10 @@ test("a graphic that passes every check comes back in the stock shot shape and n
   assert.ok(!f.calls.logs.some((l) => / [-–—] /.test(l)), "log lines use no dashes as punctuation");
 });
 
-test("an invented number fails the static guard twice, returns null and never renders", async () => {
+test("an invented number fails the static guard on every try (three by default), returns null and never renders", async () => {
   const f = fixture({ codexExec: async (prompt) => { f.calls.codex.push(prompt); return JSON.stringify({ ...SAMPLE_MOTION_REPLY, numbers: ["$50K"] }); } });
   assert.equal(await makeMotionGraphic(f.args), null);
-  assert.equal(f.calls.codex.length, 2); assert.equal(f.calls.renders, 0); assert.equal(f.calls.looks.length, 0);
+  assert.equal(f.calls.codex.length, 3); assert.equal(f.calls.renders, 0); assert.equal(f.calls.looks.length, 0);
   assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*invented number \$50K/);
   assert.ok(f.calls.logs.some((l) => /motion graphic retry: .*invented number/.test(l)));
   assert.ok(f.calls.logs.some((l) => /motion graphic rejected: .*invented number/.test(l)));
@@ -182,11 +182,11 @@ test("a wrong size or short video is rejected", async () => {
   assert.ok(f.calls.logs.some((l) => /1280/.test(l)));
 });
 
-test("a Claude no sends one retry with the defect list and a second no returns null", async () => {
+test("a Claude no sends a retry with the defect list and a no on the last try returns null", async () => {
   const no = JSON.stringify({ ...JSON.parse(goodLook), clipArt: true, defects: ["looks like clip art"] });
   const f = fixture({ claudeLook: async (prompt) => { f.calls.looks.push(prompt); return no; } });
   assert.equal(await makeMotionGraphic(f.args), null);
-  assert.equal(f.calls.codex.length, 2); assert.equal(f.calls.renders, 2); assert.equal(f.calls.looks.length, 2);
+  assert.equal(f.calls.codex.length, 3); assert.equal(f.calls.renders, 3); assert.equal(f.calls.looks.length, 3);
   assert.ok(!/Your previous graphic failed/.test(f.calls.codex[0]));
   assert.match(f.calls.codex[1], /Your previous graphic failed these checks: .*clipArt/);
   assert.ok(f.calls.logs.some((l) => /motion graphic retry:/.test(l)) && f.calls.logs.some((l) => /motion graphic rejected:/.test(l)));
@@ -213,7 +213,7 @@ test("the render and Codex failures count as attempts and the stubs for paid eng
   let n = 0;
   const f = fixture({ renderComposition: async () => { n++; throw new Error("browser missing"); } });
   assert.equal(await makeMotionGraphic(f.args), null);
-  assert.equal(n, 2);
+  assert.equal(n, 3);
   assert.match(f.calls.codex[1], /the render failed: browser missing/);
   const g = fixture({ codexExec: async () => "not json at all" });
   assert.equal(await makeMotionGraphic(g.args), null);
@@ -395,4 +395,10 @@ test("a ring of ticks read as letters is not an unspoken word, and a spoken 4 ne
   const noisy = ["4 CALLS SHORT", "2000", "07", "7", "OOOO"];
   assert.ok(await attempt([noisy, noisy, noisy, noisy, noisy, ["4 CALLS SHORT", "4:40", "OOC", "40", "0"]]), "mid frame noise and last frame fragments");
   assert.equal(await attempt([noisy, noisy, noisy, noisy, noisy, ["4 CALLS SHORT", "OOC"]]), null, "4:40 missing on the last frame");
+});
+
+test("broll.motionTries sets how many Codex tries a graphic gets", async () => {
+  const f = fixture({ codexExec: async (prompt) => { f.calls.codex.push(prompt); return JSON.stringify({ ...SAMPLE_MOTION_REPLY, numbers: ["$50K"] }); } });
+  assert.equal(await makeMotionGraphic({ ...f.args, settings: { ...f.args.settings, motionTries: 1 } }), null);
+  assert.equal(f.calls.codex.length, 1);
 });
