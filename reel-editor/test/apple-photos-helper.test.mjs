@@ -20,7 +20,7 @@ function fakeExec(calls) {
 test("the app source runs photos apple-job and holds no names or paths", () => {
   const src = helperSource();
   assert.match(src, /photos apple-job/);
-  assert.doesNotMatch(src, /\/Users\/|Content Studio|gregpingel/);
+  assert.doesNotMatch(src, /\/Users\/|\/home\/|Content Studio/);
   assert.match(src, /try[\s\S]*end try/);
   assert.match(src, /; true"/);
   assert.match(readFileSync(new URL("../src/apple-photos-helper.mjs", import.meta.url), "utf8"), /Privacy_AllFiles/);
