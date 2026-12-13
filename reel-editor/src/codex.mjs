@@ -104,7 +104,7 @@ export function stripOptionalNulls(value, schema) {
   return Object.fromEntries(Object.entries(value).filter(([k, v]) => !(v === null && !required.has(k))).map(([k, v]) => [k, stripOptionalNulls(v, schema.properties[k])]));
 }
 
-export async function codexExec(prompt, { cwd, schema, model: requestedModel, images = [], timeoutMs = 300000 } = {}) {
+export async function codexExec(prompt, { cwd, schema, model: requestedModel, images = [], timeoutMs = 300000, effort } = {}) {
   const paused = codexPausedUntil();
   if (paused) throw new CodexLimited(`Codex is paused after a rate limit until ${new Date(paused).toLocaleTimeString()}`);
   ensureDir(cwd);
@@ -120,6 +120,8 @@ export async function codexExec(prompt, { cwd, schema, model: requestedModel, im
     for (const model of models) {
       const args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "workspace-write", "--color", "never", "-C", cwd, "-o", last];
       if (model) args.push("-m", model);
+      // Optional reasoning effort for one call (the config default is low); callers that pass none are unchanged.
+      if (effort) args.push("-c", `model_reasoning_effort="${effort}"`);
       if (schemaFile) args.push("--output-schema", schemaFile);
       for (const image of images) args.push("--image", image);
       if (images.length) args.push("--");

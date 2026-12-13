@@ -9,6 +9,8 @@ import { conformStill, hasRunway } from "./runway.mjs";
 import { createStockSearch, makeStockClip } from "./broll-stock.mjs";
 import { findLibraryClip, reviewMovingClip, writeBrollCredits } from "./broll-library.mjs";
 import { extractBrollReference, finishBrollStill } from "./broll-finish.mjs";
+// broll-motion.mjs imports this file back, so these are only used inside functions, never at module top level.
+import { makeMotionGraphic, isMotionGraphic, inventedNumbers, MOTION_SOURCE } from "./broll-motion.mjs";
 
 export const PROMPT_VERSION = "literal-codex-v9";
 
@@ -220,6 +222,24 @@ function checkStillContent(pick, spoken) {
   return weapon ? `weapon stays on the speaker: ${weapon[0]}` : null;
 }
 
+const spokenWords = (s) => String(s || "").split(/\s+/).map(norm).filter(Boolean);
+
+/**
+ * A graphic pick draws what he says (a calendar, "$10K"), so it needs no matching noun in the scene: that rule splits
+ * "$10K" into "10" and "k" and would refuse every number. The words it shows must still be spoken in the shot, a
+ * number may be said in words, and the weapon and dark word safety check still applies.
+ */
+export function checkGraphicPick(pick, candidate, groups, { len = 2.4 } = {}) {
+  const shows = subjectWords(pick.shows, pick.scene);
+  if (!shows.length) return "shows missing";
+  if (!candidate) return "line is not a candidate";
+  const text = spokenInShot(candidate, groups, { len });
+  const spoken = new Set(spokenWords(text).flatMap((w) => [w, bare(w)]));
+  const missing = shows.find((w) => /\d/.test(w) ? inventedNumbers([w], text).length > 0 : !spoken.has(w) && !spoken.has(bare(w)));
+  if (missing) return `shows word not spoken: ${missing}`;
+  return checkStillContent(pick, shows.join(" "));
+}
+
 export function checkPick(pick, candidate, groups, { len = 2.4, stock = false } = {}) {
   if (!stock && (pick.anchor || pick.visibleSubject)) {
     const word = anchorWord(pick, candidate, groups);
@@ -228,7 +248,8 @@ export function checkPick(pick, candidate, groups, { len = 2.4, stock = false } 
     if (!String(pick.scene || "").trim()) return "scene missing";
     return checkStillContent(pick, word.text);
   }
-  const words = (s) => String(s || "").split(/\s+/).map(norm).filter(Boolean);
+  if (stock && pick.kind === "graphic") return checkGraphicPick(pick, candidate, groups, { len });
+  const words = spokenWords;
   const shows = subjectWords(pick.shows, pick.scene);
   if (!shows.length) return "shows missing";
   if (!candidate) return "line is not a candidate";
@@ -265,7 +286,7 @@ export function holdForSplit(shots = [], { duration, cta, busy = [], tail = 1, g
     return Math.min(until, next, card) - s.start;
   });
   // A generated clip (Runway) is only so long; a still can be held any length.
-  const want = (s) => (/\.mp4$/i.test(String(s.file || "")) ? Math.min(hold, clipSeconds, s.moves ? s.duration : Infinity) : hold);
+  const want = (s) => (/\.mp4$/i.test(String(s.file || "")) ? Math.min(hold, clipSeconds, s.moves || s.graphic ? s.duration : Infinity) : hold);
   const best = room.map((r, k) => ({ k, r })).filter(({ k, r }) => want(shots[k]) > shots[k].duration && r >= want(shots[k])).sort((a, b) => b.r - a.r || b.k - a.k)[0];
   if (!best) return shots;
   return shots.map((s, k) => (k === best.k ? { ...s, hold: true, baseDuration: s.duration, duration: r3(want(s)) } : s));
@@ -311,6 +332,14 @@ export const PICKS_SCHEMA = {
 };
 
 const legacyPickSchema = PICKS_SCHEMA.properties.picks.items;
+/** The same picks, where kind may also be "graphic" (a motion graphic for a line that names something concrete). */
+export const MOTION_PICKS_SCHEMA = {
+  ...PICKS_SCHEMA,
+  properties: { picks: { ...PICKS_SCHEMA.properties.picks, items: {
+    ...legacyPickSchema,
+    properties: { ...legacyPickSchema.properties, kind: { type: "string", enum: ["action", "ambient", "graphic"] } },
+  } } },
+};
 export const STILL_PICKS_SCHEMA = {
   ...PICKS_SCHEMA,
   properties: { picks: { ...PICKS_SCHEMA.properties.picks, items: {
@@ -356,10 +385,15 @@ export function codexStillInstructions({ style = "" } = {}) {
   ].join("\n");
 }
 
+/** Added to the picker's instructions only when motion graphics are on, so the flag off prompt is unchanged. */
+const GRAPHIC_PICKS_PARAGRAPH = `
+kind "graphic": a line that names something concrete you cannot film, such as a calendar filling up, a pipeline, a number he says out loud, a funnel or a checklist, may be a graphic pick. Set kind to "graphic", set shows to the exact spoken word or number as the caption writes it, and set stockQuery to an empty string and stockSynonyms to []. scene and action describe the flat shapes that would be drawn. Never make a mood line a graphic pick, never show a number he did not say, and keep every filmable moment as action or ambient.
+Actively prefer these graphic lines: a spoken number, time, date, percentage or count ("26 days away", "four calls short", "90% and 40%"), a scoreboard, a countdown, a calendar, a checklist, a funnel or any countable concrete thing. They read best as a graphic, so choose them before weak filmable moments, and use the full count of picks you are given.`;
+
 function legacyPicksPrompt(options) {
   const file = options.sourcesFirst ? "" : "broll-1.png";
   const instructions = options.sourcesFirst ? "Plan only. Do not draw images or use tools. Set file to an empty string; a still is drawn later only if footage is unavailable." : legacyStillInstructions(options);
-  return runwayPicksPrompt({ ...options, instructions: `${instructions}\nstockQuery: 2-4 plain search words that keep the spoken MEANING, subject plus its action or setting, such as skin cream applying (never bare cream), coconut falling, dog walking into house, desert highway driving or snake on branch. Never use a bare place or person name as shows. For Arizona or Albuquerque, anchor shows to exact spoken setting words such as driving or mountains and describe the implied real setting in scene and stockQuery (desert highway driving). For an ambient setting pick, action describes sustained visible setting movement, without a discrete event.\nstockSynonyms: 0 to 3 plain single words or short nouns naming the SAME subject in the SAME sense, for example gorilla -> ape, silverback. Never a broader category (dog -> pet, canine) or another sense (skin cream -> dessert). Use [] when none apply.`, reply: PICKS_REPLY.replace('"line":N,"shows"', `"file":${JSON.stringify(file)},"stockQuery":"snake on branch","stockSynonyms":["serpent"],"need":"a snake sliding along a branch","line":N,"shows"`) });
+  return runwayPicksPrompt({ ...options, instructions: `${instructions}\nstockQuery: 2-4 plain search words that keep the spoken MEANING, subject plus its action or setting, such as skin cream applying (never bare cream), coconut falling, dog walking into house, desert highway driving or snake on branch. Never use a bare place or person name as shows. For Arizona or Albuquerque, anchor shows to exact spoken setting words such as driving or mountains and describe the implied real setting in scene and stockQuery (desert highway driving). For an ambient setting pick, action describes sustained visible setting movement, without a discrete event.\nstockSynonyms: 0 to 3 plain single words or short nouns naming the SAME subject in the SAME sense, for example gorilla -> ape, silverback. Never a broader category (dog -> pet, canine) or another sense (skin cream -> dessert). Use [] when none apply.${options.motionGraphics === true ? GRAPHIC_PICKS_PARAGRAPH : ""}`, reply: PICKS_REPLY.replace('"line":N,"shows"', `"file":${JSON.stringify(file)},"stockQuery":"snake on branch","stockSynonyms":["serpent"],"need":"a snake sliding along a branch","line":N,"shows"`) });
 }
 
 export function picksPrompt(options) {
@@ -393,7 +427,7 @@ Return a JSON object with a "picks" array.`;
 
 /** One planning retry fills missing moments; repeated lines cannot pretend to fill the request. */
 export async function codexPicks(request, { dir, exec = codexExec, retryMissing = true, onDiscard } = {}) {
-  const options = { cwd: dir, schema: request.sourcesFirst ? PICKS_SCHEMA : STILL_PICKS_SCHEMA, timeoutMs: 600000 };
+  const options = { cwd: dir, schema: request.sourcesFirst ? (request.motionGraphics ? MOTION_PICKS_SCHEMA : PICKS_SCHEMA) : STILL_PICKS_SCHEMA, timeoutMs: 600000 };
   const reply = JSON.parse(await exec(picksPrompt(request), options));
   if (!request.sourcesFirst && !Array.isArray(reply.picks)) throw new Error("Codex returned no picks array");
   const picks = normaliseStockPicks(reply.picks || []);
@@ -553,9 +587,10 @@ async function makeAnimatedBroll(args) {
 }
 
 /** Free footage comes before a Codex still. Paid animation uses the shared Runway engine only when requested. */
-export async function makeBroll({ workDir, groups, duration, hook, cta, settings = {}, force = false, busy = [], tail = 1, footage, caption = {}, deps = {} }) {
+export async function makeBroll({ workDir, groups, duration, hook, cta, settings = {}, force = false, busy = [], tail = 1, footage, caption = {}, style = {}, deps = {} }) {
   if (settings.animate === true) return makeAnimatedBroll({ workDir, groups, duration, hook, cta, settings, force, busy, tail, footage, caption, deps });
   const sourcesFirst = settings.library === true || settings.stock?.length > 0;
+  const motionOn = sourcesFirst && settings.motionGraphics === true;
   const dir = ensureDir(path.join(workDir, "broll"));
   const planPath = path.join(dir, "broll.json");
   const minDuration = sourcesFirst ? 1.2 : settings.minDuration ?? 1.2;
@@ -599,7 +634,7 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
       return c && (!pick || !checkPick(pick, { ...c, start: s.start }, groups, { len: s.duration }));
     };
     const compatible = saved.key === key || !sourcesFirst && saved.shots?.length <= max && saved.shots.every(legacyPick);
-    const validFiles = saved.shots?.length && saved.shots.every((s) => s.file && (!/\.mp4$/i.test(s.file) || sourcesFirst && s.moves?.ok && s.moves.look === "pass") && fs.existsSync(s.file));
+    const validFiles = saved.shots?.length && saved.shots.every((s) => s.file && (!/\.mp4$/i.test(s.file) || sourcesFirst && (s.moves?.ok && s.moves.look === "pass" || settings.motionGraphics === true && isMotionGraphic(s))) && fs.existsSync(s.file));
     const empty = !sourcesFirst && saved.key === key && saved.noPicks && !saved.shots?.length;
     if (empty || compatible && validFiles && (!sourcesFirst || saved.shots.length >= max)) {
       const reused = [];
@@ -620,7 +655,9 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
     writeJSON(planPath, { key, promptVersion: PROMPT_VERSION, stillSource: "codex", groups, picks: records, shots, ...(noPicks ? { noPicks, reason } : {}) });
     writeBrollCredits(workDir, shots);
     writeNoBrollNote(workDir, shots, records, reason);
-    if (shots.length) rememberScenes(shots.map((s) => s.scene), recentFile(deps.env), 24, workDir);
+    // A graphic draws no scene a later reel could repeat, so it stays out of the scene history.
+    const drawn = shots.filter((s) => s.source !== MOTION_SOURCE);
+    if (drawn.length) rememberScenes(drawn.map((s) => s.scene), recentFile(deps.env), 24, workDir);
     log(`b-roll: ${shots.length} shots ready in ${Math.round((Date.now() - t0) / 1000)}s${shots.map((s) => `\n  ${s.start}s "${s.text}": ${s.scene}`).join("")}`);
     return shots;
   };
@@ -638,10 +675,14 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
   if (!oldGroups && saved?.key) { try { oldGroups = JSON.parse(saved.key.slice(saved.key.indexOf("|") + 1)).groups; } catch {} }
   if (sourcesFirst) for (const approved of saved?.shots || []) {
     if (shots.length >= max) break;
-    if (!approved.moves?.ok || approved.moves.look !== "pass" || !/\.mp4$/i.test(approved.file || "") || !fs.existsSync(approved.file)) continue;
+    // A saved graphic is reused only with the flag on and the same length; it is never cut again or reviewed as footage.
+    const graphic = isMotionGraphic(approved);
+    if (graphic ? !motionOn : !approved.moves?.ok || approved.moves.look !== "pass") continue;
+    if (!/\.mp4$/i.test(approved.file || "") || !fs.existsSync(approved.file)) continue;
     const pick = approvedShotMatch(approved, oldGroups || [], groups);
     const c = pick && candidates.find((c) => c.i === pick.line), t = c && timing(pick, c);
     if (!t || checkPick(pick, { ...c, start: t.start }, groups, { len: t.duration, stock: true }) || shots.some((s) => t.start < s.start + s.duration + gap && t.start + t.duration + gap > s.start)) continue;
+    if (graphic && Math.abs(t.duration - approved.duration) > 0.001) continue;
     const record = recordPick(pick, -records.length - 1, "reused");
     let reused = { ...approved, line: pick.line, start: r3(t.start), duration: r3(t.duration), text: c.text };
     if (Math.abs(t.duration - approved.duration) > 0.001) {
@@ -674,7 +715,7 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
     const count = max - shots.length;
     log(`b-roll: Codex is picking up to ${count} moment${count === 1 ? "" : "s"}${sourcesFirst ? " for library and stock" : " for stills"}…`);
     const transcript = groups.map((g) => g.text).join(" ");
-    request = { minPicks, candidates: remaining, groups, transcript, hook: hook?.text, count, spacing: gap, duration: len, minDuration, maxDuration, style: settings.style || "", recent: readRecent(recentFile(deps.env)), sourcesFirst, aspect: settings.aspect || "9:16", world: settings.worldInPrompt ? settings.world || "" : "" };
+    request = { minPicks, candidates: remaining, groups, transcript, hook: hook?.text, count, spacing: gap, duration: len, minDuration, maxDuration, style: settings.style || "", recent: readRecent(recentFile(deps.env)), sourcesFirst, aspect: settings.aspect || "9:16", world: settings.worldInPrompt ? settings.world || "" : "", ...(motionOn ? { motionGraphics: true } : {}) };
     picks = await codexPicks(request, { dir, exec, onDiscard: (pick, reason) => discarded.push({ pick, reason }) });
   } catch (e) {
     warn(`b-roll: ${String(e.message).split("\n")[0]}; rendering without it`);
@@ -745,16 +786,33 @@ export async function makeBroll({ workDir, groups, duration, hook, cta, settings
     const pick = valid.find((p) => p.rank === shot.rank);
     const routeDeps = pickDeps(pick);
     let moving;
-    if (settings.library) {
+    // A graphic pick names something that cannot be filmed, so searching the library or stock for it only burns searches.
+    const graphicOnly = motionOn && pick.kind === "graphic";
+    if (settings.library && !graphicOnly) {
       moving = await findLibraryClip({ pick, shot, groups, workDir, dir, deps: routeDeps });
       brollStep(pick, moving ? `library hit ${moving.libraryId}` : "library miss: no eligible clip passed inspection", routeDeps);
     }
-    if (!moving && settings.stock?.length) moving = await makeStockClip({ pick, shot, groups, workDir, dir, settings, search, deps: routeDeps });
+    if (!moving && settings.stock?.length && !graphicOnly) moving = await makeStockClip({ pick, shot, groups, workDir, dir, settings, search, deps: routeDeps });
     if (moving) {
       recordFor(pick).outcome = "placed"; recordFor(pick).reason = "Placed real moving footage after inspection.";
       shots.push({ ...moving, pick, spokenWords: wordsForShot(moving, groups), ...(pick.stockQuery ? { stockQuery: pick.stockQuery } : {}) });
       brollStep(pick, `placed ${moving.source} clip at ${moving.start}s for ${moving.duration}s`, routeDeps);
       continue;
+    }
+    if (motionOn) {
+      const graphic = await (deps.makeMotionGraphic || makeMotionGraphic)({ pick, shot, groups, dir, settings, style, caption, deps: routeDeps });
+      if (graphic) {
+        recordFor(pick).outcome = "placed"; recordFor(pick).reason = "Placed a motion graphic after its own check.";
+        shots.push({ ...graphic, pick, spokenWords: wordsForShot(graphic, groups) });
+        brollStep(pick, `placed motion graphic at ${graphic.start}s for ${graphic.duration}s`, routeDeps);
+        continue;
+      }
+      // A graphic pick never falls back to a drawn still; a filmable pick still can when the preset opts in.
+      if (pick.kind === "graphic" || settings.stillFallback !== true) {
+        recordFor(pick).outcome = "no-clip"; recordFor(pick).reason = "No real clip passed and the motion graphic failed its check.";
+        brollStep(pick, "kept the speaker on screen: no real clip and no motion graphic passed", routeDeps);
+        continue;
+      }
     }
     // Greg's rule: real moving B-roll or none. With footage sources on, a miss keeps the speaker on screen unless
     // the preset opts back into drawn stills (broll.stillFallback).

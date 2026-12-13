@@ -152,6 +152,8 @@ export function mergeOverrides(preset, o = {}) {
   if (o.quality) p.render.quality = o.quality;
   if (o.fps) p.render.fps = parseFloat(o.fps);
   if (o.broll) p.broll.enabled = true;
+  // Off in every preset (a saved key would change every b-roll cache key); only this flag turns it on.
+  if (o.motionGraphics) p.broll.motionGraphics = true;
   if (o.graphics) p.graphics.enabled = true;
   if (o.noGraphics) p.graphics.enabled = false;
   if (o.persistentGraphics) { p.graphics.enabled = true; p.graphics.persistent = true; }

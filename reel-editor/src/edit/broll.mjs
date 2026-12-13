@@ -22,7 +22,7 @@ export async function brollStep({ cleanScenes, cta, duration, evidence, hook, op
   // A-roll zooms already depend on the B-roll cuts. Reserve pro card windows before their spatial placement.
   const busyBroll = codexCardClearance ? [...cardWindows, ...proGraphics.filter((g) => g.type !== "wordMark")]
     : sharedBrollLayout || duration >= 20 ? cardWindows : evidence;
-  const brollArgs = { workDir, groups: shownGroups, duration, hook, cta, settings: preset.broll, life: preset.brollLife, force: !!opts.newBroll, busy: busyBroll, tail, footage: videoSrc, caption: { top: preset.captions.position - 0.6 * preset.captions.fontSizeFrac, height: 0.18, fontSizeFrac: preset.captions.fontSizeFrac, uppercase: preset.captions.uppercase } };
+  const brollArgs = { workDir, groups: shownGroups, duration, hook, cta, settings: preset.broll, life: preset.brollLife, force: !!opts.newBroll, busy: busyBroll, tail, footage: videoSrc, caption: { top: preset.captions.position - 0.6 * preset.captions.fontSizeFrac, height: 0.18, fontSizeFrac: preset.captions.fontSizeFrac, uppercase: preset.captions.uppercase }, style: { colors: preset.colors, fonts: preset.fonts } };
   let broll = await planBrollPicks(brollArgs, svc);
   // "full-split": one cutaway with clear time after it is held longer, to become a split once the face is known.
   if (preset.broll?.layout === "full-split" && broll.length) broll = holdForSplit(broll, { duration, cta, busy: brollArgs.busy, tail, gap: preset.broll.gap ?? 4, hold: preset.broll.hold ?? 5, clipSeconds: preset.broll.videoSeconds ?? 5 });
