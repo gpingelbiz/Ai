@@ -51,6 +51,7 @@
     "cut": "hard",
     "max": 2,
     "maxWithGraphics": 2,
+    "motionGraphics": true,
     "runwayFallback": "codex",
     "minOneAfter": 20
   },
