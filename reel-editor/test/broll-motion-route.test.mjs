@@ -194,10 +194,16 @@ test("holdForSplit never holds or stretches a graphic", () => {
   assert.equal(holdForSplit([{ start: 6, duration: 1.2, file: "a.png" }, { start: 20, duration: 1.2, file: "b.png" }], { duration: 60, hold: 5 }).filter((s) => s.hold).length, 1, "a still can be held");
 });
 
-test("the flag is off in every preset and mergeOverrides turns it on", () => {
+// Greg 2026-12-13 ("Use motion graphics"): on in his own pingel-pro look only. Every other preset,
+// including every look a client kit can ship, stays off with no saved key.
+const MOTION_ON = new Set(["pingel-pro"]);
+
+test("the flag is on only in pingel-pro, off in every other preset, and mergeOverrides turns it on", () => {
   assert.equal(mergeOverrides(loadPreset("pingel-brand"), { motionGraphics: true }).broll.motionGraphics, true);
   assert.equal(mergeOverrides(loadPreset("pingel-brand"), {}).broll.motionGraphics, undefined);
+  assert.equal(loadPreset("pingel-pro").broll.motionGraphics, true, "pingel-pro has it on");
   for (const name of listPresets()) {
+    if (MOTION_ON.has(name)) continue;
     const preset = loadPreset(name);
     assert.ok(!preset.broll?.motionGraphics, `${name} has it off`);
     assert.equal(Object.hasOwn(preset.broll || {}, "motionGraphics"), false, `${name} has no saved key`);
