@@ -13,6 +13,8 @@ import { EDIT_STEPS } from "../src/pipeline.mjs";
 import { runSelfcheck, formatSelfcheck } from "../src/selfcheck.mjs";
 import { framesCommand, frameTimes } from "../src/frames.mjs";
 
+// Every listJobs call below passes NOW-based time: listJobs drops jobs older than 48 h by the real clock otherwise,
+// which made these tests start failing on 2026-12-14 at 15:00 UTC.
 const NOW = Date.parse("2026-12-12T15:00:00Z");
 const min = (n) => n * 60000;
 function home(t) {
@@ -209,7 +211,7 @@ test("publish: a finished reel is found by its file, a hand dropped one gets its
   const r = recordPublish({ video: "/Publish/Hook.mp4", result: "scheduled", when: friendlyWhen("2026-12-14", "09:00"), now: NOW + 2, ...ctx(h) });
   assert.equal(r.id, "j");
   assert.equal(r.stage, "Scheduled for Monday 9:00 AM");
-  assert.equal(listJobs(ctx(h)).all.length, 1);
+  assert.equal(listJobs({ ...ctx(h), now: NOW + 5 }).all.length, 1);
   const own = recordPublish({ video: "Dragged.mp4", result: "draft", name: "Dragged", now: NOW + 3, ...ctx(h) });
   assert.equal(own.stage, "Sent to Metricool as a draft");
   const bad = recordPublish({ video: "Dragged.mp4", result: "failed", detail: "Metricool is not connected", now: NOW + 4, ...ctx(h) });
@@ -230,11 +232,11 @@ test("posts: carousels, static posts and stories show their type and plain stage
   assert.equal(j.stepIndex, 5);
   const sent = recordPublish({ video: "2026-12-14-0900-carousel", result: "scheduled", when: "Monday 9:00 AM", format: "carousel", now: NOW + 5, ...ctx(h) });
   assert.equal(sent.id, j.id, "the publish step finds the job by the post id");
-  assert.equal(listJobs(ctx(h)).all.length, 1);
-  const story = trackPost({ id: "s", name: "story", format: "story", ...ctx(h) });
+  assert.equal(listJobs({ ...ctx(h), now: NOW + 6 }).all.length, 1);
+  const story = trackPost({ id: "s", name: "story", format: "story", now: NOW + min(1), ...ctx(h) });
   story.finish("held", { detail: "Held by its check." });
-  const stat = trackPost({ id: "t", name: "static", format: "static", ...ctx(h) });
-  const all = listJobs(ctx(h)).all.map((x) => x.folder).sort();
+  const stat = trackPost({ id: "t", name: "static", format: "static", now: NOW + min(1), ...ctx(h) });
+  const all = listJobs({ ...ctx(h), now: NOW + min(2) }).all.map((x) => x.folder).sort();
   assert.deepEqual(all, ["Carousel", "Static post", "Story"]);
   assert.equal(stat.id.startsWith("post-t-"), true);
 });
