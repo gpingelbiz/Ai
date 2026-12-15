@@ -283,10 +283,11 @@ test("missing golden frames fail without writing baselines; --update explicitly 
   assert.doesNotThrow(() => requireBaselines({ dir }));
 });
 
-test("client renderer cannot fall back to npx; developer installs keep that fallback", (t) => {
+test("neither client nor developer renderers fall back to npx", (t) => {
   const app = tmp(t);
   assert.throws(() => hyperframesBin({ app, env: { REEL_CLIENT_MODE: "1" } }), /renderer is missing/);
-  assert.deepEqual(hyperframesBin({ app, env: {} }), ["npx", "hyperframes"]);
+  const version = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies.hyperframes;
+  assert.throws(() => hyperframesBin({ app, env: {} }), (error) => error.message.includes(version) && /npm install/.test(error.message));
   const local = put(path.join(app, "node_modules/.bin/hyperframes"), "fake");
   assert.deepEqual(hyperframesBin({ app, env: { REEL_CLIENT_MODE: "1" } }), [local]);
 });

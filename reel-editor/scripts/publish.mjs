@@ -14,7 +14,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { isMain } from "../src/util.mjs";
-import { aiLabel } from "../src/ai-label.mjs";
+import { aiLabel, brollCredits, creditText } from "../src/ai-label.mjs";
 
 const TOOL = "mcp__claude_ai_metricool__createScheduledPostForReview";
 const SETTINGS = "mcp__claude_ai_metricool__getBrandSettings";
@@ -24,7 +24,8 @@ export function buildPost(workDir, { mediaUrl = "", date = "", trial = false } =
   const plan = JSON.parse(fs.readFileSync(path.join(workDir, "plan.json"), "utf8"));
   let caption = null;
   try { caption = JSON.parse(fs.readFileSync(path.join(workDir, "caption.json"), "utf8")); } catch {}
-  const text = caption ? [caption.caption, "", (caption.hashtags || []).slice(0, 5).join(" ")].join("\n").trim() : (plan.hook?.text || plan.name);
+  let text = caption ? [caption.caption, "", (caption.hashtags || []).slice(0, 5).join(" ")].join("\n").trim() : (plan.hook?.text || plan.name);
+  text = creditText(text, brollCredits(plan.broll || []).lines);
   const ai = aiLabel(plan);
   return {
     text,

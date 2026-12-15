@@ -56,7 +56,7 @@ export async function toolRows() {
   let bin;
   try {
     bin = hyperframesBin();
-    add("hyperframes", bin.length === 1 ? `ok (${bin[0]})` : "not installed locally; falls back to npx (run npm install)", true, true);
+    add("hyperframes", `ok (${bin[0]})`, true, true);
   } catch (error) { add("hyperframes", error.message, false, true); }
   add("ELEVENLABS_API_KEY", process.env.ELEVENLABS_API_KEY ? "set" : "not set (needed only for --sfx, --voiceover, --engine elevenlabs)", true);
   add("ELEVENLABS_VOICE_ID", process.env.ELEVENLABS_VOICE_ID ? "set" : "not set (needed for --voiceover unless --voice given)", true);

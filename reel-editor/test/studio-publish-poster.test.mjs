@@ -10,6 +10,7 @@ import { kitTarget, gregTarget, loadTarget } from "../src/poster-target.mjs";
 import { reelSlot, trialSlotFor } from "../src/studio-reels.mjs";
 import { PKG_ROOT } from "../src/util.mjs";
 import { stuckDrops } from "../src/studio-health.mjs";
+import { storyStampFile, writeStoryStamp } from "../src/story-clip.mjs";
 
 // Every test uses temp folders and a temp HOME. Nothing here posts, calls Metricool, hosts a file or opens the network.
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "poster-wire-home-"));
@@ -210,6 +211,7 @@ test("poster wire: a story clip is reused only from a folder with one video, oth
   const s = kit(t);
   const one = reel(s, "single", "Caption.", { trial: false });
   fs.writeFileSync(path.join(one, "story-clip.mp4"), "kept");
+  writeStoryStamp(path.join(one, "story-clip.mp4"), path.join(one, "clip.mp4"));
   const many = reel(s, "many", "Caption.", { trial: false });
   fs.writeFileSync(path.join(many, "second.mp4"), "v"); fs.utimesSync(path.join(many, "second.mp4"), new Date(0), new Date(0));
   fs.writeFileSync(path.join(many, "story-clip.mp4"), "other");
@@ -222,6 +224,26 @@ test("poster wire: a story clip is reused only from a folder with one video, oth
   const sb = beginStory(s, "many", b.owner, { cut: stubCut(calls) });
   assert.equal(sb.clip, path.join(s.paths.state, "story-clips", `${b.id}.mp4`)); assert.equal(calls[1].reuse, false);
   assert.equal(fs.readFileSync(path.join(many, "story-clip.mp4"), "utf8"), "other");
+});
+
+test("poster wire: a kept story clip with a missing or stale stamp is left alone", (t) => {
+  const s = kit(t);
+  for (const [name, date] of [["missing", "2026-11-08T13:00:00"], ["stale", "2026-11-08T15:00:00"]]) {
+    const dir = reel(s, name, "Caption.", { trial: false });
+    const kept = path.join(dir, "story-clip.mp4");
+    fs.writeFileSync(kept, "kept");
+    if (name === "stale") {
+      writeStoryStamp(kept, path.join(dir, "clip.mp4"));
+      const stamp = JSON.parse(fs.readFileSync(storyStampFile(kept), "utf8"));
+      fs.writeFileSync(storyStampFile(kept), JSON.stringify({ ...stamp, size: stamp.size + 1 }));
+    }
+    const calls = [];
+    const claim = claimAt(s, name, date);
+    const story = beginStory(s, name, claim.owner, { cut: stubCut(calls) });
+    assert.equal(calls[0].reuse, false);
+    assert.equal(story.clip, path.join(s.paths.state, "story-clips", `${claim.id}.mp4`));
+    assert.equal(fs.readFileSync(kept, "utf8"), "kept");
+  }
 });
 
 test("poster wire: a run killed after the story marker stays held and a fresh scan offers nothing", async (t) => {
@@ -456,6 +478,7 @@ test("poster wire: the story clip is cut outside Publish and deleted once the re
   const s = kit(t);
   const kept = reel(s, "single", "One.", { trial: false });
   fs.writeFileSync(path.join(kept, "story-clip.mp4"), "kept");
+  writeStoryStamp(path.join(kept, "story-clip.mp4"), path.join(kept, "clip.mp4"));
   reel(s, "cut", "Two.", { trial: false }); reel(s, "rel", "Three.", { trial: false });
   const a = claimAt(s, "cut", "2026-11-08T13:00:00");
   const st = beginStory(s, "cut", a.owner, { cut: stubCut() });

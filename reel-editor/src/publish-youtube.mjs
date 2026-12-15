@@ -31,6 +31,7 @@ export const YT_MAX_VIDEO_KBPS = 8000; // YouTube's 1080p recommendation; a fit 
 export const YT_CATEGORY = "EDUCATION";
 export const SCORECARD_URL = "https://pingelconsulting.com/scorecard/?utm_source=youtube&utm_medium=video";
 export const SCORECARD_LINE = `Free sales scorecard: ${SCORECARD_URL}`;
+const FIXED_SCORECARD = new RegExp(SCORECARD_URL.replace(/[.?]/g, "\\$&") + "(?=$|[\\s)\\]}\"']|[.,!?;:](?=\\s|$))", "g");
 
 const VIDEO = /\.(mp4|mov|m4v)$/i;
 
@@ -73,9 +74,20 @@ export function youtubeTitle(s = "", max = 100) {
   return (at > max * 0.6 ? cut.slice(0, at) : t.slice(0, max)).trim();
 }
 
-/** The description that posts: description.txt with the scorecard link under its first paragraph when it has none. */
-export function youtubeText(raw = "", { scorecard = SCORECARD_LINE, max = 5000 } = {}) {
+export function lessonSlug(name = "") {
+  const file = path.basename(name || "");
+  return path.basename(file, path.extname(file)).normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 34).replace(/-$/, "");
+}
+
+/** The description that posts, with a lesson-tagged scorecard link when applicable. */
+export function youtubeText(raw = "", { scorecard = SCORECARD_LINE, lesson = "", max = 5000 } = {}) {
   let text = String(raw).replace(/\r/g, "").replace(/[<>]/g, "").trim();
+  if (lesson) {
+    const tagged = `${SCORECARD_URL}&utm_content=${lesson}`;
+    text = text.replace(FIXED_SCORECARD, () => tagged);
+    if (scorecard) scorecard = scorecard.replace(FIXED_SCORECARD, () => tagged);
+  }
   if (scorecard && !/pingelconsulting\.com\/score/i.test(text)) {
     const at = text.indexOf("\n\n");
     text = at < 0 ? (text ? `${text}\n\n${scorecard}` : scorecard) : `${text.slice(0, at)}\n\n${scorecard}${text.slice(at)}`;
@@ -216,7 +228,7 @@ export function readYouTube(dir, files, { maxBytes = YT_MAX_BYTES, probeFile = p
   return {
     kind: "youtube", video, upload: fittedOk ? fitted : video, uploadThumb, thumbnail, needsFit, fitWhy, problem,
     title: youtubeTitle(title), pair: ready ? { n: ready.n, job: ready.job } : null, pairs,
-    text: youtubeText(readText(dir, "description.txt")), firstComment: readText(dir, "pinned_comment.txt").trim(),
+    text: youtubeText(readText(dir, "description.txt"), { lesson: lessonSlug(path.basename(video)) }), firstComment: readText(dir, "pinned_comment.txt").trim(),
     durationS: info?.duration ? Math.round(info.duration) : null, bytes, draftWhy, studio,
   };
 }

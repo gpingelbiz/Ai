@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { aiLabel, aiShot, shotOrigin } from "../src/ai-label.mjs";
+import { aiLabel, aiShot, shotOrigin, brollCredits, creditText } from "../src/ai-label.mjs";
 
 test("AI label: AI-made B-roll or an AI voice, never real stock or the owner's own clips", () => {
   assert.equal(aiLabel({}), false, "no B-roll, no AI voice");
@@ -31,4 +31,18 @@ test("AI label: a flat graphic drawn from code is not realistic AI video, so it 
   assert.equal(aiLabel({ broll: [graphic, { source: "pexels" }] }), false);
   assert.equal(aiLabel({ broll: [graphic, { stillSource: "codex" }] }), true, "an AI picture beside it still earns the label");
   assert.equal(aiLabel({ broll: [graphic], aiVoice: true }), true);
+});
+
+test("B-roll credits carry required attribution once, including library clips", () => {
+  const licence = { provider: "wikimedia", creator: "Ann Lee", licenseShortName: "CC BY 4.0",
+    licenseUrl: "https://creativecommons.org/licenses/by/4.0", pageUrl: "https://commons.wikimedia.org/wiki/File:A.webm" };
+  const shot = { source: "wikimedia", licence };
+  const line = "B-roll credit: Ann Lee, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0), https://commons.wikimedia.org/wiki/File:A.webm. Cropped, trimmed and muted.";
+  assert.deepEqual(brollCredits([shot, shot, { source: "library", licence },
+    { source: "wikimedia", licence: { licenseShortName: "CC0" } }, { source: "pexels" }, { source: "runway" }]), { lines: [line], missing: 0 });
+  assert.deepEqual(brollCredits([{ ...shot, licence: { ...licence, creator: "" } }]), { lines: [], missing: 1 });
+  const text = creditText("Caption.", [line]);
+  assert.equal(text, `Caption.\n\n${line}`);
+  assert.equal(creditText(text, [line]), text);
+  assert.equal(creditText(text), text);
 });

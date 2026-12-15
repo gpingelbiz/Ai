@@ -12,7 +12,7 @@ import { recordPublish, publishNotice } from "./progress.mjs";
 import { hostFiles } from "./studio-host.mjs";
 import { PKG_ROOT, ensureDir } from "./util.mjs";
 import { probe, shortEligible } from "./publish-youtube.mjs";
-import { cutStoryClip } from "./story-clip.mjs";
+import { cutStoryClip, storyClipMatches, storyStampFile } from "./story-clip.mjs";
 import { postPlan, postInfo, dropNetwork, instagramOnly, reelGridSlot, trialGridSlot, youtubeSlot, checkPoster, wallTime } from "./poster.mjs";
 import { kitTarget, loadTarget } from "./poster-target.mjs";
 
@@ -202,7 +202,10 @@ export function beginPublish(s, ref, owner) {
 /** A story clip this code cut (in the hidden clips folder) is deleted once its reel is done or released; a kept story-clip.mp4 never is. */
 function removeCut(t, marker) {
   const clip = marker?.clip;
-  if (clip && path.dirname(path.resolve(clip)) === path.resolve(t.paths.clips)) fs.rmSync(clip, { force: true });
+  if (clip && path.dirname(path.resolve(clip)) === path.resolve(t.paths.clips)) {
+    fs.rmSync(clip, { force: true });
+    fs.rmSync(storyStampFile(clip), { force: true });
+  }
 }
 /** Trial and story markers of a reel nobody posted (a person checked): they must not hold slots any more. */
 function dropMarkers(t, claim) {
@@ -244,7 +247,7 @@ function storyTime(t, slot, minutes) {
 /**
  * The one-shot marker for a reel's story clip, then the clip itself. The marker comes first: once it exists a story
  * may be in Metricool, so done must record its result. A story-clip.mp4 already beside the reel is reused only in a
- * folder with a single video; anything else is cut into the ledger, never next to other videos.
+ * folder with a single video and a matching stamp; anything else is cut into the ledger.
  */
 export function beginStory(s, ref, owner, { cut = cutStoryClip } = {}) {
   const t = asTarget(s);
@@ -262,7 +265,7 @@ export function beginStory(s, ref, owner, { cut = cutStoryClip } = {}) {
   catch (e) { if (e.code === "EEXIST") throw new Error(INTERRUPTED_PUBLISH); throw e; }
   const kept = item.dir ? path.join(item.dir, "story-clip.mp4") : null;
   const single = !!item.dir && fs.readdirSync(item.dir).filter((f) => VIDEO_FILE.test(f) && !STORY_SKIP.test(f)).length === 1;
-  const reuse = single && exists(kept);
+  const reuse = single && exists(kept) && storyClipMatches(kept, item.video);
   const out = reuse ? kept : path.join(ensureDir(t.paths.clips), `${claim.id}.mp4`);
   const cutInfo = cut(item.video, { out, reuse });
   saveLedger(marker, { ...record, clip: cutInfo.out || out, seconds: cutInfo.seconds ?? null });

@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { pickStoryEnd, cutStoryClip, videoSeconds, cutArgs } from "../src/story-clip.mjs";
+import { pickStoryEnd, cutStoryClip, videoSeconds, cutArgs, storyStampFile, writeStoryStamp, storyClipMatches } from "../src/story-clip.mjs";
 
 const tool = (name) => process.env[`REEL_${name.toUpperCase()}`] || ["/opt/homebrew/bin", "/usr/local/bin"].map((d) => path.join(d, name)).find((f) => fs.existsSync(f)) || name;
 const haveFfmpeg = spawnSync(tool("ffmpeg"), ["-version"]).status === 0;
@@ -48,6 +48,20 @@ test("story clip: the cut fades the sound and the picture at the end", () => {
   assert.equal(args[args.indexOf("-t") + 1], "12.000");
 });
 
+test("story clip: the source stamp stops matching after the reel changes", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "story-stamp-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const video = path.join(dir, "reel.mp4");
+  const clip = path.join(dir, "story-clip.mp4");
+  fs.writeFileSync(video, "reel");
+  fs.writeFileSync(clip, "clip");
+  assert.equal(storyClipMatches(clip, video), false);
+  writeStoryStamp(clip, video);
+  assert.equal(storyClipMatches(clip, video), true);
+  fs.writeFileSync(video, "new reel");
+  assert.equal(storyClipMatches(clip, video), false);
+});
+
 test("story clip: cuts a real clip from a generated test video", { skip: !haveFfmpeg && "ffmpeg is not installed" }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "story-clip-"));
   try {
@@ -62,6 +76,8 @@ test("story clip: cuts a real clip from a generated test video", { skip: !haveFf
     assert.ok(Math.abs(videoSeconds(video) - 20) < 0.5);
     const out = path.join(dir, "story-clip.mp4");
     const r = cutStoryClip(video, { out });
+    assert.ok(fs.existsSync(storyStampFile(out)));
+    assert.equal(storyClipMatches(out, video), true);
     assert.equal(r.cut_at, "silence");
     assert.equal(r.out, out);
     assert.ok(r.seconds >= 11 && r.seconds <= 11.5, `cut at ${r.seconds}`);
@@ -76,5 +92,8 @@ test("story clip: cuts a real clip from a generated test video", { skip: !haveFf
     assert.equal(p.seconds, 13.25);
     // an existing story-clip.mp4 is kept when asked
     assert.equal(cutStoryClip(video, { out, reuse: true }).cut_at, "existing");
+    const stamp = JSON.parse(fs.readFileSync(storyStampFile(out), "utf8"));
+    fs.writeFileSync(storyStampFile(out), JSON.stringify({ ...stamp, size: stamp.size + 1 }));
+    assert.notEqual(cutStoryClip(video, { out, reuse: true }).cut_at, "existing");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

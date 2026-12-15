@@ -60,31 +60,33 @@ export const CARD_RULES = {
 };
 
 export async function measureLoudness(file) {
-  const { err } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { capture: true, allowFail: true });
+  const { err, code } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-af", "ebur128=peak=true", "-f", "null", "-"], { capture: true, allowFail: true });
   // The per-frame lines carry I:/LRA: too; only the Summary block at the end counts.
   const summary = err.slice(Math.max(0, err.lastIndexOf("Summary:")));
   const num = (re) => { const m = summary.match(re); return m ? r3(+m[1]) : null; };
   const peaks = [...summary.matchAll(/Peak:\s+(-?[\d.]+) dBFS/g)].map((m) => +m[1]);
-  return { i: num(/\bI:\s+(-?[\d.]+) LUFS/), lra: num(/LRA:\s+(-?[\d.]+) LU/), tp: peaks.length ? r3(peaks[peaks.length - 1]) : null };
+  return { code, i: num(/\bI:\s+(-?[\d.]+) LUFS/), lra: num(/LRA:\s+(-?[\d.]+) LU/), tp: peaks.length ? r3(peaks[peaks.length - 1]) : null };
 }
 
-/** Black at the start: seconds of (almost) black video from frame 0, or 0. */
+/** Black at the start: seconds of (almost) black video from frame 0, or null if the scan failed. */
 export async function blackOpen(file, { seconds = 1.5 } = {}) {
-  const { err } = await run("ffmpeg", ["-hide_banner", "-nostats", "-t", String(seconds), "-i", file, "-an", "-vf", "blackdetect=d=0.08:pix_th=0.10", "-f", "null", "-"], { capture: true, allowFail: true });
+  const { err, code } = await run("ffmpeg", ["-hide_banner", "-nostats", "-t", String(seconds), "-i", file, "-an", "-vf", "blackdetect=d=0.08:pix_th=0.10", "-f", "null", "-"], { capture: true, allowFail: true });
+  if (code !== 0) return null;
   const m = err.match(/black_start:0(?:\.0+)?\s+black_end:([\d.]+)/);
   return m ? r3(+m[1]) : 0;
 }
 
 /** Mean frame-to-frame change over the first `seconds` (0-255 on a small grey copy): under ~0.4 reads as a still. */
 export async function openMotion(file, { seconds = 2 } = {}) {
-  const { out, err } = await run("ffmpeg", ["-hide_banner", "-nostats", "-t", String(seconds), "-i", file, "-an", "-vf", "scale=120:-2,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"], { capture: true, allowFail: true });
+  const { out, err, code } = await run("ffmpeg", ["-hide_banner", "-nostats", "-t", String(seconds), "-i", file, "-an", "-vf", "scale=120:-2,format=gray,tblend=all_mode=difference,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-", "-f", "null", "-"], { capture: true, allowFail: true });
+  if (code !== 0) return null;
   const vals = [...`${out}\n${err}`.matchAll(/YAVG=([\d.]+)/g)].map((m) => +m[1]).slice(1);
   return vals.length ? r3(vals.reduce((a, b) => a + b, 0) / vals.length) : null;
 }
 
-/** Silences of at least `min` seconds: [{start, end}]. */
-export async function silences(file, { noise = -45, min = 1.5 } = {}) {
-  const { err } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", `silencedetect=n=${noise}dB:d=${min}`, "-f", "null", "-"], { capture: true, allowFail: true });
+/** Silences of at least `min` seconds and whether ffmpeg completed the scan. */
+export async function silenceScan(file, { noise = -45, min = 1.5 } = {}) {
+  const { err, code } = await run("ffmpeg", ["-hide_banner", "-nostats", "-i", file, "-vn", "-af", `silencedetect=n=${noise}dB:d=${min}`, "-f", "null", "-"], { capture: true, allowFail: true });
   const out = [];
   let start = null;
   for (const line of err.split("\n")) {
@@ -93,7 +95,12 @@ export async function silences(file, { noise = -45, min = 1.5 } = {}) {
     if (s) start = Math.max(0, +s[1]);
     if (e && start != null) { out.push({ start: r3(start), end: r3(+e[1]) }); start = null; }
   }
-  return out;
+  return { list: out, ok: code === 0 };
+}
+
+/** Silences of at least `min` seconds: [{start, end}]. */
+export async function silences(file, opts) {
+  return (await silenceScan(file, opts)).list;
 }
 
 /** Layout checks from the plan alone (no decoding). */
@@ -462,22 +469,29 @@ export async function runPreflight(file, { plan = null, loudnessTarget = plan?.s
       const clashes = findProCollisions({ cards: plan.proGraphics, captions: plan.style?.captions?.pro ? plan.captions || [] : [], hook: plan.style?.hook?.pro ? plan.hook : null, W, H });
       if (clashes.length) items.push({ level: "fail", code: "overlap", message: `${clashes.length} overlap${clashes.length === 1 ? "" : "s"}: ${clashes.slice(0, 3).map((c) => `${c.a} covers ${c.b} at ${c.at.toFixed(1)}s`).join("; ")}` });
     }
-    if (loud.i != null && Math.abs(loud.i - loudnessTarget) > loudnessTolerance) items.push({ level: "fail", code: "loudness", message: `loudness ${loud.i} LUFS (target ${loudnessTarget} ±${loudnessTolerance})` });
+    const measured = loud.code === 0 && loud.i != null && loud.tp != null;
+    if (!measured) items.push({ level: "warn", code: "loudness", message: "could not measure loudness, so loudness and true peak were not checked" });
+    else if (Math.abs(loud.i - loudnessTarget) > loudnessTolerance) items.push({ level: "fail", code: "loudness", message: `loudness ${loud.i} LUFS (target ${loudnessTarget} ±${loudnessTolerance})` });
     // The message always said -1; the check let peaks up to -0.5 through (found 2026-11-29). Delivery aims for -2.
-    if (loud.tp != null && loud.tp > -1) items.push({ level: "fail", code: "peak", message: `true peak ${loud.tp} dBTP (keep at or under -1)` });
-    if (loud.lra != null && loud.lra > 14) items.push({ level: "warn", code: "range", message: `loudness range ${loud.lra} LU is wide (quiet lines will drop out on a phone)` });
-    const quiet = await silences(file, { min: 1.5 });
-    const open = quiet.find((s) => s.start < 0.05);
-    if (open && open.end >= 1) items.push({ level: "fail", code: "silent-open", message: `no sound for the first ${open.end}s` });
-    const longest = quiet.filter((s) => s !== open).sort((a, b) => b.end - b.start - (a.end - a.start))[0];
-    if (longest && longest.end - longest.start >= 2) items.push({ level: "warn", code: "dead-air", message: `${r3(longest.end - longest.start)}s of silence at ${fmt(longest.start)}` });
+    if (measured && loud.tp > -1) items.push({ level: "fail", code: "peak", message: `true peak ${loud.tp} dBTP (keep at or under -1)` });
+    if (loud.code === 0 && loud.lra != null && loud.lra > 14) items.push({ level: "warn", code: "range", message: `loudness range ${loud.lra} LU is wide (quiet lines will drop out on a phone)` });
+    const { list: quiet, ok } = await silenceScan(file, { min: 1.5 });
+    if (!ok) items.push({ level: "warn", code: "unmeasured", message: "could not measure silence, so the silent open and dead air were not checked" });
+    else {
+      const open = quiet.find((s) => s.start < 0.05);
+      if (open && open.end >= 1) items.push({ level: "fail", code: "silent-open", message: `no sound for the first ${open.end}s` });
+      const longest = quiet.filter((s) => s !== open).sort((a, b) => b.end - b.start - (a.end - a.start))[0];
+      if (longest && longest.end - longest.start >= 2) items.push({ level: "warn", code: "dead-air", message: `${r3(longest.end - longest.start)}s of silence at ${fmt(longest.start)}` });
+    }
   }
   const black = await blackOpen(file);
   measures.blackOpen = black;
-  if (black >= 0.3) items.push({ level: "fail", code: "black-open", message: `the first ${black}s are black` });
+  if (black == null) items.push({ level: "warn", code: "unmeasured", message: "could not measure the black open" });
+  else if (black >= 0.3) items.push({ level: "fail", code: "black-open", message: `the first ${black}s are black` });
   const motion = await openMotion(file);
   measures.openMotion = motion;
-  if (motion != null && motion < 0.4 && plan?.style?.preflight?.openMotion !== false) items.push({ level: "warn", code: "static-open", message: `almost nothing moves in the first 2 s (motion ${motion})` });
+  if (motion == null) items.push({ level: "warn", code: "unmeasured", message: "could not measure open motion" });
+  else if (motion < 0.4 && plan?.style?.preflight?.openMotion !== false) items.push({ level: "warn", code: "static-open", message: `almost nothing moves in the first 2 s (motion ${motion})` });
   items.push(...layoutChecks(plan));
   const pace = pacingChecks(plan);
   items.push(...pace.items);

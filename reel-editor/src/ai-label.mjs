@@ -24,3 +24,26 @@ export const aiShot = (shot) => {
 export function aiLabel(plan = {}) {
   return !!plan.aiVoice || (plan.broll || []).some(aiShot);
 }
+
+/** Attribution for B-roll whose licence requires a credit. */
+export function brollCredits(shots = []) {
+  const lines = new Set();
+  let missing = 0;
+  for (const shot of shots) {
+    const { creator, licenseShortName, licenseUrl, pageUrl } = shot.licence || {};
+    if (!/^(cc[ -]by|creative commons attribution)/i.test(licenseShortName)) continue;
+    if (!creator?.trim() || !/^https?:\/\/\S+$/i.test(licenseUrl)) {
+      missing++;
+      continue;
+    }
+    lines.add(`B-roll credit: ${creator}, ${licenseShortName} (${licenseUrl})${pageUrl ? `, ${pageUrl}` : ""}. Cropped, trimmed and muted.`);
+  }
+  return { lines: [...lines], missing };
+}
+
+export function creditText(text, lines = []) {
+  if (!lines.length) return text;
+  const existing = new Set((text || "").split(/\r?\n/));
+  const added = [...new Set(lines)].filter((line) => !existing.has(line));
+  return added.length ? `${text || ""}\n\n${added.join("\n")}` : text;
+}

@@ -121,12 +121,22 @@ fs.writeFileSync(path.join(kit, "Setup Guide.html"), personalizeSetupGuide(fs.re
 
 fs.mkdirSync(OUT, { recursive: true });
 const zip = path.join(OUT, `${kitName}.zip`);
-fs.rmSync(zip, { force: true });
-spawnSync("xattr", ["-cr", kit]);
-// ditto keeps the executable bit, so the installer still double-clicks after unzipping.
-const z = spawnSync("ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", kit, zip], { stdio: "inherit" });
+const partial = path.join(OUT, `.${kitName}.zip.partial`);
+try {
+  fs.rmSync(partial, { force: true });
+  spawnSync("xattr", ["-cr", kit]);
+  // ditto keeps the executable bit, so the installer still double-clicks after unzipping.
+  const z = spawnSync("ditto", ["-c", "-k", "--norsrc", "--noextattr", "--keepParent", kit, partial], { stdio: "inherit" });
+  if (z.status !== 0 || !fs.statSync(partial, { throwIfNoEntry: false })?.size ||
+      spawnSync("unzip", ["-tq", partial]).status !== 0) throw new Error("zip failed");
+  fs.renameSync(partial, zip);
+} catch {
+  fs.rmSync(partial, { force: true });
+  fs.rmSync(stage, { recursive: true, force: true });
+  console.error("The kit ZIP could not be built; the previous ZIP was kept.");
+  process.exit(1);
+}
 fs.rmSync(stage, { recursive: true, force: true });
-if (z.status !== 0) { console.error("zip failed"); process.exit(1); }
 console.log(zip);
 
 const message = path.join(OUT, `${kitName} - send-out message.txt`);
