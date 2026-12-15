@@ -33,14 +33,22 @@ if [ -f "$RT/.tools-complete" ] && [ -f "$RT/.runtime.json" ] && tools_of "$WORK
   fail "The installed tools have changed. Keep your reels; ask for help repairing the tools."
 fi
 [ ! -e "$RT" ] || fail "An unfinished tools folder needs checking: $RT"
+# A stalled connection used to hang here forever (2026-12-14: a client sat 10+ minutes on fast internet while
+# the same downloads took 8 s elsewhere). Under 1 KB/s for STALL seconds counts as a timeout, which --retry retries.
+STALL="${REEL_DOWNLOAD_STALL_SECONDS:-30}"
+case "$STALL" in ''|*[!0-9]*) STALL=30 ;; esac
 mkdir -p "$WORK/runtime/bin"
+STEP=0
 for NAME in node ffmpeg ffprobe uv yt-dlp cloudflared; do
+  STEP=$((STEP + 1))
   URL="$(field "runtime.tools.$NAME.url")"
   SHA="$(field "runtime.tools.$NAME.sha256")"
   KIND="$(field "runtime.tools.$NAME.kind")"
   case "$SHA" in *[!a-fA-F0-9]*|'') fail "The tools checksum is missing." ;; esac
   [ "${#SHA}" = 64 ] || fail "The tools checksum is not valid."
-  if ! curl --fail --location --retry 3 --retry-delay 1 --output "$WORK/download" "$URL" >> "$LOG" 2>&1; then
+  echo "    $STEP of 6: $NAME"
+  if ! curl --fail --location --connect-timeout 20 --speed-limit 1024 --speed-time "$STALL" \
+       --retry 3 --retry-delay 1 --output "$WORK/download" "$URL" >> "$LOG" 2>&1; then
     fail "The tools download stopped."
   fi
   ACTUAL="$(shasum -a 256 "$WORK/download")"; ACTUAL="${ACTUAL%% *}"

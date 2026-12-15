@@ -119,7 +119,10 @@ export function installApp(home, m) {
   const stage = fs.mkdtempSync(path.join(l.tmp, "release."));
   try {
     const archive = path.join(stage, "app.tar.gz");
-    command("curl", ["--fail", "--location", "--retry", "3", "--retry-delay", "1", "--output", archive, m.artifact.url], l);
+    // Same stall limit as bootstrap-runtime.sh: under 1 KB/s for this long is a timeout, which --retry retries.
+    const stall = /^\d+$/.test(process.env.REEL_DOWNLOAD_STALL_SECONDS || "") ? process.env.REEL_DOWNLOAD_STALL_SECONDS : "30";
+    command("curl", ["--fail", "--location", "--connect-timeout", "20", "--speed-limit", "1024", "--speed-time", stall,
+      "--retry", "3", "--retry-delay", "1", "--output", archive, m.artifact.url], l);
     if (fs.statSync(archive).size !== m.artifact.bytes || digest(archive) !== m.artifact.sha256) throw new Error("The release download did not match its checksum. Nothing was activated.");
     const list = spawnSync("tar", ["-tzf", archive], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     if (list.status !== 0 || list.stdout.trim().split("\n").some((name) => {
