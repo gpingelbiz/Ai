@@ -76,3 +76,9 @@ test("scripts/install-facts.mjs --studio prints the same facts as JSON", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout), facts);
 });
+
+test("the install steps say the app finds the kit folder itself", () => {
+  const line = facts.install.find((l) => /Install Reels\.app/.test(l));
+  assert.match(line, /finds the kit folder by itself/);
+  assert.doesNotMatch(line, /for the kit folder/);
+});

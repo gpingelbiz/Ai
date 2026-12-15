@@ -59,21 +59,26 @@ for (const studio of [false, true]) {
     const c = calls();
     assert.deepEqual(c.map(x => [x.tool, ...x.args.slice(0, x.tool === "xcrun" ? 2 : 1)]), [
       ["security", "find-identity"], ["xcrun", "notarytool", "history"], ["osacompile", "-o"],
-      ["plutil", "-replace"], ["plutil", "-replace"], ["codesign", "--force"], ["codesign", "--verify"], ["ditto", "-c"],
+      ["plutil", "-replace"], ["plutil", "-replace"], ["plutil", "-replace"], ["plutil", "-replace"], ["plutil", "-replace"], ["codesign", "--force"], ["codesign", "--verify"], ["ditto", "-c"],
       ["xcrun", "notarytool", "submit"], ["xcrun", "notarytool", "info"], ["xcrun", "stapler", "staple"], ["xcrun", "stapler", "validate"], ["spctl", "-a"],
       ["codesign", "--verify"], ["xcrun", "stapler", "validate"], ["spctl", "-a"],
     ]);
     assert.deepEqual(c[0].args, ["find-identity", "-v", "-p", "codesigning"]);
     const stagedApp = c[2].args[1];
-    assert.deepEqual(c[5].args, ["--force", "--options", "runtime", "--timestamp", "--entitlements", path.join(path.dirname(stagedApp), "entitlements.plist"), "--sign", "Developer ID Application: Test (TEAM)", stagedApp]);
-    assert.deepEqual(c[8].args, ["notarytool", "submit", path.join(path.dirname(stagedApp), "installer.zip"), "--keychain-profile", "reel saved profile", "--output-format", "json"]);
-    assert.ok(!c[8].args.includes("--wait") && !c[8].args.includes("--timeout"), "the send never waits for Apple");
-    assert.deepEqual(c[9].args, ["notarytool", "info", "11111111-2222-3333-4444-555555555555", "--keychain-profile", "reel saved profile", "--output-format", "json"]);
-    assert.equal(c[10].args[0], "stapler");
-    assert.equal(c[10].args[1], "staple");
-    assert.match(c[10].args[2], /pending-app/);
-    assert.equal(c[12].tool, "spctl");
-    assert.deepEqual(c[4].args, ["-replace", "NSAppleEventsUsageDescription", "-string", "Opens Terminal to install Reels in your account.", `${stagedApp}/Contents/Info.plist`]);
+    assert.deepEqual(c[8].args, ["--force", "--options", "runtime", "--timestamp", "--entitlements", path.join(path.dirname(stagedApp), "entitlements.plist"), "--sign", "Developer ID Application: Test (TEAM)", stagedApp]);
+    assert.deepEqual(c[11].args, ["notarytool", "submit", path.join(path.dirname(stagedApp), "installer.zip"), "--keychain-profile", "reel saved profile", "--output-format", "json"]);
+    assert.ok(!c[11].args.includes("--wait") && !c[11].args.includes("--timeout"), "the send never waits for Apple");
+    assert.deepEqual(c[12].args, ["notarytool", "info", "11111111-2222-3333-4444-555555555555", "--keychain-profile", "reel saved profile", "--output-format", "json"]);
+    assert.equal(c[13].args[0], "stapler");
+    assert.equal(c[13].args[1], "staple");
+    assert.match(c[13].args[2], /pending-app/);
+    assert.equal(c[15].tool, "spctl");
+    const plist = `${stagedApp}/Contents/Info.plist`, share = "Finds your Reels kit folder so you do not have to choose it.";
+    assert.deepEqual(c[3].args, ["-replace", "CFBundleIdentifier", "-string", "com.pingel.reel-installer", plist]);
+    assert.deepEqual(c[4].args, ["-replace", "NSAppleEventsUsageDescription", "-string", "Opens Terminal to install Reels in your account.", plist]);
+    for (const [i, key] of [[5, "NSDownloadsFolderUsageDescription"], [6, "NSDesktopFolderUsageDescription"], [7, "NSDocumentsFolderUsageDescription"]]) {
+      assert.deepEqual(c[i].args, ["-replace", key, "-string", share, plist]);
+    }
     assert.match(fs.readFileSync(path.join(app, "signed-entitlements.plist"), "utf8"), /<key>com.apple.security.automation.apple-events<\/key><true\/>/);
     const source = fs.readFileSync(path.join(app, "source.applescript"), "utf8");
     assert.match(source, /path to me/);
@@ -81,7 +86,16 @@ for (const studio of [false, true]) {
     assert.match(source, /quoted form of \(kitPath & "\/Brand"\)/);
     assert.match(source, /quoted form of \(kitPath & "\/release.json"\)/);
     assert.equal(source.includes(" --studio"), studio);
-    assert.match(source, /choose folder with prompt/);
+    assert.ok(source.includes(`property appName : "${name}"`), "the app knows which kit it belongs to");
+    for (const part of ["/AppTranslocation/", "/sbin/mount", "/usr/bin/mdfind", "kMDItemFSName", "path to downloads folder", "default location", "choose folder with prompt", "usually in Downloads"]) {
+      assert.ok(source.includes(part), part);
+    }
+    assert.doesNotMatch(source, /[\u2013\u2014]|\bYo\b/);
+    // Every shell value is quoted: on each do shell script line, an & is followed by a text literal or quoted form of.
+    for (const line of source.split("\n").filter(l => l.includes("do shell script"))) {
+      const joined = line.slice(line.indexOf("do shell script") + 15).replace(/"(?:[^"\\]|\\.)*"/g, '"S"');
+      for (const m of joined.matchAll(/&\s*(.{0,14})/g)) assert.match(m[1], /^("|quoted form of)/, line);
+    }
     assert.doesNotMatch(source, new RegExp(root));
     assert.match(source, /tell application "Terminal"/);
     assert.equal(fs.existsSync(path.dirname(stagedApp)), false, "temporary notarization files cleaned");
@@ -275,7 +289,7 @@ for (const options of [{ identity: false }, { identity: true }, { fail: "codesig
     const message = fs.readFileSync(path.join(out, fs.readdirSync(out).find(f => f.endsWith("send-out message.txt"))), "utf8");
     if (hasApp) {
       assert.ok(guide.indexOf("Double click <b>Install Reel Editor.app</b>") >= 0 && guide.indexOf("Double click <b>Install Reel Editor.app</b>") < guide.indexOf("Type <code>bash</code>"));
-      assert.match(message, /Double click Install Reel Editor\.app in the kit folder and click Open if your Mac asks\. If it can't be opened, use the Terminal steps instead: Open Terminal/);
+      assert.match(message, /Double click Install Reel Editor\.app in the kit folder and click Open if your Mac asks\. It finds the kit folder by itself\. If your Mac asks to let it use Terminal or your Downloads folder, click Allow\. If it can't be opened, use the Terminal steps instead: Open Terminal/);
     } else {
       assert.doesNotMatch(guide, /\.app\b/);
       assert.doesNotMatch(message, /\.app\b/);

@@ -169,3 +169,87 @@ test("a run that fails before the send leaves no pending folder behind", (t) => 
   assert.ok(!s.find(".pending"));
   assert.equal(s.submits(), 0);
 });
+
+// The cache key is what goes into the app, nothing else. Each run below has its own cache so the key is read from the
+// name of the pending folder it leaves.
+function keyTools(t, studio = false) {
+  const s = setup(t, undefined, studio);
+  const source = fs.readFileSync(SCRIPT, "utf8");
+  const scriptAt = (label, edit = (x) => x) => {
+    const file = path.join(s.root, label, "make-installer-app.sh");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const text = edit(source);
+    assert.equal(text !== source, label !== "elsewhere", `${label}: the edit must change the script text (only a plain copy may not)`);
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const keyOf = (script, kit, label) => {
+    const cache = path.join(s.root, `cache-${label}`);
+    const r = run("/bin/bash", [script, kit], { ...s.env, ...WAITING, REEL_INSTALLER_CACHE: cache });
+    assert.equal(r.status, 3, r.stderr);
+    const pending = fs.readdirSync(cache).find(f => f.endsWith(".pending"));
+    assert.match(pending, /^[0-9a-f]{64}\.pending$/);
+    return pending.replace(".pending", "");
+  };
+  return { ...s, scriptAt, keyOf };
+}
+
+test("key (a): the same app has the same key from a copy of the script at another path", (t) => {
+  const s = keyTools(t), k = s.make("one");
+  const here = s.keyOf(SCRIPT, k.kit, "here");
+  const elsewhere = s.keyOf(s.scriptAt("elsewhere"), k.kit, "elsewhere");
+  assert.equal(elsewhere, here);
+});
+
+test("key (b): an added comment or a changed message keeps the key", (t) => {
+  const s = keyTools(t), k = s.make("one");
+  const base = s.keyOf(SCRIPT, k.kit, "base");
+  const comment = s.scriptAt("comment", (x) => x.replace("set -Eeuo pipefail\n", "set -Eeuo pipefail\n# A new note that changes no byte of the app.\n"));
+  assert.equal(s.keyOf(comment, k.kit, "comment"), base);
+  const message = s.scriptAt("message", (x) => x.replace("The installer cache folder could not be made.", "The cache folder could not be made."));
+  assert.equal(s.keyOf(message, k.kit, "message"), base);
+  const wait = s.scriptAt("wait", (x) => x.replace("Waiting for Apple to notarize the installer app", "Still waiting for Apple on the installer app"));
+  assert.equal(s.keyOf(wait, k.kit, "wait"), base);
+});
+
+test("key (c): one changed word inside the AppleScript changes the key", (t) => {
+  const s = keyTools(t), k = s.make("one");
+  const base = s.keyOf(SCRIPT, k.kit, "base");
+  const edited = s.scriptAt("word", (x) => x.replace("Install from it?", "Install from this one?"));
+  assert.notEqual(s.keyOf(edited, k.kit, "word"), base);
+  const entitlements = s.scriptAt("ent", (x) => x.replace("<true/></dict></plist>", "<true/> </dict></plist>"));
+  assert.notEqual(s.keyOf(entitlements, k.kit, "ent"), base);
+  const flags = s.scriptAt("flags", (x) => x.replace("--options runtime --timestamp'", "--options runtime'"));
+  assert.notEqual(s.keyOf(flags, k.kit, "flags"), base);
+});
+
+test("key (d): a changed bundle id or purpose string changes the key", (t) => {
+  const s = keyTools(t), k = s.make("one");
+  const base = s.keyOf(SCRIPT, k.kit, "base");
+  const bundle = s.scriptAt("bundle", (x) => x.replace("BUNDLE_ID='com.pingel.reel-installer'", "BUNDLE_ID='com.pingel.reel-installer2'"));
+  assert.notEqual(s.keyOf(bundle, k.kit, "bundle"), base);
+  const events = s.scriptAt("events", (x) => x.replace("Opens Terminal to install Reels in your account.", "Opens Terminal to install Reels."));
+  assert.notEqual(s.keyOf(events, k.kit, "events"), base);
+  const folder = s.scriptAt("folder", (x) => x.replace("DOCUMENTS_TEXT='Finds your Reels kit folder so you do not have to choose it.'", "DOCUMENTS_TEXT='Finds your kit.'"));
+  assert.notEqual(s.keyOf(folder, k.kit, "folder"), base);
+});
+
+test("key (e): the studio app and the editor app have different keys", (t) => {
+  const s = keyTools(t), editor = s.make("editor");
+  const studioKit = kitAt(path.join(s.root, "studio"), true);
+  put(path.join(studioKit.kit, "install.sh"), "unused");
+  assert.notEqual(s.keyOf(SCRIPT, editor.kit, "editor"), s.keyOf(SCRIPT, studioKit.kit, "studio"));
+});
+
+test("key (f): a send made under the key is picked up as Accepted by a run from a copy of the script", (t) => {
+  const s = keyTools(t), first = s.make("one"), second = s.make("two");
+  const cache = path.join(s.root, "shared-cache");
+  const env = { ...s.env, REEL_INSTALLER_CACHE: cache };
+  assert.equal(run("/bin/bash", [SCRIPT, first.kit], { ...env, ...WAITING }).status, 3);
+  const pending = fs.readdirSync(cache).find(f => f.endsWith(".pending"));
+  const result = run("/bin/bash", [s.scriptAt("elsewhere"), second.kit], { ...env, FAKE_INFO: "Accepted" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Apple approved the installer app/);
+  assert.ok(fs.existsSync(path.join(cache, pending.replace(".pending", ""), `${second.name}.app`)));
+  assert.ok(s.hasApp(second));
+});
