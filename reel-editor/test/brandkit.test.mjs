@@ -149,7 +149,29 @@ for (const studio of [false, true]) {
       lintGuide(fs.readFileSync(message, "utf8"));
       assert.match(fs.readFileSync(message, "utf8"), /WARNING: This is a development kit/);
       assert.ok(result.stdout.trim().endsWith(`${zip}\n${message}`));
+      assert.ok(fs.readdirSync(root).every((name) => !name.endsWith(".partial")));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+
+for (const [failure, script] of [["ditto fails", "exit 1"], ["ditto writes junk", 'for a; do last=$a; done; printf junk > "$last"']]) {
+  test(`brand-kit keeps the previous ZIP when ${failure}`, (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "kit-output-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const brand = path.join(root, "brand.json");
+    const zip = path.join(root, "Jane Doe Reel Editor Kit.zip");
+    const bin = path.join(root, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(brand, JSON.stringify(jane));
+    fs.writeFileSync(zip, "old");
+    fs.writeFileSync(path.join(bin, "ditto"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    const result = spawnSync(process.execPath, ["scripts/brand-kit.mjs", brand, "--dev", "--out", root], {
+      cwd: PKG_ROOT, encoding: "utf8", env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+    });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /previous ZIP was kept/);
+    assert.equal(fs.readFileSync(zip, "utf8"), "old");
+    assert.ok(fs.readdirSync(root).every((name) => !name.endsWith(".partial")));
   });
 }
 

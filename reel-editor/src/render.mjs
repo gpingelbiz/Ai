@@ -6,7 +6,10 @@ export function hyperframesBin({ app = PKG_ROOT, env = process.env } = {}) {
   const local = path.join(app, "node_modules", ".bin", "hyperframes");
   if (fs.existsSync(local)) return [local];
   if (env.REEL_CLIENT_MODE === "1") throw new Error("The video renderer is missing. Run your kit's installer again to repair this release.");
-  return ["npx", "hyperframes"];
+  let version;
+  try { version = JSON.parse(fs.readFileSync(path.join(PKG_ROOT, "package.json"), "utf8")).dependencies.hyperframes; } catch {}
+  const pinned = version ? `hyperframes ${version}, the version pinned in package.json` : "the version pinned in package.json";
+  throw new Error(`The video renderer is not installed. Run npm install in reel-editor to get ${pinned}.`);
 }
 
 export function renderEnv() {

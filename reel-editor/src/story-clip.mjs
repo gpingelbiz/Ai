@@ -65,15 +65,32 @@ export function cutArgs(video, out, end) {
     "-c:v", "libx264", "-preset", "slow", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out];
 }
 
+export function storyStampFile(clip) {
+  return path.join(path.dirname(clip), "." + path.basename(clip) + ".source.json");
+}
+
+export function writeStoryStamp(clip, video) {
+  const { size, mtimeMs } = fs.statSync(video);
+  fs.writeFileSync(storyStampFile(clip), JSON.stringify({ source: path.basename(video), size, mtimeMs: Math.round(mtimeMs) }));
+}
+
+export function storyClipMatches(clip, video) {
+  if (!fs.existsSync(clip)) return false;
+  try {
+    const stamp = JSON.parse(fs.readFileSync(storyStampFile(clip), "utf8"));
+    const { size, mtimeMs } = fs.statSync(video);
+    return stamp.size === size && stamp.mtimeMs === Math.round(mtimeMs);
+  } catch { return false; }
+}
+
 /**
  * Cut the story clip. `plan` is a plan object or the path of a plan json. Returns the same fields as story_clip.py:
- * {out, seconds, cut_at, reel_seconds}. A story-clip.mp4 already beside the reel (made from the edit plan) is kept
- * when `reuse` is true.
+ * {out, seconds, cut_at, reel_seconds}. A kept clip is reused only when `reuse` is true and its stamp matches the reel.
  */
 export function cutStoryClip(video, { plan = null, out, target, min, max, reuse = false } = {}) {
   const dest = out || path.join(path.dirname(path.resolve(video)), "story-clip.mp4");
   const dur = videoSeconds(video);
-  if (reuse && fs.existsSync(dest)) return { out: dest, seconds: Math.round(videoSeconds(dest) * 100) / 100, cut_at: "existing", reel_seconds: Math.round(dur * 100) / 100 };
+  if (reuse && fs.existsSync(dest) && storyClipMatches(dest, video)) return { out: dest, seconds: Math.round(videoSeconds(dest) * 100) / 100, cut_at: "existing", reel_seconds: Math.round(dur * 100) / 100 };
   let p = plan;
   if (typeof p === "string") { try { p = JSON.parse(fs.readFileSync(p, "utf8")); } catch { p = null; } }
   const opts = { target: target ?? STORY_DEFAULTS.target, min: min ?? STORY_DEFAULTS.min, max: max ?? STORY_DEFAULTS.max };
@@ -81,5 +98,6 @@ export function cutStoryClip(video, { plan = null, out, target, min, max, reuse 
   if (pick.how === "target") pick = pickStoryEnd({ plan: p, silences: silenceStarts(video), duration: dur, ...opts });
   const r = spawnSync(tool("ffmpeg"), cutArgs(video, dest, pick.end), { encoding: "utf8" });
   if (r.status !== 0) throw new Error(`The story clip could not be cut: ${String(r.stderr).trim().split("\n").slice(-1)[0] || "ffmpeg failed"}`);
+  writeStoryStamp(dest, video);
   return { out: dest, seconds: Math.round(pick.end * 100) / 100, cut_at: pick.how, reel_seconds: Math.round(dur * 100) / 100 };
 }

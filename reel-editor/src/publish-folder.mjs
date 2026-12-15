@@ -4,6 +4,7 @@ import path from "node:path";
 import http from "node:http";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { creditText } from "./ai-label.mjs";
 import { policyProblems } from "./policy.mjs";
 import { isYouTubeFolder, readYouTube, probe, shortEligible, shortTitle, youtubeData } from "./publish-youtube.mjs";
 
@@ -47,6 +48,8 @@ export function parseCaption(raw) {
   const text = s.trim();
   return { caption: text, hashtags: [], source: text ? "plain" : "none" };
 }
+
+const MISSING_CREDIT = "a B-roll clip needs a credit that is not on record (see broll credits.txt in the reel's work folder)";
 
 export const postText = (c) => [c.caption, c.hashtags.length ? "" : null, c.hashtags.join(" ") || null].filter((x) => x != null).join("\n").trim();
 
@@ -248,9 +251,10 @@ export function readItem(entry, { root = ROOT, now = Date.now(), settle = 60000,
   if (master.reason) { draft = true; why = master.reason; }
   if (auto && !draft && !metaPath) { draft = true; why = "auto post: the reel's check file is missing"; }
   if (auto && !draft && auto.mode === "draft") { draft = true; why = "auto post is set to Drafts, so it waits for you in Metricool"; }
+  if (!draft && Number(meta.creditsMissing) > 0) { draft = true; why = MISSING_CREDIT; }
   const trial = trialReel({ entry, dir, video, captionRaw, meta, root });
   const trialCopy = !client && wantsTrialCopy({ draft, trial, skip: !trial && publicReel({ entry, dir, video, captionRaw, meta }) });
-  const text = postText(caption);
+  const text = creditText(postText(caption), meta.credits || []);
   // A Short needs a vertical video under 3 minutes: read the file only when YouTube is one of the cross-post networks.
   const short = !client && CROSS_POST.includes("youtube") && shortEligible(probe(video));
   const providers = client ? [] : reelProviders({ text, names: [entry, dir && path.basename(dir), video && path.basename(video)], short });
@@ -273,15 +277,17 @@ function readYouTubeItem(entry, dir, files, { root, now, settle }) {
   const ai = meta.isAiGenerated ?? files.some((f) => /^b-roll \d+/i.test(f) || /runway usage/i.test(f));
   const master = publishMasterCheck(yt.video);
   const banned = bannedInCaption(`${yt.title}\n${yt.text}`);
-  const why = master.reason || yt.draftWhy || "";
+  const text = creditText(yt.text, meta.credits || []);
+  const why = text.length > 5000 ? "the description has no room for the B-roll credit"
+    : master.reason || yt.draftWhy || (Number(meta.creditsMissing) > 0 ? MISSING_CREDIT : "");
   return {
     kind: "youtube", root, entry, dir, video: yt.video, upload: yt.upload, thumbnail: yt.thumbnail, uploadThumb: yt.uploadThumb,
     needsFit: yt.needsFit, fitWhy: yt.fitWhy, problem: yt.problem || undefined, title: yt.title, pair: yt.pair,
-    text: yt.text, firstComment: yt.firstComment, isAiGenerated: !!ai, draft: !!why, why,
+    text, firstComment: yt.firstComment, isAiGenerated: !!ai, draft: !!why, why,
     warning: banned ? `${banned} (title or description)` : "",
     providers: ["youtube"], youtube: youtubeData({ type: "video", title: yt.title, isAiGenerated: !!ai }),
     durationS: yt.durationS, bytes: yt.bytes, studio: yt.studio, notes: meta.obvious ? [meta.obvious] : [],
-    caption: { caption: yt.text, hashtags: [], source: "youtube" }, captionFile: path.join(dir, "description.txt"),
+    caption: { caption: text, hashtags: [], source: "youtube" }, captionFile: path.join(dir, "description.txt"),
     trial: false, trialCopy: false, instagramType: null, tiktok: null, linkedin: null, coverMs: null,
     metaFile, checkFile: master.checkFile, masterFile: master.masterFile, masterFailure: master.reason, textcheckFile: null,
     droppedAt: Math.round(fs.statSync(dir).mtimeMs),

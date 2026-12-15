@@ -3,7 +3,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { hyperframesWords, hyperframesModel } from "../src/transcribe.mjs";
+import { hyperframesWords, hyperframesModel, parseSrt } from "../src/transcribe.mjs";
+
+test("WebVTT cues without hours are kept alongside SRT cues", () => {
+  const words = parseSrt("WEBVTT\n\n00:05.000 --> 00:06.000 align:start\nhello there\n\n01:00:01,500 --> 01:00:02,500\nsrt line\n");
+  assert.equal(words.length, 4);
+  assert.equal(words[0].start, 5);
+  assert.equal(words[1].end, 6);
+  assert.equal(words[2].start, 3601.5);
+});
 
 // A stand-in for `hyperframes transcribe ... --json`: it writes whisper-style words into -d and prints the summary.
 function fakeRun(calls, { print = (dir) => JSON.stringify({ ok: true, format: "whisper", wordCount: 2, transcriptPath: path.join(dir, "transcript.json") }), write = true } = {}) {

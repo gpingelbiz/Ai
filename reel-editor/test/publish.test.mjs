@@ -418,3 +418,45 @@ test("a YouTube folder with the CLIENT REEL note is a problem too, never a post"
     assert.equal(item.draft, undefined);
   }
 });
+
+test("items: B-roll credits reach reel captions and YouTube descriptions", (t) => {
+  const root = tmp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const entry = "2026-12-14 Reel 1";
+  const dir = path.join(root, entry);
+  const line = "B-roll credit: Ann Lee, CC BY 4.0";
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "Own it.mp4"), "x");
+  fs.writeFileSync(path.join(dir, "caption.txt"), "Own the number.\n");
+  old(path.join(dir, "Own it.mp4"));
+  const item = (meta) => {
+    fs.writeFileSync(path.join(dir, ".reel.json"), JSON.stringify(meta));
+    return readItem(entry, { root, settle: 0 });
+  };
+  const credited = item({ credits: [line], creditsMissing: 0 });
+  assert.equal(credited.text, `Own the number.\n\n${line}`);
+  assert.equal(credited.draft, false);
+  const missing = item({ credits: [], creditsMissing: 1 });
+  assert.equal(missing.draft, true);
+  assert.match(missing.why, /a B-roll clip needs a credit/);
+  const legacy = item({});
+  assert.equal(legacy.text, "Own the number.");
+  assert.equal(legacy.draft, false);
+
+  fs.writeFileSync(path.join(dir, "description.txt"), "Own the number.");
+  fs.writeFileSync(path.join(dir, "titles.txt"), "1. Own it");
+  const youtube = item({ credits: [line] });
+  assert.equal(youtube.kind, "youtube");
+  assert.ok(youtube.text.endsWith(`\n\n${line}`));
+  assert.equal(youtube.caption.caption, youtube.text);
+});
+
+test("publish post carries required B-roll credits from the plan", (t) => {
+  const work = tmp();
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const licence = { provider: "wikimedia", creator: "Ann Lee", licenseShortName: "CC BY 4.0",
+    licenseUrl: "https://creativecommons.org/licenses/by/4.0" };
+  fs.writeFileSync(path.join(work, "plan.json"), JSON.stringify({ name: "t", broll: [{ source: "wikimedia", licence }] }));
+  fs.writeFileSync(path.join(work, "caption.json"), JSON.stringify({ caption: "Own the number.", hashtags: [] }));
+  assert.equal(buildPost(work).text, "Own the number.\n\nB-roll credit: Ann Lee, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0). Cropped, trimmed and muted.");
+});

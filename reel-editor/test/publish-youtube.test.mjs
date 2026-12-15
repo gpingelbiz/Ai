@@ -110,6 +110,7 @@ test("youtube: a dropped YouTube folder posts to YouTube only, with the first RE
   assert.equal(item.youtube.title, item.title);
   assert.match(item.text, /^When a coach hears/);
   assert.ok(item.text.includes(Y.SCORECARD_LINE));
+  assert.match(item.text, /utm_content=slow-down-when-they-stall\b/);
   assert.match(item.text, /0:00 The stall/);
   assert.equal(item.firstComment, "What do you say when they stall?");
   assert.ok(item.studio.some((s) => /A\/B test.*pair 2, pair 3/.test(s)));
@@ -211,4 +212,21 @@ test("temporary link speed: reads a range and reports bytes a second", async () 
   const speed = await linkSpeed("https://x.trycloudflare.com/v.mp4", { bytes: 4096, fetchImpl });
   assert.equal(asked, "bytes=0-4095");
   assert.ok(speed > 0 && speed < 4096 / 0.015, `speed ${speed}`);
+});
+
+test("YouTube scorecard links carry a lesson slug once", () => {
+  const lesson = Y.lessonSlug("Slow down when they stall.mp4");
+  assert.equal(lesson, "slow-down-when-they-stall");
+  assert.equal(Y.lessonSlug("Écoute ça.mov"), "ecoute-ca");
+  assert.equal(Y.lessonSlug(), "");
+  assert.match(Y.lessonSlug("A".repeat(80) + ".mp4"), /^[a-z0-9-]{1,34}$/);
+  const fixed = `Intro.\n\n${Y.SCORECARD_LINE}\n\nChapters`;
+  const tagged = `${Y.SCORECARD_LINE}&utm_content=${lesson}`;
+  const text = Y.youtubeText(fixed, { lesson });
+  assert.equal(text, `Intro.\n\n${tagged}\n\nChapters`);
+  assert.equal(Y.youtubeText(text, { lesson }), text);
+  assert.equal(Y.youtubeText("Intro.", { lesson }), `Intro.\n\n${tagged}`);
+  const other = "See https://pingelconsulting.com/scorecard/?utm_source=ig";
+  assert.equal(Y.youtubeText(other, { lesson }), other);
+  assert.equal(Y.youtubeText("Intro."), `Intro.\n\n${Y.SCORECARD_LINE}`);
 });

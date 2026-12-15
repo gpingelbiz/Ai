@@ -41,9 +41,9 @@ export function normalizeWords(obj) {
 }
 
 function parseSrtTime(s) {
-  const m = s.trim().match(/(\d+):(\d+):(\d+)[,.](\d+)/);
+  const m = s.trim().match(/(?:(\d+):)?(\d{1,2}):(\d{2})[,.](\d{1,3})/);
   if (!m) return NaN;
-  return +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4] / 1000;
+  return +(m[1] || 0) * 3600 + +m[2] * 60 + +m[3] + +m[4].padEnd(3, "0") / 1000;
 }
 
 /** Cue-level SRT/VTT → words spread evenly inside each cue. Good enough for captions, rough for cuts. */
