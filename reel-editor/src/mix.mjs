@@ -6,9 +6,9 @@
 
 const clean = (s) => String(s ?? "").replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim();
 const pct = (s) => { const m = String(s).match(/(\d{1,3}(?:\.\d+)?)\s*%/); return m ? Number(m[1]) : null; };
-export const STATIC_FAMILIES = ["verdict", "note", "cover-top", "script"];
+export const STATIC_FAMILIES = ["photo-caption", "verdict", "note", "cover-top", "script"];
 
-/** A fixed four-family rotation, continued from the last static recorded in the post log. */
+/** A fixed rotation, continued from the last static recorded in the post log. */
 export function pickStaticFamily(history = []) {
   const last = [...history].filter((post) => post?.format === "static").sort((a, b) => `${a.day || a.date || ""} ${a.time || ""}`.localeCompare(`${b.day || b.date || ""} ${b.time || ""}`)).at(-1);
   const used = last?.staticFamily || last?.gridFamily || last?.family || "";
