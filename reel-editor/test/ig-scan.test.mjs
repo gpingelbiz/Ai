@@ -69,41 +69,62 @@ test("scans at most eight distinct accounts and waits between calls", async (t) 
   assert.ok(waits.every((delay) => delay >= 30_000 && delay <= 60_000));
 });
 
-test("own scan makes one read only request and restores the attached tab", async (t) => {
+// Runs the real Aside script against a stub page: profile data in a JSON script tag, one post page per post.
+async function runScript(script, { nodes = [], links = false, fetched = [], opened = [] } = {}) {
+  const lines = [];
+  const location = new URL("about:blank");
+  const data = JSON.stringify({ items: nodes });
+  await runInNewContext(`(async () => {${script}})()`, {
+    URL, AbortSignal, location,
+    document: {
+      documentElement: { className: "" },
+      querySelectorAll: () => (nodes.length ? [{ textContent: data }] : []),
+      querySelector: (selector) => (links && selector.includes("/p/") ? {} : null),
+    },
+    console: { log: (line) => lines.push(line) },
+    listBrowserTabs: async () => assert.fail("the scan must not look at the client's tabs"),
+    attachBrowserTab: async () => assert.fail("the scan must not attach to the client's tabs"),
+    openTab: async (url) => { opened.push(url); location.href = url; return { waitForTimeout: async () => {}, evaluate: async (fn) => fn() }; },
+    fetch: async (url, options) => {
+      fetched.push([url, options.method, options.credentials]);
+      return { ok: true, text: async () => '<meta name="description" content="1,200 likes, 30 comments - example.coach on December 14, 2026: &quot;Hi">' };
+    },
+  });
+  return { stdout: lines.join("\n") };
+}
+
+test("own scan reads the profile page and each post in a tab of its own", async (t) => {
   const studio = studioFor(t, ["example.peer"]);
-  const original = "https://example.org/";
-  const visited = [], attached = [], fetched = [];
-  const location = new URL(original);
+  const opened = [], fetched = [];
   let calls = 0;
+  const nodes = [
+    { code: "AAA", media_type: 8, product_type: "carousel_container", accessibility_caption: "May be an image of text", caption: { text: "Start small today" } },
+    { code: "BBB", media_type: 2, product_type: "clips", accessibility_caption: "", caption: { text: "Take a breath" } },
+  ];
   const result = await scanInstagram(studio, {
     own: true,
     now,
-    run: async (_command, [, script]) => {
-      calls++;
-      const lines = [];
-      await runInNewContext(`(async () => {${script}})()`, {
-        URL, AbortSignal, location,
-        console: { log: (line) => lines.push(line) },
-        listBrowserTabs: async () => [{ url: original, targetId: "tab" }],
-        attachBrowserTab: async (id) => attached.push(id),
-        page: {
-          goto: async (url) => { visited.push(url); location.href = url; },
-          evaluate: async (fn) => fn(),
-        },
-        fetch: async (url, options) => {
-          fetched.push([url, options.method, options.credentials]);
-          return { ok: true, url: new URL(url, location).href, json: async () => profile };
-        },
-      });
-      return { stdout: lines.join("\n") };
-    },
+    run: async (_command, [, script]) => { calls++; return runScript(script, { nodes, fetched, opened }); },
   });
   assert.equal(result.status, "ok");
   assert.equal(result.niche.accounts, 0);
   assert.equal(calls, 1);
-  assert.deepEqual(attached, ["tab"]);
-  assert.deepEqual(visited, ["https://www.instagram.com/example.coach/", original]);
-  assert.deepEqual(fetched, [["/api/v1/users/web_profile_info/?username=example.coach", "GET", "include"]]);
+  assert.deepEqual(opened, ["https://www.instagram.com/example.coach/"]);
+  assert.deepEqual(fetched, [["/p/AAA/", "GET", "include"], ["/p/BBB/", "GET", "include"]]);
+  assert.deepEqual(result.own.best.map(({ type }) => type).sort(), ["carousel", "reel"]);
+});
+
+test("a profile with post links but no post data reads as signed out", async (t) => {
+  const studio = studioFor(t);
+  const fetched = [];
+  const result = await scanInstagram(studio, {
+    own: true,
+    now,
+    run: async (_command, [, script]) => runScript(script, { links: true, fetched }),
+  });
+  assert.equal(result.status, "signed-out");
+  assert.match(result.note, /sign in to Instagram/);
+  assert.deepEqual(fetched, []);
 });
 
 test("reports a missing Aside command", async (t) => {

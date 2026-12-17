@@ -24,24 +24,22 @@ function handleOf(value) {
   return /^[a-z0-9._]{1,30}$/.test(handle) && !handle.startsWith(".") && !handle.endsWith(".") ? handle : null;
 }
 
-function profilePosts(json) {
-  const edges = json?.data?.user?.edge_owner_to_timeline_media?.edges;
-  return Array.isArray(edges) ? edges : null;
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+/** "December 11, 2026" (as Instagram writes it) to 2026-12-11. */
+function isoDate(text) {
+  const m = String(text || "").match(/^([A-Z][a-z]+) (\d{1,2}), (\d{4})$/);
+  const month = m ? MONTHS.indexOf(m[1]) + 1 : 0;
+  return month ? `${m[3]}-${String(month).padStart(2, "0")}-${m[2].padStart(2, "0")}` : null;
 }
 
-/** Lift compares likes plus comments with the median for this account. */
+/** Each post read from the profile page and its own page: type, look, opener, date and lift (likes plus comments against this account's median). */
 export function reduceProfile(json) {
-  const posts = (profilePosts(json) || []).flatMap(({ node } = {}) => {
-    if (!node) return [];
-    const type = node.__typename === "GraphSidecar" ? "carousel"
-      : node.is_video || node.__typename === "GraphVideo" || node.product_type === "clips" ? "reel" : "static";
-    const look = /\b(?:image|photo|picture) of (?:a |the )?text\b|^\s*text\b/i.test(node.accessibility_caption || "") ? "text" : "photo";
-    const caption = node.edge_media_to_caption?.edges?.[0]?.node?.text;
-    const opener = String(caption || "").split(/\r?\n/, 1)[0]
-      .replace(/@[\w.]+/g, "").trim().split(/\s+/).slice(0, 15).join(" ");
-    const engagement = (node.edge_liked_by?.count ?? node.edge_media_preview_like?.count ?? 0) + (node.edge_media_to_comment?.count ?? 0);
-    const date = node.taken_at_timestamp ? new Date(node.taken_at_timestamp * 1000).toISOString().slice(0, 10) : null;
-    return [{ type, look, engagement, opener, date }];
+  const posts = (Array.isArray(json?.posts) ? json.posts : []).map((post) => {
+    const media = Number(post.media_type);
+    const type = media === 8 ? "carousel" : media === 2 || post.product_type === "clips" ? "reel" : "static";
+    const look = /\b(?:image|photo|picture) of (?:a |the )?text\b|^\s*text\b/i.test(post.alt || "") ? "text" : "photo";
+    const opener = String(post.caption || "").split(/\r?\n/, 1)[0].replace(/@[\w.]+/g, "").trim().split(/\s+/).filter(Boolean).slice(0, 15).join(" ");
+    return { type, look, engagement: (Number(post.likes) || 0) + (Number(post.comments) || 0), opener, date: isoDate(post.date) };
   });
   const counts = posts.map((post) => post.engagement).sort((a, b) => a - b);
   const middle = Math.floor(counts.length / 2);
@@ -50,35 +48,51 @@ export function reduceProfile(json) {
 }
 
 function profileScript(handle) {
+  // A tab of its own: openTab from a one-shot aside repl call closes when the call ends, so the client's tabs are never
+  // touched. Read only: the profile page's own post data, then one plain GET of each post page for its like and comment
+  // line. (Instagram's old profile JSON address answers 404 since late 2026.)
   return `
-const tabs = await listBrowserTabs();
-const tab = tabs.find((t) => t.url?.startsWith("https://www.instagram.com/")) || tabs.find((t) => t.url);
-let result = null;
-if (tab) {
-  await attachBrowserTab(tab.targetId);
-  const previous = tab.url;
-  try {
-    await page.goto("https://www.instagram.com/${handle}/", { timeout: 10_000 });
-    result = await page.evaluate(async () => {
-      if (location.origin !== "https://www.instagram.com") return null;
-      if (location.pathname.startsWith("/accounts/login")) return { status: "signed-out" };
-      const response = await fetch("/api/v1/users/web_profile_info/?username=${handle}", {
-        method: "GET",
-        credentials: "include",
-        headers: { "X-IG-App-ID": "936619743392459" },
-        signal: AbortSignal.timeout(12_000),
-      });
-      if (response.status === 401 || new URL(response.url).pathname.startsWith("/accounts/login")) {
-        return { status: "signed-out" };
-      }
-      const json = await response.json();
-      return json.message === "login_required" || json.require_login
-        ? { status: "signed-out" } : response.ok ? json : null;
-    });
-  } finally {
-    await page.goto(previous, { timeout: 10_000 });
+const page = await openTab("https://www.instagram.com/${handle}/");
+await page.waitForTimeout(3000);
+const result = await page.evaluate(async () => {
+  if (location.origin !== "https://www.instagram.com") return null;
+  if (location.pathname.startsWith("/accounts/login")) return { status: "signed-out" };
+  const nodes = [];
+  const walk = (o) => {
+    if (!o || typeof o !== "object") return;
+    if (typeof o.code === "string" && "media_type" in o) { nodes.push(o); return; }
+    for (const v of Object.values(o)) walk(v);
+  };
+  for (const s of document.querySelectorAll('script[type="application/json"]')) {
+    if (!/"media_type"/.test(s.textContent || "")) continue;
+    try { walk(JSON.parse(s.textContent)); } catch {}
   }
-}
+  if (!nodes.length) {
+    // Signed out, the grid still shows post links but the page carries no post data.
+    const signedOut = document.documentElement.className.includes("not-logged-in") || document.querySelector('input[name="username"]') || document.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+    return signedOut ? { status: "signed-out" } : null;
+  }
+  const count = (text, re) => {
+    const m = text.match(re);
+    if (!m) return null;
+    const n = Number(m[1].replace(/,/g, ""));
+    return Math.round(m[2] === "K" ? n * 1e3 : m[2] === "M" ? n * 1e6 : n);
+  };
+  const posts = [];
+  for (const node of nodes.slice(0, 12)) {
+    try {
+      const response = await fetch("/p/" + node.code + "/", { method: "GET", credentials: "include", signal: AbortSignal.timeout(8000) });
+      if (!response.ok) continue;
+      const html = await response.text();
+      const meta = (html.match(/<meta[^>]+name="description"[^>]+content="([^"]*)"/) || [])[1] || "";
+      const likes = count(meta, /([\\d.,]+)([KM]?) likes?\\b/), comments = count(meta, /([\\d.,]+)([KM]?) comments?\\b/);
+      if (likes == null && comments == null) continue;
+      const date = (meta.match(/ on ([A-Z][a-z]+ \\d{1,2}, \\d{4})/) || [])[1] || null;
+      posts.push({ media_type: Number(node.media_type), product_type: node.product_type || "", alt: node.accessibility_caption || "", caption: node.caption?.text || "", likes: likes || 0, comments: comments || 0, date });
+    } catch {}
+  }
+  return { posts };
+});
 console.log("RESULT " + JSON.stringify(result));
 `;
 }
@@ -122,7 +136,7 @@ export async function scanInstagram(studio, { now = new Date(), run = runAside, 
         status = "signed-out";
         break;
       }
-      if (!profilePosts(json)) continue;
+      if (!Array.isArray(json?.posts) || !json.posts.length) continue;
       const posts = reduceProfile(json);
       if (account === handle) ownPosts = posts;
       else {

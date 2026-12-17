@@ -1,28 +1,31 @@
 {
-  "data": {
-    "user": {
-      "edge_owner_to_timeline_media": {
-        "edges": [
-          { "node": {
-            "__typename": "GraphSidecar",
-            "accessibility_caption": "May be an image of text that says Start small",
-            "edge_liked_by": { "count": 20 },
-            "edge_media_to_comment": { "count": 5 },
-            "edge_media_to_caption": { "edges": [{ "node": { "text": "Try this when you want to practice but only have a few spare minutes today please\nSecond line" } }] }
-          } },
-          { "node": {
-            "__typename": "GraphImage",
-            "accessibility_caption": "Photo of a notebook",
-            "edge_liked_by": { "count": 5 },
-            "edge_media_to_caption": { "edges": [{ "node": { "text": "Put the notebook where you can see it @fictional.writer" } }] }
-          } },
-          { "node": {
-            "__typename": "GraphVideo",
-            "edge_liked_by": { "count": 10 },
-            "edge_media_to_caption": { "edges": [{ "node": { "text": "Start with a short walk" } }] }
-          } }
-        ]
-      }
-    }
+ "posts": [
+  {
+   "media_type": 8,
+   "product_type": "carousel_container",
+   "alt": "May be an image of text that says Start small",
+   "caption": "Try this when you want to practice but only have a few spare minutes today please\nSecond line",
+   "likes": 20,
+   "comments": 5,
+   "date": null
+  },
+  {
+   "media_type": 1,
+   "product_type": "feed",
+   "alt": "Photo of a notebook",
+   "caption": "Put the notebook where you can see it @fictional.writer",
+   "likes": 5,
+   "comments": 0,
+   "date": null
+  },
+  {
+   "media_type": 2,
+   "product_type": "clips",
+   "alt": "",
+   "caption": "Start with a short walk",
+   "likes": 10,
+   "comments": 0,
+   "date": null
   }
+ ]
 }

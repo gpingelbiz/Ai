@@ -54,12 +54,14 @@ const NOTES = {
   unavailable: "not available right now.",
 };
 
+// Sandcastles answers {"videos":[...]} for hooks and formats; take the named list first, then any list it sent.
 function replyRows(reply, key) {
   if (Array.isArray(reply)) return reply;
-  for (const value of [reply?.[key], reply?.rows, reply?.results, reply?.data, reply?.data?.[key], reply?.data?.rows]) {
+  for (const value of [reply?.[key], reply?.videos, reply?.rows, reply?.results, reply?.data, reply?.data?.[key], reply?.data?.videos, reply?.data?.rows]) {
     if (Array.isArray(value)) return value;
   }
-  return null;
+  const lists = Object.values(reply && typeof reply === "object" ? reply : {}).filter(Array.isArray);
+  return lists.length === 1 ? lists[0] : null;
 }
 
 function nicheQuery(studio) {

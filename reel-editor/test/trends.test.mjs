@@ -120,3 +120,16 @@ test("trend brief includes fresh patterns and Instagram lift within its length l
   assert.ok(brief.length < 1600);
   assert.ok(brief.endsWith("\nModel the shape, never copy anyone's words."));
 });
+
+test("Sandcastles replies wrapped in a videos list are read", async () => {
+  const result = await pullSandcastles({ brand: {}, config: {} }, {
+    detectConnectors: connected,
+    sandcastlesCall: (_name, tool) => (tool === "top_topics"
+      ? { topics: [{ topic: "Recovery", outlier_score: 3 }] }
+      : { videos: [{ spoken_hook_madlib: "Try [habit] first", spoken_hook_category: "Advice", format_type: "reel", format_category: "Demo", outlier_score: 2 }] }),
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(result.hooks[0].pattern, "Try [habit] first");
+  assert.equal(result.formats[0].category, "Demo");
+  assert.equal(result.topics[0].topic, "Recovery");
+});
