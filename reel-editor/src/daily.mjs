@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { loadStudio, readPosts, logPost, studioLog, takeLock, parseTime, hhmm } from "./content-studio.mjs";
 import { studioMix, pickJob, pickStaticFamily } from "./mix.mjs";
-import { copyPrompt, parseCopy, neverSaid, captionText, buildSpec, photoPlan, photoPickPrompt, parsePhotoPicks, buildAltText, shortenPrompt, applyShortenedSlides } from "./studio-copy.mjs";
+import { copyPrompt, parseCopy, neverSaid, captionText, buildSpec, photoPlan, photoPickPrompt, parsePhotoPicks, buildAltText, shortenPrompt, applyShortenedSlides, pickCarouselFormat } from "./studio-copy.mjs";
 import { photoPool, pickPhotos, exportPhoto, contactSheet, markUsed, skipSummary } from "./photos.mjs";
 import { finishPhotoSet, grainStrength } from "./photo-finish.mjs";
 import { scheduledPosts, postInput, createPost, detectConnectors, needsJpeg } from "./studio-metricool.mjs";
@@ -14,6 +14,7 @@ import { codexExec, hasCodex, codexPausedUntil, imageInstructions, savedImage } 
 import { claudeBinary } from "./claude.mjs";
 import { ensureDir, writeJSON, log, warn } from "./util.mjs";
 import { trackPost, recordPublish, friendlyWhen, publishNotice, STAGES } from "./progress.mjs";
+import { refreshTrends, readTrends, trendBrief } from "./trends.mjs";
 
 /**
  * `reel daily`: the Content Studio's daily run on the client's Mac (launchd, every morning). For every open posting
@@ -111,22 +112,32 @@ function runClaude(args, timeoutMs = 300000) {
 const notify = (title, msg) => { try { spawnSync("osascript", ["-e", `display notification ${JSON.stringify(msg)} with title ${JSON.stringify(title)}`]); } catch {} };
 
 /** Copy for one slot, with one retry that tells Claude what was wrong. */
-export async function writeCopy(studio, slot, job, { posts, sandcastles, write = claudeCopy, evidenceFiles = proofScreenshots(studio.paths.root) } = {}) {
+export async function writeCopy(studio, slot, job, { posts = [], pool, now = new Date(), write = claudeCopy, evidenceFiles = proofScreenshots(studio.paths.root) } = {}) {
   const recent = posts.filter((p) => p.hook).slice(-20).map((p) => `${p.day} ${p.job}: ${p.hook}${p.angle ? ` (${p.angle})` : ""}`);
-  const staticFamily = slot.format === "static" ? pickStaticFamily(posts) : "";
+  const { format } = slot;
+  const staticFamily = format === "static" ? pickStaticFamily(posts) : "";
+  const trends = readTrends(studio.paths, { now });
+  const { fresh, niche } = trends.instagram;
+  const prefer = fresh ? [...Object.entries(niche?.byLook || {}), ...Object.entries(niche?.byType || {})]
+    .filter(([, stats]) => stats?.lift > 0).sort((a, b) => b[1].lift - a[1].lift)
+    .flatMap(([name]) => name === "photo" ? ["photo-captions", "photo-dump"] : name === "text" ? ["article", "thread"] : [name]) : [];
+  const carouselFormat = format === "carousel"
+    ? pickCarouselFormat(posts, { photos: pickPhotos(pool?.usable || [], 24).length, proof: evidenceFiles.length, prefer }) : "";
   const base = copyPrompt({
-    format: slot.format, job, client: studio.config.client, handle: studio.tokens.identity?.handle || "", guide: studio.guide, voice: studio.voice,
+    format, job, client: studio.config.client, handle: studio.tokens.identity?.handle || "", guide: studio.guide, voice: studio.voice,
     recent, slides: studio.config.carouselSlides, cta: studio.config.cta || studio.brand.cta || "", neverSay: studio.config.neverSay, date: slot.day,
     evidenceFiles: evidenceFiles.map((file) => path.basename(file)),
-    staticFamily,
+    staticFamily, carouselFormat,
   });
-  const prompt = sandcastles ? `${base}\n\nBefore writing, you may call the Sandcastles top_hooks tool with scope "all" (never "watchlist") and a query naming this post's topic, at most twice, and model the hook on a winning pattern without copying anyone's words.` : base;
-  let reply = await write(prompt, { sandcastles });
+  const brief = trendBrief(trends, { format });
+  const prompt = brief ? `${base}\n\n${brief}` : base;
+  const parse = (reply) => ({ ...parseCopy(reply, { format, slides: studio.config.carouselSlides, evidenceFiles, sourceText: `${studio.guide || ""}\n${studio.voice || ""}`, job, staticFamily, carouselFormat }), ...(carouselFormat ? { carouselFormat } : {}) });
+  let reply = await write(prompt, { sandcastles: "" });
   try {
-    return parseCopy(reply, { format: slot.format, slides: studio.config.carouselSlides, evidenceFiles, sourceText: `${studio.guide || ""}\n${studio.voice || ""}`, job, staticFamily });
+    return parse(reply);
   } catch (e) {
-    reply = await write(`${prompt}\n\nYour last reply could not be used: ${e.message}. Reply again with JSON only.`, { sandcastles });
-    return parseCopy(reply, { format: slot.format, slides: studio.config.carouselSlides, evidenceFiles, sourceText: `${studio.guide || ""}\n${studio.voice || ""}`, job, staticFamily });
+    reply = await write(`${prompt}\n\nYour last reply could not be used: ${e.message}. Reply again with JSON only.`, { sandcastles: "" });
+    return parse(reply);
   }
 }
 
@@ -230,7 +241,7 @@ const repairFailure = (message, files = []) => ({
 });
 
 /** Make one post: copy, photos, render, Made/ copy, ledger and log. Returns the post record (status "made"). */
-export async function makePost(studio, slot, { posts, connectors = {}, deps = {}, tracker = null } = {}) {
+export async function makePost(studio, slot, { posts, now, deps = {}, tracker = null } = {}) {
   const { renderSlides } = await import("./slides.mjs");
   const id = `${slot.day}-${slot.time.replace(":", "")}-${slot.format}`;
   const workDir = ensureDir(path.join(studio.paths.work, id));
@@ -239,10 +250,11 @@ export async function makePost(studio, slot, { posts, connectors = {}, deps = {}
   log(`studio: ${slot.day} ${slot.time} ${slot.format}: job ${job.name}`);
   const tr = tracker || { stage() {} };
   tr.stage(STAGES.write);
-  let copy = await (deps.writeCopy || writeCopy)(studio, slot, job, { posts, sandcastles: studio.config.sandcastles ? connectors.sandcastles : "" });
+  const candidates = await (deps.photoPool || photoPool)(studio.photoDirs || studio.photos, { checksFile: studio.paths.checks, ledgerFile: studio.paths.used, appleFile: studio.paths.applePhotos });
+  let copy = await (deps.writeCopy || writeCopy)(studio, slot, job, { posts, now, pool: candidates });
   writeJSON(path.join(workDir, "copy.json"), copy);
   tr.stage(STAGES.pick);
-  const { bySlide, vetoed, pool } = await (deps.choosePhotos || choosePhotos)(studio, copy, { workDir, pick: deps.pickPhotos !== false });
+  const { bySlide, vetoed, pool = candidates } = await (deps.choosePhotos || choosePhotos)(studio, copy, { workDir, pick: deps.pickPhotos !== false, pool: candidates });
   await (deps.drawStills === false ? Promise.resolve([]) : drawStills(studio, copy, bySlide, workDir));
   let photos = [];
   const finishEnabled = studio.tokens.imagery?.finish !== false;
@@ -333,6 +345,7 @@ export async function makePost(studio, slot, { posts, connectors = {}, deps = {}
   const record = {
     id, day: slot.day, time: slot.time, format: slot.format, job: job.name, angle: copy.angle, hook: copy.hook, slides: files.length,
     ...(slot.format === "static" ? { staticFamily: copy.slides[0]?.role || spec.slides[0]?.kind } : {}),
+    ...(copy.carouselFormat ? { carouselFormat: copy.carouselFormat } : {}),
     photos: photos.filter((p) => p.key).map((p) => ({ key: p.key, file: p.file })), aiSlides, ai, draftWhy: gate ? `it uses "${gate}", which the client never says` : "",
     made, files, text, altText, preflight, status: "made",
   };
@@ -452,7 +465,7 @@ export async function runDaily(dir, { dryRun = false, noPublish = false, only = 
     if (!dryRun) writeJSON(path.join(studio.paths.state, "daily.json"), { started: now.toISOString(), error: "The daily run started but did not finish. Check .studio/launchd.log." });
     const publishing = c.publish.mode !== "off" && !noPublish;
     let connectors = { metricool: c.metricool.connector };
-    if (c.sandcastles || (!routine && c.hosting.route === "dropbox")) { try { connectors = { ...(await (deps.detectConnectors || detectConnectors)()), metricool: c.metricool.connector }; connectors = Object.fromEntries(Object.entries(connectors).map(([k, v]) => [k, typeof v === "object" ? (v?.connected ? v.name : "") : v])); } catch {} }
+    if (!routine && c.hosting.route === "dropbox") { try { connectors = { ...(await (deps.detectConnectors || detectConnectors)()), metricool: c.metricool.connector }; connectors = Object.fromEntries(Object.entries(connectors).map(([k, v]) => [k, typeof v === "object" ? (v?.connected ? v.name : "") : v])); } catch {} }
     if (routine && deps.beforeDaily) await deps.beforeDaily();
     const posts = readPosts(studio.paths);
     const { day: today } = zonedNow(c.timezone, now);
@@ -463,6 +476,9 @@ export async function runDaily(dir, { dryRun = false, noPublish = false, only = 
     }
     const slots = openSlots({ config: c, posts, scheduled, now, day }).filter((s) => !only || s.format === only).slice(0, Number(limit || c.maxPerRun));
     if (dryRun) return { slots, retries: retryable(posts, { tz: c.timezone, now }) };
+    // The weekly trends pull calls Sandcastles and opens Instagram in Aside, so a test run never does it for real.
+    const refresh = deps.refreshTrends || (process.env.NODE_TEST_CONTEXT ? null : refreshTrends);
+    if (refresh) { try { await refresh(studio, { now }); } catch {} }
     const results = [];
     // These lanes do not need feed slots or photos. They run even when every feed slot is full.
     const { runFilmingPack, runStories } = await import("./studio-extras.mjs");
@@ -487,7 +503,7 @@ export async function runDaily(dir, { dryRun = false, noPublish = false, only = 
       let record;
       const tr = trackPost({ id: `${slot.day}-${slot.time.replace(":", "")}-${slot.format}`, name: `${slot.day} ${slot.time} ${slot.format === "static" ? "static post" : "carousel"}`, format: slot.format });
       try {
-        record = await makePost(studio, slot, { posts: readPosts(studio.paths), connectors, deps, tracker: tr });
+        record = await makePost(studio, slot, { posts: readPosts(studio.paths), now, deps, tracker: tr });
       } catch (e) {
         tr.finish("failed", { detail: String(e.message).split("\n")[0] });
         studioLog(studio.paths, `FAILED to make ${slot.day} ${slot.time} ${slot.format}: ${e.message}`);

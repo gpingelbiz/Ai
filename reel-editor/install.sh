@@ -451,14 +451,15 @@ if [ "$LOOK" = brand ]; then
   note "A few times a day this Mac tells Greg which release it runs and whether updates and checks passed (never your files or posts). See it: reel checkin   Turn it off: reel checkin off"
 fi
 
-# Client kits get two Claude skills: /content-desk (where things are, is it working, fix a reel or post) and /reel-check
-# (a short pointer to the desk's checks). Only those two folders are replaced; other skills are never touched.
+# Client kits get /content-desk, /reel-check and /brand-from-instagram when available.
+# Only those skill folders are replaced.
 if [ "$LOOK" = brand ]; then
-  for skill in content-desk reel-check; do
+  for skill in content-desk reel-check brand-from-instagram; do
     [ -f "$APP/client-skills/$skill/SKILL.md" ] || continue
     if SKILL_DIR="$HOME/.claude/skills/$skill" && rm -rf "$SKILL_DIR" && mkdir -p "$SKILL_DIR" && cp "$APP/client-skills/$skill/SKILL.md" "$SKILL_DIR/SKILL.md"; then
       case "$skill" in
         content-desk) ok "Claude content desk: in the Claude app start a chat, name it Content desk and pin it";;
+        brand-from-instagram) ok "Claude brand setup: type /brand-from-instagram in Claude to learn from your Instagram";;
         *) ok "Claude check: type /reel-check in Claude to test your reels";;
       esac
     else
@@ -477,17 +478,15 @@ if [ -n "$RELEASE" ]; then
   [ "$YES" = 1 ] || open "$out" || die "The test reel is ready at $out, but it could not be opened."
 fi
 
-# Aside: lets Claude open the key pages for a client and tell them what to click, and adds the rule that keeps Claude
-# from handing work to Aside's own AI. Client kits only. It runs inside an if, so a failure here never stops the
-# install or fires the ERR trap. A --yes or terminal-less run (the nightly pilot) only writes the Claude files unless
-# --aside was given, so it never downloads anything or touches /Applications.
+# Aside: client kits with a terminal install it by default. With --yes or no terminal (the nightly pilot),
+# only the Claude files are written unless --aside is given. The --no-aside flag skips the step.
+# It runs inside an if, so a failure here never stops the install or fires the ERR trap.
 if [ "$LOOK" = brand ] && [ "$ASIDE" != n ]; then
   ASIDE_ARGS=(aside)
   if [ "$ASIDE" != y ] && { [ "$YES" = 1 ] || [ "$HAVE_TTY" != 1 ]; }; then
     ASIDE_ARGS+=(--rule-only --no-open)
-  else
-    ask "Add the Aside browser so Claude can open your key pages for you? [Y/n]:" y
-    case "$REPLY" in n*|N*) ASIDE_ARGS+=(--rule-only --no-open) ;; esac
+  elif [ "$ASIDE" != y ]; then
+    note "Claude uses Aside to open key pages and read what is working on Instagram. Run the installer with --no-aside to skip it."
   fi
   if node "$APP/bin/reel.mjs" "${ASIDE_ARGS[@]}" 2>>"$CONF/install.log"; then
     ok "Claude's Aside rules are in place"

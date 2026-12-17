@@ -9,6 +9,7 @@ import { initStudio, withDefaults, parseTime, hhmm, studioPaths, effectiveSlots,
 import { guideReady } from "./client-status.mjs";
 import { renderBrandPrompt, kitBrandPaths, PLAIN_CHOICE } from "./brand-prompt.mjs";
 import { detectConnectors, metricoolBrands } from "./studio-metricool.mjs";
+import { SANDCASTLES_STUDIO_REASON } from "./signups.mjs";
 import { KEY_NAMES, hasKey, saveKey, removeKey, validateCredential } from "./credentials.mjs";
 import { cloudflaredBin } from "./publish-folder.mjs";
 import { kitFolders } from "./studio-routine.mjs";
@@ -44,6 +45,7 @@ export const SETUP_LINKS = Object.freeze({
   elevenlabs: "https://elevenlabs.io/app/developers/api-keys", runway: "https://dev.runwayml.com/",
   pixabay: "https://pixabay.com/api/docs/", pexels: "https://www.pexels.com/api/",
 });
+const SANDCASTLES_SETUP = `Sandcastles is ${SANDCASTLES_STUDIO_REASON}. Connect Sandcastles in Claude at ${SETUP_LINKS.metricool} and check again.`;
 
 /** What the client pastes into Claude Code so it opens the key pages in Aside. The api-keys skill does the rest. */
 export const KEY_HELP_PROMPT = "Use the api-keys skill to open my key pages in Aside and walk me to each key.";
@@ -151,6 +153,14 @@ export function createSetupSteps({ home, studioRoot, deps, config, patch }) {
         patch({ metricool: selection, timezone: brand.timezone });
         return done({ ...selection, timezone: brand.timezone });
       },
+    },
+    {
+      id: "sandcastles", title: "Connect Sandcastles", optional: false, skip: false,
+      async check() {
+        const connectors = await deps.detectConnectors();
+        return connectors.sandcastles?.connected ? done({}) : needs(SANDCASTLES_SETUP);
+      },
+      async run(state) { return this.check(state); },
     },
     {
       id: "photos", title: "Your photos", optional: false, skip: false,
@@ -366,6 +376,7 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
     const view = ({ id, title, optional, skip, secret, prompt, plainChoice }) => {
       const saved = state.steps[id] || {};
       const entry = { id, title, optional, skip, secret: !!secret, ...(prompt ? { prompt, plainChoice } : {}), status: "needs-you", ...saved };
+      if (id === "sandcastles" && entry.status === "needs-you") entry.message = SANDCASTLES_SETUP;
       if (id === "photos") {
         entry.intro = PHOTOS_TEXT.intro;
         if (transient.photos) entry.apple = transient.photos;
@@ -378,7 +389,10 @@ export function createSetup({ home = os.homedir(), studioRoot = path.join(home, 
   };
   return {
     steps, stateFile, studioRoot, snapshot,
-    next: () => { reload(); return steps.find((s) => !["done", "skipped"].includes(state.steps[s.id]?.status)); },
+    next: ({ deferSandcastles = false } = {}) => {
+      reload();
+      return steps.find((s) => !(deferSandcastles && s.id === "sandcastles") && !["done", "skipped"].includes(state.steps[s.id]?.status));
+    },
     async answer(id, answer = {}) {
       if (busy) throw new Error("A setup check is already running. Wait for it to finish.");
       const step = steps.find((s) => s.id === id);
@@ -472,7 +486,8 @@ export async function runTerminalSetup(setup, { ask, askSecret, write = console.
     }
   }
   let keyHintShown = false;
-  for (let step = edit || setup.next(); step; step = setup.next()) {
+  let deferSandcastles = false;
+  for (let step = edit || setup.next(); step; step = setup.next({ deferSandcastles })) {
     write(`\n${step.title}`);
     if (step.secret && !keyHintShown) {
       keyHintShown = true;
@@ -484,6 +499,10 @@ export async function runTerminalSetup(setup, { ask, askSecret, write = console.
     if (view.status === "done" && !["photos", "media", "schedule"].includes(step.id) && !edit) continue;
     edit = null;
     if (view.message) write(view.message);
+    if (step.id === "sandcastles") {
+      deferSandcastles = true;
+      continue;
+    }
     let answer;
     if (step.secret) {
       const choice = await ask("Add, Skip, or Add later?", "later");

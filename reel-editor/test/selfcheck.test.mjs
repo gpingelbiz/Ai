@@ -194,9 +194,9 @@ test("reel-check skill: valid frontmatter, triggers, safe rules", () => {
   assert.doesNotMatch(text, /[—–]/);
 });
 
-test("installer copies only the two desk skills, for client kits, each folder replaced on its own", () => {
+test("installer copies only the client desk skills, for client kits, each folder replaced on its own", () => {
   const sh = fs.readFileSync(path.join(PKG_ROOT, "install.sh"), "utf8");
-  const start = sh.indexOf('if [ "$LOOK" = brand ]; then\n  for skill in content-desk reel-check; do');
+  const start = sh.indexOf('if [ "$LOOK" = brand ]; then\n  for skill in content-desk reel-check brand-from-instagram; do');
   assert.ok(start > 0, "guarded step");
   const step = sh.slice(start, sh.indexOf("\nfi\n", start));
   assert.match(step, /rm -rf "\$SKILL_DIR"/);

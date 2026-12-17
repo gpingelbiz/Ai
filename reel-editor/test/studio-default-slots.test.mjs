@@ -33,6 +33,26 @@ test("the default is one carousel at 10 AM and one static post at 4 PM", () => {
   assert.deepEqual(checkStudio({ client: "C", slotsWhenGuideReady: NEW_KIT_SLOTS, metricool: { blogId: "1" } }), []);
 });
 
+test("new kits start with one story at 11 AM", () => {
+  assert.deepEqual(stored(kit()).stories, { enabled: true, slots: ["11:00"] });
+});
+
+test("rerunning setup keeps stories off when the studio has them disabled", () => {
+  const root = kit();
+  const cfg = stored(root);
+  cfg.stories.enabled = false;
+  fs.writeFileSync(studioPaths(root).config, JSON.stringify(cfg));
+  initStudio(root);
+  assert.equal(stored(root).stories.enabled, false);
+});
+
+test("trends defaults apply to older kits and invalid handles give one problem", () => {
+  assert.deepEqual(withDefaults({}).trends, { enabled: true, instagram: true, accounts: [] });
+  assert.deepEqual(checkStudio({ client: "C", metricool: { blogId: "1" }, trends: { accounts: ["bad handle!"] } }), [
+    "trends.accounts must be a list of up to 8 handles like @example.coach. Use 1 to 30 letters, numbers, periods or underscores after the optional @.",
+  ]);
+});
+
 test("without newKitSlots set, no slots are added", () => {
   const root = kit([]);
   guide(root, "# Real guide\n");

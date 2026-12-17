@@ -1,0 +1,31 @@
+{
+ "posts": [
+  {
+   "media_type": 8,
+   "product_type": "carousel_container",
+   "alt": "May be an image of text that says Start small",
+   "caption": "Try this when you want to practice but only have a few spare minutes today please\nSecond line",
+   "likes": 20,
+   "comments": 5,
+   "date": null
+  },
+  {
+   "media_type": 1,
+   "product_type": "feed",
+   "alt": "Photo of a notebook",
+   "caption": "Put the notebook where you can see it @fictional.writer",
+   "likes": 5,
+   "comments": 0,
+   "date": null
+  },
+  {
+   "media_type": 2,
+   "product_type": "clips",
+   "alt": "",
+   "caption": "Start with a short walk",
+   "likes": 10,
+   "comments": 0,
+   "date": null
+  }
+ ]
+}

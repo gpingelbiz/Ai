@@ -7,12 +7,25 @@ import { cleanCaption } from "../scripts/write-caption.mjs";
  */
 
 export const COVER_ROLES = ["cover-top", "cover-doc", "cover-card", "cover-compare", "cover-list"];
-export const STATIC_FAMILIES = ["verdict", "note", "cover-top", "script"];
+export const STATIC_FAMILIES = ["photo-caption", "verdict", "note", "cover-top", "script"];
 export const KEEP_ROLES = ["steps", "list", "stat", "compare"];
-export const ROLES = ["cover", ...COVER_ROLES, "point", "body", "list", "compare", "postcard", "notes", "story", "evidence", "stat", "steps", "quote", "close", "static", "verdict", "note", "script"];
+const CAROUSEL_ROLES = { "photo-captions": "boxes", "photo-dump": "dump", thread: "thread", article: "article" };
+const PHOTO_DECK_SLIDES = 4;
+const PHOTO_ROLES = ["boxes", "dump", "photo-caption"];
+export const ROLES = ["cover", ...COVER_ROLES, "point", "body", "list", "compare", "postcard", "notes", "story", "evidence", "stat", "steps", "quote", "close", "static", "verdict", "note", "script", ...PHOTO_ROLES, "thread", "article"];
 const clean = (s) => String(s ?? "").replace(/\r/g, "").trim();
 const oneLine = (s) => clean(s).replace(/\s+/g, " ");
 const words = (s) => oneLine(String(s).replace(/\*/g, "")).split(" ").filter(Boolean).length;
+
+export function pickCarouselFormat(history, { photos, proof, prefer = [] }) {
+  const formats = Object.keys(CAROUSEL_ROLES);
+  const used = history.map((post) => typeof post === "string" ? post : post?.carouselFormat || post?.format)
+    .findLast((name) => formats.includes(name) || name === "text-card");
+  const next = formats.indexOf(used) + 1;
+  const ordered = [...new Set([...prefer.filter((name) => formats.includes(name)), ...formats.slice(next), ...formats.slice(0, next)])];
+  const eligible = ordered.filter((name) => name === "article" || (name === "thread" ? proof > 0 : photos >= PHOTO_DECK_SLIDES));
+  return eligible.find((name) => name !== used) || eligible[0] || "text-card";
+}
 
 const POSITION_CLASS = {
   cover: "top", "cover-top": "top", "cover-doc": "card", "cover-card": "card", "cover-compare": "split", "cover-list": "top",
@@ -72,12 +85,28 @@ export function neverSaid(copy, list = []) {
 const GUIDE_LIMIT = 40000;
 
 /** The prompt for one post. Pure, so it can be tested. */
-export function copyPrompt({ format, job, client, handle, guide, voice, recent = [], slides = [5, 8], cta = "", neverSay = [], date, evidenceFiles = [], staticFamily = "" }) {
+export function copyPrompt({ format, job, client, handle, guide, voice, recent = [], slides = [5, 8], cta = "", neverSay = [], date, evidenceFiles = [], staticFamily = "", carouselFormat = "" }) {
   const carousel = format === "carousel";
   const jobName = oneLine(typeof job === "string" ? job : job?.name) || "Teach";
   const jobWhat = oneLine(typeof job === "object" ? job?.what : "");
   const coverFamilies = coverFamiliesForJob(job);
   const family = STATIC_FAMILIES.includes(staticFamily) ? staticFamily : "verdict, note, cover-top or script";
+  const deckRole = carousel && Object.hasOwn(CAROUSEL_ROLES, carouselFormat) ? CAROUSEL_ROLES[carouselFormat] : "";
+  const photoCaption = !carousel && staticFamily === "photo-caption";
+  const boxesShape = '{"role":"boxes","lines":["..."]}';
+  const boxesRule = "Use 1 to 4 caption lines over one photo, with 1 to 8 words in each line.";
+  const deckShape = {
+    boxes: boxesShape,
+    dump: '{"role":"dump","caption":"..."}',
+    thread: '{"role":"thread","step":1,"headline":"...","proofFile":"one exact supplied file token"}',
+    article: '{"role":"article","headline":"...","body":"..."}',
+  }[deckRole];
+  const deckRule = {
+    boxes: boxesRule,
+    dump: "Use one photo per slide. The caption chip is optional and can have at most 6 words.",
+    thread: "Number the steps starting at 1. Each slide has a headline of 1 to 12 words and one supplied proof screenshot.",
+    article: "Write a cream article deck. Each slide has a headline of 1 to 12 words and a body of 40 to 90 words.",
+  }[deckRole];
   const staticShape = staticFamily === "note"
     ? '{"role":"note","label":"...","text":"..."}'
     : staticFamily === "cover-top"
@@ -85,9 +114,10 @@ export function copyPrompt({ format, job, client, handle, guide, voice, recent =
       : staticFamily === "script"
         ? '{"role":"script","label":"...","headline":"...","say":"..."}'
         : '{"role":"verdict","headline":"..."}';
-  const shape = carousel
+  const newShape = deckShape || (photoCaption ? boxesShape : "");
+  const shape = carousel && !newShape
     ? `{"angle":"...","hook":"...","slides":[{"role":"${coverFamilies[0]}","headline":"...","sub":"..."},{"role":"point","headline":"...","body":"..."},{"role":"list","headline":"...","items":["...","...","..."]},{"role":"compare","headline":"...","left":{"label":"...","value":"..."},"right":{"label":"...","value":"..."}},{"role":"postcard","postText":"..."},{"role":"notes","headline":"...","lines":["...","..."]},{"role":"story","caption":"..."},{"role":"steps","headline":"...","steps":["...","...","..."]}${evidenceFiles.length ? ',{"role":"evidence","proofFile":"one exact supplied file token","sourceLabel":"what this supplied proof is"}' : ""},{"role":"close","headline":"...","body":"..."}],"caption":"line 1\\nline 2","hashtags":["#a","#b","#c"]}`
-    : `{"angle":"...","hook":"...","slides":[${staticShape}],"caption":"line 1\\nline 2","hashtags":["#a","#b","#c"]}`;
+    : `{"angle":"...","hook":"...","slides":[${newShape || staticShape}],"caption":"line 1\\nline 2","hashtags":["#a","#b","#c"]}`;
   return [
     `You write one Instagram ${carousel ? "carousel" : "single-image post (a static)"} for ${client}${handle ? ` (${handle})` : ""}. It is published automatically, with no person reviewing it, so it must be right as written.`,
     "",
@@ -96,18 +126,23 @@ export function copyPrompt({ format, job, client, handle, guide, voice, recent =
     "Rules:",
     `- Write only in ${client}'s voice and only from their brand guide and voice notes below: their buyer, their words, their beliefs, their offer. Obey every rule in the guide's never-do list, word bank, proof and compliance rules, AI policy and CTA rules.`,
     "- Never invent a number, result, client, testimonial, quote, date or story. Use a real detail from the guide or say the idea without one.",
-    carousel
+    deckRole
+      ? `- Use role "${deckRole}" on every slide. Write ${PHOTO_ROLES.includes(deckRole) ? PHOTO_DECK_SLIDES : `${slides[0]} to ${slides[1]}`} slides. ${deckRule}`
+      : photoCaption ? `- Write one slide with role "boxes". ${boxesRule}`
+      : carousel
       ? `- ${slides[0]} to ${slides[1]} slides. Slide 1 uses ${coverFamilies.map((x) => `role "${x}"`).join(" or ")} for this ${jobName} job. Cover copy has at most 18 words total. Then one idea per slide, at most 32 words total with no body or sub over 24 words. Use role "point" for a headline and body, "list" for a headline and 3 to 5 short items, "compare" for a headline and two short sides, "postcard" for one supplied social-style statement in postText, "notes" for a title and 2 to 6 short lines, "story" for one documentary caption that only makes sense over a real client photo, "steps" for a headline and 3 to 5 short steps, "stat" for one number that appears word for word in the brand guide with its source (fields number, headline, body, source), or "quote" for words that appear word for word in the brand guide or voice notes, said by ${client} (fields quote, by, context). Slide 2 must stand on its own, use a different text-position family than slide 1, and pull the reader forward with a consequence, contradiction, proof point or first step. The last slide (role "close") lands the one useful idea the reader keeps.`
       : `- One slide in the ${family} family. Verdict uses role "verdict" and 5 to 11 headline words. Note uses role "note" and 7 to 18 words in text. Candid Lesson uses role "cover-top", a real photo, and at most 18 words. Say This Instead uses role "script", a 6 to 10 word headline and 10 to 18 words in say, at most 28 total. It has to work alone in the feed.`,
-    carousel ? '- Cover fields: cover-top and cover-list use headline plus optional sub; cover-doc uses optional headline plus optional corner (tl, tr, bl or br); cover-card uses headline, optional sub and optional side (left or right); cover-compare uses optional headline, left and right objects with label and text, plus optional decision (left or right).' : "",
-    carousel && /story/i.test(jobName)
+    carousel && !deckRole ? '- Cover fields: cover-top and cover-list use headline plus optional sub; cover-doc uses optional headline plus optional corner (tl, tr, bl or br); cover-card uses headline, optional sub and optional side (left or right); cover-compare uses optional headline, left and right objects with label and text, plus optional decision (left or right).' : "",
+    carousel && !deckRole && /story/i.test(jobName)
       ? "- This is a Story carousel. Use scenes, not keep-this slides: no steps, list, stat or compare roles."
-      : carousel ? "- This is a teaching carousel. Include 2 or 3 keep-this slides using steps, list (rendered as checklist), stat or compare." : "",
-    evidenceFiles.length
+      : carousel && !deckRole ? "- This is a teaching carousel. Include 2 or 3 keep-this slides using steps, list (rendered as checklist), stat or compare." : "",
+    deckRole === "thread"
+      ? `- Use one of these exact proofFile tokens on each slide: ${evidenceFiles.join(", ")}. Never reconstruct proof.`
+      : newShape ? "" : evidenceFiles.length
       ? `- You may use role "evidence" only for a real proof screenshot the client supplied. proofFile must be one of these exact tokens, and sourceLabel must truthfully name it: ${evidenceFiles.join(", ")}. Never reconstruct proof.`
       : "- Never use role \"evidence\" because the client supplied no proof screenshot for this run.",
-    "- A story is eligible only when the renderer can pair it with a real unused client photo and an explicit focal point. Never turn AI B-roll into a story.",
-    "- Each slide stands on its own: never start one with And, So, But or Because. No slide numbers, no \"swipe\", no \"link in bio\", no handle on the slides.",
+    newShape ? "" : "- A story is eligible only when the renderer can pair it with a real unused client photo and an explicit focal point. Never turn AI B-roll into a story.",
+    `- Each slide stands on its own: never start one with And, So, But or Because. ${deckRole === "thread" ? "No" : "No slide numbers, no"} "swipe", no "link in bio", no handle on the slides.`,
     "- In a headline, wrap the one phrase that carries the point in *asterisks* (it is set in the brand accent). At most one per headline.",
     "- Plain punctuation everywhere: periods, commas, question marks. No dashes of any kind, no semicolons, no ellipses, no emojis on the slides.",
     "- Caption: 3 to 8 short lines in the same voice. The first line restates the hook. Then the point in their words. Exactly 3 hashtags the guide would use.",
@@ -123,7 +158,7 @@ export function copyPrompt({ format, job, client, handle, guide, voice, recent =
     "VOICE NOTES:",
     String(voice || "(none)").slice(0, 8000),
     "",
-    `Reply with JSON only, no prose and no code fence, in this shape (roles as needed): ${shape}`,
+    `Reply with JSON only, no prose and no code fence, in this shape${newShape ? "" : " (roles as needed)"}: ${shape}`,
   ].filter((l) => l !== "").join("\n");
 }
 
@@ -168,6 +203,7 @@ function enforceWordBudgets(slides, { format, max }) {
   const out = [];
   for (let index = 0; index < slides.length; index++) {
     const slide = slides[index];
+    if (PHOTO_ROLES.includes(slide.role) || ["thread", "article"].includes(slide.role)) { out.push(slide); continue; }
     const isCover = format !== "static" && (index === 0 || slide.role === "cover" || COVER_ROLES.includes(slide.role));
     const limit = isCover ? 18 : slide.role === "verdict" ? 11 : slide.role === "note" ? 18 : slide.role === "script" ? 28 : 32;
     const subWords = Math.max(words(slide.body), words(slide.sub));
@@ -184,6 +220,7 @@ function enforceWordBudgets(slides, { format, max }) {
 
 function repairSlideTwo(slides) {
   if (slides.length < 2 || textPositionClass(slides[0].role) !== textPositionClass(slides[1].role)) return slides;
+  if (Object.values(CAROUSEL_ROLES).includes(slides[1].role)) return slides;
   const next = slides.slice();
   const role = textPositionClass(slides[0].role) === "center" ? "point" : "body";
   next[1] = genericSlide(slideTextValues(slides[1]).join(" "), role);
@@ -192,13 +229,14 @@ function repairSlideTwo(slides) {
 
 function staticAsFamily(slide, family) {
   if (!STATIC_FAMILIES.includes(family)) return slide;
+  if (family === "photo-caption") return { role: family, lines: slide.lines };
   if (family === "verdict") return { role: family, headline: slide.headline || slide.text };
   if (family === "note") return { role: family, text: [slide.text || slide.headline, slide.body].filter(Boolean).join(" "), ...(slide.label ? { label: slide.label } : {}) };
   if (family === "cover-top") return { role: family, headline: slide.headline || slide.text, ...((slide.sub || slide.body) ? { sub: slide.sub || slide.body } : {}) };
   return { role: family, headline: slide.headline, say: slide.say || slide.body || slide.text, ...(slide.label ? { label: slide.label } : {}) };
 }
 
-export function parseCopy(text, { format, slides: range = [5, 8], evidenceFiles = [], sourceText = "", job = null, staticFamily = "" } = {}) {
+export function parseCopy(text, { format, slides: range, evidenceFiles = [], sourceText = "", job = null, staticFamily = "", carouselFormat = "" } = {}) {
   const s = String(text);
   const a = s.indexOf("{"), b = s.lastIndexOf("}");
   if (a < 0 || b <= a) throw new Error("no JSON in the reply");
@@ -262,18 +300,23 @@ export function parseCopy(text, { format, slides: range = [5, 8], evidenceFiles 
       if (raw?.context) out.context = plainText(raw.context, { accent: false });
       delete out.body;
     }
-    if (role === "evidence") {
-      const asked = oneLine(raw?.proofFile || raw?.file || raw?.image || raw?.screenshot);
+    if (role === "boxes" || role === "photo-caption") {
+      out.lines = (Array.isArray(raw.lines) ? raw.lines : []).map((line) => plainText(line?.text ?? line, { accent: false }));
+    }
+    if (role === "dump") out.caption = plainText(raw.caption, { accent: false });
+    if (role === "thread") out.step = Number(raw.step ?? i + 1);
+    if (role === "evidence" || role === "thread") {
+      const asked = oneLine(raw?.proofFile || (role === "evidence" ? raw?.file || raw?.image || raw?.screenshot : ""));
       const matches = evidenceFiles.filter((file) => file === asked || String(file).split(/[\\/]/).at(-1) === asked);
-      if (matches.length !== 1) throw new Error(`slide ${i + 1} evidence does not name one supplied proof screenshot`);
+      if (!asked || matches.length !== 1) throw new Error(`slide ${i + 1} ${role} does not name one supplied proof screenshot`);
       out.evidenceFile = matches[0];
-      out.sourceLabel = plainText(raw?.sourceLabel || raw?.label || raw?.source, { accent: false });
+      if (role === "evidence") out.sourceLabel = plainText(raw?.sourceLabel || raw?.label || raw?.source, { accent: false });
       delete out.body;
     }
     return out;
   });
   for (const [i, sl] of slides.entries()) {
-    if (!["postcard", "story", "evidence", "quote", "note", "cover-doc", "cover-compare"].includes(sl.role) && !sl.headline) throw new Error(`slide ${i + 1} has no headline`);
+    if (![...PHOTO_ROLES, "postcard", "story", "evidence", "quote", "note", "cover-doc", "cover-compare"].includes(sl.role) && !sl.headline) throw new Error(`slide ${i + 1} has no headline`);
     if (sl.role === "compare" && !(sl.left.value && sl.right.value)) sl.role = "point";
     if (sl.role === "cover-compare" && !(sl.left.text && sl.right.text && sl.left.label && sl.right.label)) throw new Error(`slide ${i + 1} cover-compare needs left and right labels and text`);
     if (sl.role === "list" && sl.items.length < 3) { sl.body = [sl.body, ...(sl.items || [])].filter(Boolean).join(". "); sl.role = "point"; delete sl.items; }
@@ -292,9 +335,17 @@ export function parseCopy(text, { format, slides: range = [5, 8], evidenceFiles 
     if (sl.role === "quote" && !(sl.quote && sl.by && inSource(sl.quote, sourceText))) { sl.role = "point"; sl.headline = sl.headline || sl.quote; delete sl.quote; delete sl.by; delete sl.context; }
     if (sl.role === "point" && !sl.headline) throw new Error(`slide ${i + 1} has no headline`);
   }
+  const requestedRole = format !== "static" && Object.hasOwn(CAROUSEL_ROLES, carouselFormat) ? CAROUSEL_ROLES[carouselFormat] : "";
+  const deckRole = requestedRole || Object.values(CAROUSEL_ROLES).find((role) => role === slides[0].role);
+  if ((requestedRole && PHOTO_ROLES.includes(deckRole)) || !range) {
+    range = PHOTO_ROLES.includes(deckRole) ? [PHOTO_DECK_SLIDES, PHOTO_DECK_SLIDES] : [5, 8];
+  }
   let list = slides;
   if (format === "static") list = [staticAsFamily(slides[0], staticFamily)];
-  else {
+  else if (deckRole) {
+    if (list.some((slide) => slide.role !== deckRole)) throw new Error(`a ${deckRole} carousel needs role "${deckRole}" on every slide`);
+    if (list.length < range[0] || list.length > range[1]) throw new Error(`a carousel needs ${range[0]} to ${range[1]} slides, got ${list.length}`);
+  } else {
     if (!(list[0].role === "cover" || COVER_ROLES.includes(list[0].role))) list[0].role = "cover";
     if (!list[0].headline && list[0].role !== "cover-doc" && list[0].role !== "cover-compare") throw new Error("slide 1 has no headline");
     if (job && !coverFamiliesForJob(job).includes(list[0].role)) throw new Error(`${oneLine(typeof job === "string" ? job : job?.name)} needs ${coverFamiliesForJob(job).join(" or ")} on slide 1`);
@@ -328,12 +379,20 @@ export function parseCopy(text, { format, slides: range = [5, 8], evidenceFiles 
     if (slide.role === "verdict") rangeWords(slide.headline, 5, 11, `${at} verdict headline`);
     if (slide.role === "note") rangeWords(slide.text, 7, 18, `${at} note text`);
     if (slide.role === "script") { rangeWords(slide.headline, 6, 10, `${at} script headline`); rangeWords(slide.say, 10, 18, `${at} script say`); }
+    if (slide.role === "boxes" || slide.role === "photo-caption") {
+      if (!slide.lines || slide.lines.length < 1 || slide.lines.length > 4) throw new Error(`${at} ${slide.role} needs 1 to 4 lines`);
+      for (const line of slide.lines) rangeWords(line, 1, 8, `${at} ${slide.role} line`);
+    }
+    if (slide.role === "dump" && slide.caption) rangeWords(slide.caption, 1, 6, `${at} dump caption`);
+    if (slide.role === "thread" || slide.role === "article") rangeWords(slide.headline, 1, 12, `${at} ${slide.role} headline`);
+    if (slide.role === "thread" && (!Number.isSafeInteger(slide.step) || slide.step < 1 || (deckRole === "thread" && slide.step !== index + 1))) throw new Error(`${at} thread needs the step number ${index + 1}`);
+    if (slide.role === "article") rangeWords(slide.body || "", 40, 90, `${at} article body`);
   }
-  if (slideWordCount(list[0]) > (format === "static" && list[0].role === "static" ? 32 : format === "static" ? ({ verdict: 11, note: 18, script: 28, "cover-top": 18 }[list[0].role] || 32) : 18)) throw new Error(`the ${format === "static" ? list[0].role : "cover"} is too long (${slideWordCount(list[0])} words)`);
+  if (!deckRole && !PHOTO_ROLES.includes(list[0].role) && slideWordCount(list[0]) > (format === "static" && list[0].role === "static" ? 32 : format === "static" ? ({ verdict: 11, note: 18, script: 28, "cover-top": 18 }[list[0].role] || 32) : 18)) throw new Error(`the ${format === "static" ? list[0].role : "cover"} is too long (${slideWordCount(list[0])} words)`);
   const caption = cleanCaption(clean(j.caption));
   if (!caption) throw new Error("the reply has no caption");
   const hashtags = (Array.isArray(j.hashtags) ? j.hashtags : []).map((h) => `#${String(h).replace(/^#+/, "").replace(/[^\p{L}\p{N}_]/gu, "")}`).filter((h) => h.length > 1).slice(0, 3);
-  return { angle: oneLine(j.angle), hook: plainText(j.hook || list[0].headline || list[0].text || list[0].say, { accent: false }), slides: list, caption, hashtags };
+  return { angle: oneLine(j.angle), hook: plainText(j.hook || list[0].headline || list[0].text || list[0].say || list[0].lines?.[0] || list[0].caption || (deckRole === "dump" ? caption.split("\n")[0] : ""), { accent: false }), slides: list, caption, hashtags };
 }
 
 /** The caption as it posts: the lines, a blank line, the hashtags. */
@@ -341,7 +400,7 @@ export const captionText = (copy) => [copy.caption, (copy.hashtags || []).join("
 
 /** How many photos a post can use: the cover and the point slides of a carousel, the one static. */
 export function photoSlots(copy) {
-  return copy.slides.filter((s) => ["cover", ...COVER_ROLES, "point", "story", "static", "close"].includes(s.role)).length;
+  return copy.slides.filter((s) => ["cover", ...COVER_ROLES, ...PHOTO_ROLES, "point", "story", "static", "close"].includes(s.role)).length;
 }
 
 /** The main face's centre height (0 top, 1 bottom) in a photo report, or null. */
@@ -371,6 +430,14 @@ export function buildSpec(copy, photos = [], { format, outDir }) {
     const body = s.body || "";
     const fy = faceY(p);
     const pos = aim(p);
+    if (PHOTO_ROLES.includes(s.role)) {
+      if (!photo && s.role !== "dump" && format === "static") return { kind: "static", headline: s.lines[0], ...(s.lines.length > 1 ? { sub: s.lines.slice(1).join(" ") } : {}) };
+      if (!photo) throw new Error(`${s.role} slide ${i + 1} needs a photo`);
+      if (s.role === "dump") return { kind: "dump", photo, ...(s.caption ? { caption: s.caption } : {}) };
+      return { kind: "boxes", photo, lines: s.lines };
+    }
+    if (s.role === "thread") return { kind: "thread", headline: s.headline, step: s.step, screenshot: s.evidenceFile };
+    if (s.role === "article") return { kind: "article", headline: s.headline, body };
     if (COVER_ROLES.includes(s.role)) {
       // No usable real photo (an empty or spent photo folder): keep the words on a type-only layout instead of failing
       // the whole post (2026-10-30: a client with an empty Photos folder lost every carousel to this).
@@ -445,7 +512,8 @@ function separateSlide2(slides) {
  * carousel, never two photo slides in a row past the cover when the pool is short. Returns slide indexes.
  */
 export function photoPlan(copy, available) {
-  const want = copy.slides.map((s, i) => (["cover", ...COVER_ROLES, "story", "static"].includes(s.role) ? i : null)).filter((i) => i != null);
+  const required = copy.slides.flatMap((s, i) => PHOTO_ROLES.includes(s.role) ? [i] : []);
+  const want = required.concat(copy.slides.map((s, i) => (["cover", ...COVER_ROLES, "story", "static"].includes(s.role) ? i : null)).filter((i) => i != null));
   const points = copy.slides.map((s, i) => (["point", "close"].includes(s.role) ? i : null)).filter((i) => i != null);
   const plan = want.slice(0, available);
   let left = available - plan.length;
@@ -465,7 +533,7 @@ export function photoPickPrompt({ sheet, count, copy, plan, guide, allowProgress
     "Slides that need a photo:",
     ...plan.map((i) => {
       const slide = copy.slides[i];
-      const lead = slide.headline || slide.caption || slide.postText || "";
+      const lead = slide.headline || slide.caption || slide.postText || (PHOTO_ROLES.includes(slide.role) ? slide.lines?.join(". ") : "") || "";
       return `- slide ${i + 1} (${slide.role}): ${lead.replace(/\*/g, "")}${slide.body ? ` / ${slide.body}` : ""}`;
     }),
     "",
@@ -513,7 +581,7 @@ export function buildAltText(spec, photos = [], { max = 300 } = {}) {
     const words = visibleSlideText(slide);
     const description = oneLine(photos[i]?.visualDescription);
     const text = description ? [description.replace(/[.]+$/, ""), words ? `Text reads: ${words}` : ""].filter(Boolean).join(". ") : words;
-    return text.slice(0, max).trim();
+    return (text || (slide.kind === "dump" ? "Photo." : "")).slice(0, max).trim();
   });
 }
 

@@ -10,6 +10,8 @@ import { policyApplies, policyProblems } from "./policy.mjs";
 import { guideReady, clientStatus } from "./client-status.mjs";
 import { ensureDir, readJSON, writeJSON } from "./util.mjs";
 import { trackPost, STAGES } from "./progress.mjs";
+import { photoPool, exportPhoto, markUsed } from "./photos.mjs";
+import { readTrends, trendBrief } from "./trends.mjs";
 
 const text = (s) => typeof s === "string" ? s.trim() : "";
 const words = (s) => text(s).split(/\s+/).filter(Boolean).length;
@@ -45,10 +47,12 @@ const instructions = (studio) => [
   `VOICE:\n${studio.voice.slice(0, 8000)}`,
 ].join("\n\n");
 
-export function storyPrompt(studio, { day, time }, posts) {
+export function storyPrompt(studio, { day, time }, posts, { now } = {}) {
+  const topics = trendBrief(readTrends(studio.paths, { now })).split("\n").find((line) => line.startsWith("Topics: "));
   return [
     instructions(studio),
     `Write one interactive Instagram STORY game for ${day} ${time}. Give the viewer something to DO. Never a lesson or an explanation.`,
+    ...(topics ? [`This week's topics: ${topics.slice("Topics: ".length)}`] : []),
     'Choose type "spot" (what is wrong with this text?), "ab" (which would you pick?), or "keep" (keep or kill this note?). End question with ?. Include action "Reply with your pick" or "Reply with the word you would change". These are reply games, not native poll stickers.',
     "excerpt must be an EXACT short excerpt from the supplied guide. For ab, left and right are DIFFERENT exact short excerpts from the guide. Do not make up a customer message. At most 18 visible words in total, including the A/B or KEEP/KILL labels and the reply action. No answer or teaching paragraph.",
     `Avoid these recent games: ${posts.filter((p) => p.format === "story").slice(-14).map((p) => p.hook).join("; ")}`,
@@ -71,7 +75,12 @@ export function parseStory(reply, studio) {
   return { ...game, visible };
 }
 
-export function storySpec(game) {
+export function storySpec(game, photo) {
+  if (photo) {
+    const choices = game.type === "ab" ? [`A ${game.left}`, `B ${game.right}`]
+      : game.type === "keep" ? [game.excerpt, "KEEP / KILL"] : [game.excerpt];
+    return { width: 1080, height: 1920, slides: [{ kind: "boxes", photo, lines: [game.question, ...choices, game.action] }] };
+  }
   return { width: 1080, height: 1920, slides: [game.type === "ab"
     ? { kind: "compare", headline: game.question, left: { label: "A", value: game.left }, right: { label: "B", value: game.right }, decisionLine: game.action }
     : { kind: "body", headline: game.question, sub: `${game.excerpt}\n\n${game.type === "keep" ? "KEEP / KILL\n" : ""}${game.action}` }] };
@@ -91,10 +100,19 @@ export async function runStories(studio, { now = new Date(), noPublish = false, 
     let record;
     const tr = trackPost({ id, name: `${day} ${time} story`, format: "story" });
     try {
-      const game = await writeChecked(storyPrompt(studio, { day, time }, readPosts(studio.paths)), (reply) => parseStory(reply, studio), deps.writeStory || claudeCopy);
+      const game = await writeChecked(storyPrompt(studio, { day, time }, readPosts(studio.paths), { now }), (reply) => parseStory(reply, studio), deps.writeStory || claudeCopy);
       tr.stage(STAGES.slides);
-      const spec = storySpec(game);
       const work = ensureDir(path.join(studio.paths.work, id));
+      let photo, exported;
+      // Every other day a story goes over one of the client's unused photos; no photo (or no readable pool) keeps the card look.
+      if ((Date.parse(day) / 86400000) % 2 === 0) {
+        try {
+          const pool = await (deps.photoPool || photoPool)(studio.photoDirs || studio.photos, { checksFile: studio.paths.checks, ledgerFile: studio.paths.used, appleFile: studio.paths.applePhotos });
+          [photo] = pool.usable;
+          if (photo) exported = await (deps.exportPhoto || exportPhoto)(photo.file, path.join(work, "photo.jpg"));
+        } catch { photo = exported = undefined; }
+      }
+      const spec = storySpec(game, exported);
       const pngs = await (deps.renderSlides || renderSlides)(spec, { brand: studio.tokens, outDir: work });
       const preflight = await runStudioPreflight({ spec, files: pngs, brand: studio.tokens, options: { neverSay: studio.config.neverSay } }, deps.preflightSlides);
       tr.stage(STAGES.checking);
@@ -108,6 +126,7 @@ export async function runStories(studio, { now = new Date(), noPublish = false, 
       const files = pngs.map((f) => { const to = path.join(made, "Story.png"); fs.copyFileSync(f, to); return to; });
       record = { id, day, time, format: "story", hook: game.question, made, files, text: game.visible, altText: [game.visible], ai: studio.config.ai.label === "always", preflight, status: "made" };
       writeJSON(path.join(made, "game.json"), game);
+      if (photo) markUsed(studio.paths.used, [photo], { post: id, date: day });
       logPost(studio.paths, record);
       if (noPublish || studio.config.daily.publisher === "claude") { tr.finish("ready", { detail: "Saved in your Made folder." }); results.push(record); }
       else { tr.stage(STAGES.sending); results.push(await publishPost(studio, record, { deps })); }

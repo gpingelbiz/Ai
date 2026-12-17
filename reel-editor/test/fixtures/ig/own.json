@@ -1,0 +1,31 @@
+{
+ "posts": [
+  {
+   "media_type": 1,
+   "product_type": "feed",
+   "alt": "",
+   "caption": "Make room for practice",
+   "likes": 9,
+   "comments": 1,
+   "date": "December 15, 2026"
+  },
+  {
+   "media_type": 8,
+   "product_type": "carousel_container",
+   "alt": "May be an image of text that says Start small",
+   "caption": "Here is one small way to make a new habit feel easier to start today\nTry it tomorrow",
+   "likes": 36,
+   "comments": 4,
+   "date": "December 14, 2026"
+  },
+  {
+   "media_type": 2,
+   "product_type": "clips",
+   "alt": "",
+   "caption": "Take a breath first",
+   "likes": 20,
+   "comments": 0,
+   "date": "December 13, 2026"
+  }
+ ]
+}

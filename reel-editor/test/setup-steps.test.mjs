@@ -16,7 +16,7 @@ function fixture(t, overrides = {}) {
   const deps = {
     run(bin, args) { calls.push([bin, args]); return { status: 0, stdout: args[0] === "auth" ? '{"loggedIn":true}' : 'Logged in using ChatGPT' }; },
     login: () => assert.fail("no real login"),
-    detectConnectors: async () => ({ metricool: { connected: true, name: "My Metricool" } }),
+    detectConnectors: async () => ({ metricool: { connected: true, name: "My Metricool" }, sandcastles: { connected: true, name: "Sandcastles" } }),
     metricoolBrands: async () => [{ id: "1", label: "Brand One", timezone: "America/Phoenix", networks: ["instagram", "facebook"] }, { id: "2", label: "Brand Two", timezone: "America/Chicago", networks: ["instagram"] }],
     fetchFn: async () => ({ status: 200 }),
     directReady: () => true,
@@ -32,7 +32,7 @@ test("resume after every ordered step, with no reapplication of saved answers", 
   const f = fixture(t);
   let setup = f.make();
   const answers = {
-    claude: { action: "check" }, metricool: brandAnswer, photos: {}, media: { route: "tunnel" }, brand: { action: "later" }, schedule: { posting: "off" },
+    claude: { action: "check" }, metricool: brandAnswer, sandcastles: { action: "check" }, photos: {}, media: { route: "tunnel" }, brand: { action: "later" }, schedule: { posting: "off" },
     "key-elevenlabs": { action: "skip" }, "key-runway": { action: "later" }, "key-pixabay": { value: "test-only" }, "key-pexels": { action: "later" },
     codex: { action: "check" }, health: { action: "skip" }, routines: { action: "check" },
   };
@@ -123,6 +123,7 @@ test("plain look for now is saved as skipped, not failed", async (t) => {
   const f = fixture(t), setup = f.make();
   await setup.answer("claude", { action: "check" });
   await setup.answer("metricool", brandAnswer);
+  await setup.answer("sandcastles", { action: "check" });
   await setup.answer("photos", {});
   await setup.answer("media", { route: "tunnel" });
   assert.equal(setup.next().id, "brand");

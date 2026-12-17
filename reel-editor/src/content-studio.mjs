@@ -79,6 +79,7 @@ export const STUDIO_DEFAULTS = {
   daily: { publisher: "legacy" },
   reels: { rawIntake: true, publisher: "legacy", enabled: true, earliest: 8, latest: 20, fallbackHour: 12, gapHours: 2, look: "auto", trial: false },
   stories: { enabled: false, slots: ["08:00", "11:00", "17:00"] },
+  trends: { enabled: true, instagram: true, accounts: [] },
   filming: { enabled: false },
   health: { pingUrl: "" },
   metricool: { brand: "", blogId: "", networks: ["instagram"], connector: "" },
@@ -175,6 +176,16 @@ export function checkStudio(config, { publishing = true } = {}) {
   for (const kind of ["daily", "reels"]) if (!["legacy", "claude"].includes(c[kind]?.publisher)) out.push(`${kind}.publisher is legacy or claude`);
   if (![true, false, "both"].includes(c.reels?.trial)) out.push('reels.trial is true (Trial Reel only), false (normal reel), or "both" (normal plus a separate Trial Reel)');
   if (typeof c.stories?.enabled !== "boolean" || !Array.isArray(c.stories?.slots) || c.stories.slots.some((s) => !parseTime(s))) out.push("stories needs enabled (true or false) and slots like [\"08:00\",\"11:00\",\"17:00\"]");
+  const { trends = STUDIO_DEFAULTS.trends } = config || {};
+  if (!trends || typeof trends !== "object" || Array.isArray(trends)) out.push("trends is settings like {\"enabled\": true}");
+  else {
+    const { enabled, instagram, accounts } = { ...STUDIO_DEFAULTS.trends, ...trends };
+    if (typeof enabled !== "boolean") out.push("trends.enabled is true or false");
+    if (typeof instagram !== "boolean") out.push("trends.instagram is true or false");
+    if (!Array.isArray(accounts) || accounts.length > 8 || accounts.some((handle) => typeof handle !== "string" || !/^@?[A-Za-z0-9._]{1,30}$/.test(handle))) {
+      out.push("trends.accounts must be a list of up to 8 handles like @example.coach. Use 1 to 30 letters, numbers, periods or underscores after the optional @.");
+    }
+  }
   if (typeof c.filming?.enabled !== "boolean") out.push("filming.enabled is true (a Sunday filming pack) or false");
   if (c.health?.pingUrl) {
     try { const u = new URL(c.health.pingUrl); if (u.protocol !== "https:" || u.username || u.password || u.hash) throw new Error(); }
@@ -272,9 +283,10 @@ const readText = (f) => { try { return fs.readFileSync(f, "utf8"); } catch { ret
 export function loadStudio(dir, { publishing = true } = {}) {
   const paths = studioPaths(dir);
   if (!fs.existsSync(paths.config)) throw new Error(`no studio.json in ${paths.root} (run the Reels installer)`);
-  const config = withDefaults(readJSON(paths.config));
+  const saved = readJSON(paths.config);
+  const config = withDefaults(saved);
   if (!config.timezone) config.timezone = macZone();
-  const problems = checkStudio(config, { publishing });
+  const problems = checkStudio(saved, { publishing });
   if (!fs.existsSync(paths.brandJson)) problems.push(`brand/brand.json is missing in ${paths.root}`);
   if (problems.length) throw new Error(`studio.json needs fixing:\n- ${problems.join("\n- ")}`);
   const brand = studioBrand(paths, config.slideColors);
@@ -359,7 +371,14 @@ export function initStudio(dir, { config = {}, brandFrom = null, newKitSlots = N
   const existing = fs.existsSync(paths.config) ? readJSON(paths.config) : {};
   // Defaults at creation are separate from runtime defaults: old configs with no trial key keep normal reels.
   const defaults = structuredClone(STUDIO_DEFAULTS);
-  if (!fs.existsSync(paths.config)) { defaults.reels.trial = "both"; defaults.filming.enabled = true; defaults.autoPost = "draft"; defaults.poster = { storyClip: true }; defaults.slotsWhenGuideReady = structuredClone(newKitSlots); }
+  if (!fs.existsSync(paths.config)) {
+    defaults.reels.trial = "both";
+    defaults.filming.enabled = true;
+    defaults.autoPost = "draft";
+    defaults.poster = { storyClip: true };
+    defaults.stories = { enabled: true, slots: ["11:00"] };
+    defaults.slotsWhenGuideReady = structuredClone(newKitSlots);
+  }
   const next = merge(merge(defaults, existing), config);
   if (next.reels.rawIntake !== false) ensureDir(paths.rawReels);
   writeJSON(paths.config, { _how: "Your reels and posts settings. Edit and save; the next run uses them. Times are in timezone. Re-run the installer to change the Metricool brand or the image route.", ...next });

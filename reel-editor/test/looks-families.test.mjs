@@ -152,8 +152,8 @@ test("new roles build the expected specs and alt text covers their fields", () =
   assert.match(alt, /OLD\. Wait for later\. NEW\. Act while clear/);
 });
 
-test("daily statics rotate all four families and never repeat the last one", () => {
-  assert.deepEqual(STATIC_FAMILIES, ["verdict", "note", "cover-top", "script"]);
+test("daily statics rotate all five families and never repeat the last one", () => {
+  assert.deepEqual(STATIC_FAMILIES, ["photo-caption", "verdict", "note", "cover-top", "script"]);
   const history = [];
   for (const family of STATIC_FAMILIES) {
     const next = pickStaticFamily(history);
@@ -161,8 +161,8 @@ test("daily statics rotate all four families and never repeat the last one", () 
     assert.notEqual(next, history.at(-1)?.staticFamily);
     history.push({ format: "static", day: `2026-11-0${history.length + 1}`, time: "18:00", staticFamily: next });
   }
-  assert.equal(pickStaticFamily(history), "verdict");
-  assert.equal(pickStaticFamily([{ format: "carousel", day: "2026-11-05" }]), "verdict");
+  assert.equal(pickStaticFamily(history), "photo-caption");
+  assert.equal(pickStaticFamily([{ format: "carousel", day: "2026-11-05" }]), "photo-caption");
 });
 
 test("a cover with no usable photo falls back to a type-only layout instead of failing the post", async () => {

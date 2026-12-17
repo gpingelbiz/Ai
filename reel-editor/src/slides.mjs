@@ -12,14 +12,14 @@ import { ensureDir, PKG_ROOT, run, warn } from "./util.mjs";
 export const SLIDE_WIDTH = 1080;
 export const SLIDE_HEIGHTS = new Set([1080, 1350, 1920]);
 export const LEGACY_SLIDE_KINDS = ["photo", "photosplit", "phototop", "splittop", "cover", "body", "cta", "static", "static-light"];
-export const FAMILY_SLIDE_KINDS = ["checklist", "compare", "postcard", "notes", "story", "evidence", "stat", "steps", "quote", "cover-top", "cover-doc", "cover-card", "cover-compare", "cover-list", "verdict", "note", "script"];
+export const FAMILY_SLIDE_KINDS = ["checklist", "compare", "postcard", "notes", "story", "evidence", "stat", "steps", "quote", "cover-top", "cover-doc", "cover-card", "cover-compare", "cover-list", "verdict", "note", "script", "boxes", "dump", "thread", "article", "stills"];
 export const SLIDE_KINDS = [...LEGACY_SLIDE_KINDS, ...FAMILY_SLIDE_KINDS];
 
 const clean = (value) => String(value ?? "").replace(/\s+/g, " ").trim();
 const words = (value) => clean(String(value ?? "").replace(/\*/g, "")).split(/\s+/).filter(Boolean);
 const kindOf = (slide) => clean(slide?.kind || "body").toLowerCase();
 const assetValue = (slide) => slide.photo || slide.image || slide.screenshot || slide.file || "";
-const PHOTO_SLIDE_KINDS = new Set(["photo", "photosplit", "phototop", "splittop", "cover-top", "cover-doc", "cover-card", "cover-compare", "cover-list"]);
+const PHOTO_SLIDE_KINDS = new Set(["photo", "photosplit", "phototop", "splittop", "cover-top", "cover-doc", "cover-card", "cover-compare", "cover-list", "boxes", "dump"]);
 
 const wordCount = (value) => words(value).length;
 const needWords = (value, min, max, message) => {
@@ -153,7 +153,7 @@ function itemObject(item) {
 }
 
 /** Validate the compatibility JSON boundary and return a normalized, non-mutating spec. */
-export function normalizeSlideSpec(spec) {
+export function normalizeSlideSpec(spec, roots = [PKG_ROOT, process.cwd()]) {
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) throw new Error("slide spec must be a JSON object");
   if (!Array.isArray(spec.slides) || !spec.slides.length) throw new Error("slide spec needs a non-empty slides array");
   const width = Number(spec.width || SLIDE_WIDTH);
@@ -217,6 +217,34 @@ export function normalizeSlideSpec(spec) {
       needWords(slide.headline, 6, 10, `script slide ${index + 1} headline`);
       needWords(slide.say, 10, 18, `script slide ${index + 1} say`);
     }
+    if (kind === "boxes") {
+      if (!Array.isArray(slide.lines) || slide.lines.length < 1 || slide.lines.length > 4) throw new Error(`boxes slide ${index + 1} needs 1 to 4 lines`);
+      slide.lines = slide.lines.map((line) => clean(line?.text ?? line));
+      if (slide.lines.some((line) => !wordCount(line))) throw new Error(`boxes slide ${index + 1} needs text in every box`);
+    }
+    if (["boxes", "dump"].includes(kind) && !clean(slide.photo || slide.image)) throw new Error(`${kind} slide ${index + 1} needs a photo`);
+    if (kind === "dump") {
+      slide.caption = clean(slide.caption);
+      if (slide.caption) needWords(slide.caption, 1, 6, `dump slide ${index + 1} caption`);
+    }
+    if (kind === "thread") {
+      const image = resolveFile(clean(assetValue(slide)), roots);
+      if (!image || !fs.statSync(image, { throwIfNoEntry: false })?.isFile()) throw new Error(`thread slide ${index + 1} needs a real image or screenshot file`);
+      slide.screenshot = image;
+      slide.step = Number(slide.step ?? 1);
+      if (!Number.isSafeInteger(slide.step) || slide.step < 1) throw new Error(`thread slide ${index + 1} needs a positive step number`);
+    }
+    if (["thread", "article"].includes(kind)) {
+      slide.headline = slide.headline || slide.title;
+      if (!clean(slide.headline)) throw new Error(`${kind} slide ${index + 1} needs a headline`);
+    }
+    if (kind === "article") needWords(slide.body, 40, 90, `article slide ${index + 1} body`);
+    if (kind === "stills") {
+      if (!Array.isArray(slide.images) || slide.images.length !== 2 || slide.images.some((image) => !image || !clean(assetValue(image)) || !clean(image.caption))) {
+        throw new Error(`stills slide ${index + 1} needs two images with captions`);
+      }
+      slide.images = slide.images.map((image) => ({ image: clean(assetValue(image)), caption: clean(image.caption) }));
+    }
     return slide;
   });
   return { ...structuredClone(spec), width, height, slides };
@@ -243,6 +271,7 @@ function allText(slide) {
   for (const item of slide.items || []) out.push(typeof item === "string" ? item : item?.text, item?.note);
   for (const side of [slide.left, slide.right]) out.push(typeof side === "string" ? side : side?.label, side?.value, side?.text, side?.note);
   for (const line of slide.lines || []) out.push(typeof line === "string" ? line : line?.text);
+  if (kindOf(slide) === "stills") for (const image of slide.images || []) out.push(image.caption);
   return clean(out.filter(Boolean).join(" "));
 }
 
@@ -259,6 +288,23 @@ export function fittedTextSizes(slide) {
   const sizes = [];
   const explicit = [slide.fontSize, slide.textSize, slide.rowFontSize, slide.bodyFontSize].filter(Number.isFinite);
   explicit.forEach((size) => sizes.push({ role: "specified text", size }));
+  if (kind === "boxes") {
+    for (const line of slide.lines || []) sizes.push({ role: "box line", size: estimateSize(line?.text ?? line, 44, 18, 2) });
+    return sizes;
+  }
+  if (kind === "dump") {
+    if (slide.caption) sizes.push({ role: "caption", size: estimateSize(slide.caption, 34, 40, 2) });
+    return sizes;
+  }
+  if (kind === "stills") {
+    for (const image of slide.images || []) sizes.push({ role: "caption", size: estimateSize(image.caption, 54, 36, 1) });
+    return sizes;
+  }
+  if (kind === "thread" || kind === "article") {
+    sizes.push({ role: "headline", size: estimateSize(slide.headline || slide.title, kind === "thread" ? 72 : 84, 22, 3) });
+    if (kind === "article") sizes.push({ role: "body text", size: estimateSize(slide.body, 44, 40, 16) });
+    return sizes;
+  }
   const headline = headlineOf(slide);
   if (headline) sizes.push({ role: "headline", size: estimateSize(headline, kind === "cover" ? 152 : 88, kind === "cover" ? 14 : 22, kind === "cover" ? 4 : 3) });
   if (kind === "checklist") {
@@ -435,6 +481,30 @@ function scriptMarkup(slide) {
   return `<main class="family-main script-main">${label}<h1${fitAttrs("headline", slide.headline)}>${accentHTML(slide.headline)}</h1><article class="script-card"><div class="script-rule"></div><div class="script-say"${fitAttrs("sub", slide.say)}>${accentHTML(slide.say)}</div></article></main>`;
 }
 
+function boxesMarkup(slide) {
+  const corner = slide.__autoCorner || "bl";
+  const lines = (slide.lines || []).map((line) => `<div class="box-line"${fitAttrs("sub", line)}>${esc(clean(line?.text ?? line).replace(/\*/g, ""))}</div>`).join("");
+  return `<main class="boxes-main corner-${esc(corner)}">${lines}</main>`;
+}
+
+function threadMarkup(slide, tokens) {
+  const { logo, name, handle } = tokens.identity;
+  const avatar = logo ? `<img src="${esc(logo)}" alt="" />` : esc(initials(name || clean(handle).replace(/^@/, "")).slice(0, 1));
+  const headline = slide.headline || slide.title;
+  const surface = "#0C0C0E";
+  const accent = readableOn(tokens.colors.accent, surface);
+  return `<main class="family-main thread-main" style="--thread-accent:${accent}"><header><div class="postcard-avatar">${avatar}</div><span>Step ${esc(slide.step ?? 1)}</span></header><h1${fitAttrs("headline", headline)}>${accentHTML(headline)}</h1><img class="thread-shot" src="${esc(slide.screenshot || assetValue(slide))}" alt="" /></main>`;
+}
+
+function articleMarkup(slide) {
+  const headline = slide.headline || slide.title;
+  return `<main class="family-main article-main"><h1${fitAttrs("headline", headline)}>${accentHTML(headline)}</h1><p${fitAttrs("sub", slide.body)}>${accentHTML(slide.body)}</p></main>`;
+}
+
+function stillsMarkup(slide) {
+  return `<main class="stills-main">${(slide.images || []).map(({ image, caption }) => `<figure><img src="${esc(image)}" alt="" /><figcaption${fitAttrs("sub", caption)}>${esc(clean(caption).replace(/\*/g, ""))}</figcaption></figure>`).join("")}</main>`;
+}
+
 function slideRules() {
   return `
     * { box-sizing: border-box; hyphens: none; }
@@ -590,6 +660,32 @@ function slideRules() {
     .script-card { margin-top: var(--space-xl); padding: var(--space-lg); border-radius: var(--brand-radius-md); background: var(--brand-surface2); color: var(--brand-ink); }
     .script.is-light .script-card { background: var(--brand-surface); color: var(--brand-ink); }
     .script-say { font-size: calc(var(--type-slide-body) + var(--space-xs) / 2); line-height: var(--brand-body-line-height); font-weight: 500; }
+    .slide.boxes, .slide.dump { background-image: var(--slide-photo); background-size: cover; background-position: var(--slide-position); }
+    .boxes .slide-handle, .dump .slide-handle, .dump .signature-layer, .stills .slide-handle { display: none; }
+    .boxes-main { position: absolute; width: 46%; display: grid; gap: var(--space-xs); }
+    .boxes-main.corner-tl, .boxes-main.corner-tr { top: 4%; }
+    .boxes-main.corner-bl, .boxes-main.corner-br { bottom: 4%; }
+    .boxes-main.corner-tl, .boxes-main.corner-bl { left: 4%; }
+    .boxes-main.corner-tr, .boxes-main.corner-br { right: 4%; }
+    .box-line { padding: var(--space-sm); border-radius: var(--brand-radius-md); background: white; color: black; font-size: 44px; font-weight: 700; line-height: 1.12; overflow-wrap: anywhere; }
+    .dump-chip { position: absolute; left: var(--space-xxl); bottom: var(--space-xxl); max-width: 70%; padding: var(--space-xs) var(--space-sm); border-radius: var(--brand-radius-sm); background: var(--slide-chip-bg); color: var(--slide-chip-ink); font-size: 34px; font-weight: 700; }
+    .slide.thread { background: rgb(12 12 14); color: white; }
+    .thread-main { display: flex; flex-direction: column; gap: var(--space-md); padding-bottom: var(--space-lg); }
+    .thread-main header { display: flex; align-items: center; gap: var(--space-md); color: var(--thread-accent); font-size: var(--type-sm); font-weight: 700; }
+    .thread-main .accent { color: var(--thread-accent); }
+    .thread-main h1 { font-size: 72px; overflow-wrap: anywhere; }
+    .thread-shot { flex: 1; min-height: 0; width: 100%; object-fit: contain; }
+    .thread .slide-handle { color: var(--brand-paper); }
+    .slide.article { background: var(--brand-paper); color: var(--slide-light-ink); }
+    .article .accent { color: var(--slide-light-accent); }
+    .article .slide-handle { color: var(--slide-muted-paper); }
+    .article-main { display: flex; flex-direction: column; justify-content: center; overflow-wrap: anywhere; }
+    .article-main h1 { font-family: var(--brand-editorial-font, serif); font-weight: var(--brand-editorial-weight, 700); font-size: 84px; line-height: 1.05; letter-spacing: normal; text-transform: none; }
+    .article-main p { margin: var(--space-lg) 0 0; font-size: 44px; line-height: var(--brand-body-line-height); }
+    .stills-main { position: absolute; inset: 0; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); }
+    .stills-main figure { position: relative; margin: 0; }
+    .stills-main img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 22%; }
+    .stills-main figcaption { position: absolute; left: 5%; right: 5%; bottom: var(--space-md); color: white; font-size: 54px; font-weight: 850; line-height: 1.1; text-align: center; text-wrap: balance; -webkit-text-stroke: 6px black; paint-order: stroke fill; }
     @media (max-height: 1080px) {
       .slide { padding: var(--space-xl); }
       .slide-handle { left: var(--space-xl); bottom: var(--space-lg); }
@@ -713,6 +809,11 @@ export function slideHTML(slide, tokens, options = {}) {
   else if (kind === "verdict") content = verdictMarkup(slide);
   else if (kind === "note") content = noteMarkup(slide);
   else if (kind === "script") content = scriptMarkup(slide);
+  else if (kind === "boxes") content = boxesMarkup(slide);
+  else if (kind === "dump") content = slide.caption ? `<div class="dump-chip"${fitAttrs("sub", slide.caption)}>${esc(clean(slide.caption).replace(/\*/g, ""))}</div>` : "";
+  else if (kind === "thread") content = threadMarkup(slide, t);
+  else if (kind === "article") content = articleMarkup(slide);
+  else if (kind === "stills") content = stillsMarkup(slide);
   else if (kind === "evidence" && options.evidenceHTML) {
     try {
       const doc = options.evidenceHTML({ ...slide, src: slide.src || slide.image || slide.file, label: slide.label || slide.sourceLabel }, t, { width: SLIDE_WIDTH, height });
@@ -729,7 +830,7 @@ export function slideHTML(slide, tokens, options = {}) {
   const split = Math.max(0, Number(slide.split || 700));
   const suppliedPosition = String(slide.pos ?? "").trim();
   const explicitPosition = suppliedPosition && suppliedPosition.toLowerCase() !== "auto";
-  const position = explicitPosition ? suppliedPosition : slide.__autoPosition || (kind === "photo" ? "center top" : kind.startsWith("cover-") ? "center center" : "center 30%"); // legacy kinds keep their old default crop
+  const position = explicitPosition ? suppliedPosition : slide.__autoPosition || (kind === "photo" ? "center top" : kind.startsWith("cover-") || kind === "boxes" || kind === "dump" ? "center center" : "center 30%"); // legacy kinds keep their old default crop
   const paper = t.colors?.paper || "#FFFFFF";
   const lightInk = [t.colors?.surface, t.colors?.stroke, t.colors?.ink].filter(Boolean).sort((a, b) => contrast(b, paper) - contrast(a, paper))[0];
   const lightAccent = readableOn(t.colors?.accent || lightInk, paper);
@@ -795,9 +896,16 @@ function autoCropGeometry(slide, height) {
     const side = slide.side || slide.__autoSide || "right";
     return { visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: height }, avoid: { x: side === "left" ? 40 : 632, y: 120, w: 408, h: 900 } };
   }
+  if (slide.kind === "boxes") {
+    const corner = slide.__autoCorner || "bl";
+    return {
+      visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: height },
+      avoid: { x: SLIDE_WIDTH * (corner.endsWith("l") ? 0.04 : 0.5), y: height * (corner.startsWith("t") ? 0.04 : 0.46), w: SLIDE_WIDTH * 0.46, h: height * 0.5 },
+    };
+  }
   if (slide.kind === "cover-compare") return { visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: 560 }, avoid: null };
   if (slide.kind === "cover-list") return { visible: { x: 0, y: height * 0.4, w: SLIDE_WIDTH, h: height * 0.6 }, avoid: null };
-  if (slide.kind === "cover-doc") return { visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: height }, avoid: null };
+  if (slide.kind === "cover-doc" || slide.kind === "dump") return { visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: height }, avoid: null };
   return { visible: { x: 0, y: 0, w: SLIDE_WIDTH, h: split }, avoid: null };
 }
 
@@ -805,7 +913,7 @@ async function automaticPhotoPositions(slides, roots, height) {
   const wanted = slides.map((slide, index) => {
     const supplied = String(slide.pos ?? "").trim();
     const needsCrop = !(supplied && supplied.toLowerCase() !== "auto");
-    const needsFurniture = (slide.kind === "cover-card" && !slide.side) || (slide.kind === "cover-doc" && !slide.corner);
+    const needsFurniture = (slide.kind === "cover-card" && !slide.side) || (slide.kind === "cover-doc" && !slide.corner) || slide.kind === "boxes";
     if (!PHOTO_SLIDE_KINDS.has(slide.kind) || (!needsCrop && !needsFurniture)) return null;
     const file = resolveFile(slide.photo || slide.image, roots);
     return file ? { index, file, slide, needsCrop, needsFurniture } : null;
@@ -943,7 +1051,9 @@ function renderedFiles(files, fitReport) {
 
 /** Render a compatibility spec through HyperFrames and print-safe PNG snapshots. */
 export async function renderSlides(spec, { brand, outDir, signature = true, warnings = true } = {}) {
-  const normalized = normalizeSlideSpec(spec);
+  const resolved = authoredBrand(brand);
+  const roots = [resolved.root, PKG_ROOT, process.cwd()];
+  const normalized = normalizeSlideSpec(spec, roots);
   const expanded = expandSlides(normalized.slides);
   if (warnings) checkSequence(expanded).forEach((message) => warn(`slides: ${message}`));
   const requestedOut = outDir || normalized.out_dir || normalized.outDir;
@@ -956,8 +1066,6 @@ export async function renderSlides(spec, { brand, outDir, signature = true, warn
     ensureDir(path.join(projectDir, "assets", "img"));
     ensureDir(path.join(projectDir, "assets", "vendor"));
     fs.copyFileSync(path.join(PKG_ROOT, "assets", "vendor", "gsap.min.js"), path.join(projectDir, "assets", "vendor", "gsap.min.js"));
-    const resolved = authoredBrand(brand);
-    const roots = [resolved.root, PKG_ROOT, process.cwd()];
     const tokens = projectTokens(resolved.tokens, projectDir, roots);
     const autoPositions = await automaticPhotoPositions(expanded, roots, normalized.height);
     const placed = expanded.map((source, index) => {
@@ -965,6 +1073,11 @@ export async function renderSlides(spec, { brand, outDir, signature = true, warn
       const slide = { ...source, __height: normalized.height, ...(auto?.position ? { __autoPosition: auto.position } : {}), ...(auto?.side ? { __autoSide: auto.side } : {}), ...(auto?.corner ? { __autoCorner: auto.corner } : {}) };
       if (slide.kind === "story" && !resolveFile(slide.photo || slide.image, roots)) throw new Error(`story slide ${index + 1} photo file not found: ${slide.photo || slide.image}`);
       if (slide.kind === "evidence" && !resolveFile(assetValue(slide), roots)) throw new Error(`evidence slide ${index + 1} image file not found: ${assetValue(slide)}`);
+      if (["boxes", "dump"].includes(slide.kind) && !resolveFile(slide.photo || slide.image, roots)) throw new Error(`${slide.kind} slide ${index + 1} photo file not found: ${slide.photo || slide.image}`);
+      if (slide.kind === "stills") slide.images = slide.images.map(({ image, caption }, panel) => {
+        if (!resolveFile(image, roots)) throw new Error(`stills slide ${index + 1} image file not found: ${image}`);
+        return { image: copyAsset(image, projectDir, roots, `slide-${index + 1}-still`, panel + 1), caption };
+      });
       for (const key of ["photo", "image", "screenshot", "file", "avatar"]) if (slide[key]) slide[key] = copyAsset(slide[key], projectDir, roots, `slide-${index + 1}-${key}`, index + 1);
       return slide;
     });

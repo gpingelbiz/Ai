@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { PKG_ROOT } from "../src/util.mjs";
 
 const installer = fs.readFileSync(path.join(PKG_ROOT, "install.sh"), "utf8");
-const start = installer.indexOf("# Aside: lets Claude open the key pages");
+const start = installer.indexOf("# Aside: client kits");
 const end = installer.indexOf('if [ -n "$RELEASE" ] && [ "$STUDIO" = 1 ]; then\n  # One setup');
 assert.ok(start > 0 && end > start, "the Aside block is in install.sh");
 const block = installer.slice(start, end);
@@ -23,7 +23,7 @@ function runBlock(t, vars = {}) {
 trap 'echo "TRAP FIRED"' ERR
 ok() { echo "OK $*"; }
 note() { echo "NOTE $*"; }
-ask() { if [ "$YES" = 1 ] || [ "$HAVE_TTY" != 1 ]; then REPLY="$2"; return; fi; REPLY="\${ASK_REPLY:-$2}"; }
+ask() { echo "ASK $*"; return 1; }
 CONF="$HOME/.reel"; APP="/app/reel-editor"
 YES="\${YES:-0}"; HAVE_TTY="\${HAVE_TTY:-1}"; LOOK="\${LOOK:-brand}"; ASIDE="\${ASIDE:-}"
 ${block}
@@ -32,17 +32,14 @@ echo "BLOCK DONE"`;
   return { ...r, calls: fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : [], log: fs.existsSync(path.join(home, ".reel", "install.log")) ? fs.readFileSync(path.join(home, ".reel", "install.log"), "utf8") : "" };
 }
 
-test("a client kit asks, and Return runs the full reel aside", (t) => {
+test("a client kit with a terminal runs the full reel aside without asking", (t) => {
   const r = runBlock(t);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.calls, ["/app/reel-editor/bin/reel.mjs aside"]);
+  assert.doesNotMatch(r.stdout, /^ASK /m);
+  assert.match(r.stdout, /NOTE Claude uses Aside to open key pages and read what is working on Instagram\. Run the installer with --no-aside to skip it\./);
   assert.match(r.stdout, /OK Claude's Aside rules are in place/);
   assert.match(r.stdout, /BLOCK DONE/);
-});
-
-test("answering n only writes the Claude files and opens nothing", (t) => {
-  const r = runBlock(t, { ASK_REPLY: "n" });
-  assert.deepEqual(r.calls, ["/app/reel-editor/bin/reel.mjs aside --rule-only --no-open"]);
 });
 
 test("--yes (the nightly pilot) never downloads: it passes --rule-only --no-open", (t) => {
@@ -61,6 +58,7 @@ test("--aside with --yes does the full install", (t) => {
 test("--no-aside skips the step entirely", (t) => {
   const r = runBlock(t, { ASIDE: "n" });
   assert.deepEqual(r.calls, []);
+  assert.doesNotMatch(r.stdout, /Aside/);
   assert.match(r.stdout, /BLOCK DONE/);
 });
 
