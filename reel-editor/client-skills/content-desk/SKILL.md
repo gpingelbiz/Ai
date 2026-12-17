@@ -28,6 +28,12 @@ Use this for "is everything working", "check my reels", "did my reel post", "why
 4. If something is not ok, list the problems in this order: tools, folder watcher, drop folders, stuck clips, reels in progress that are stuck on one step, last reel, posting, test reel. For each one say what is wrong in one short sentence, then give the exact `fix`. Do not guess a cause the check did not report.
 5. Never run `reel studio health`. It sends a report to Greg. Use only `reel selfcheck`.
 
+### Trends, stories and the brand guide
+
+- For trends, run `reel studio trends status`. The studio refreshes two files each week in `.studio/trends/`. One comes from the client's own Sandcastles connection in Claude. The other comes from Instagram through Aside, which only reads posts. Daily carousels, static posts and stories use these files. The client can list up to 8 accounts in their space in `trends.accounts` in `studio.json`.
+- New kits make one story a day for 11 AM once the brand guide is filled in. Older kits keep stories off until the client turns them on. Tell the client to set `stories.enabled` in `studio.json` to `true` to turn stories on or `false` to turn them off. Set `stories.slots` to `["11:00"]` for one story at 11 AM.
+- If the client wants help with their brand guide, point them to `/brand-from-instagram` in Claude. It reads their Instagram, asks for accounts in their space and helps write or strengthen the guide.
+
 ## 3. Fix a finished piece
 
 Use this when they want something changed on a reel, a clip, a carousel, a static post or a story.
