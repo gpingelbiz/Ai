@@ -57,7 +57,7 @@ test("refresh skips a recent file and throttles a failed attempt", async (t) => 
   fs.unlinkSync(file("sandcastles"));
   await refreshTrends(studio, { now, deps });
   assert.equal(readJSON(file("sandcastles")).status, "failed");
-  assert.match(fs.readFileSync(path.join(studio.paths.root, "STATUS.txt"), "utf8"), /trends: Sandcastles could not be reached\./);
+  assert.match(fs.readFileSync(path.join(studio.paths.root, "STATUS.txt"), "utf8"), /trends: Sandcastles: could not be reached\./);
   assert.equal(detects, 1);
   assert.equal(calls, 3);
   await refreshTrends(studio, { now: new Date("2026-12-17T07:00:00Z"), deps, pull: true });

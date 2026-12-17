@@ -45,13 +45,13 @@ async function sandcastlesCall(connector, tool, input) {
 }
 
 const NOTES = {
-  ok: "Patterns are up to date.",
-  partial: "Some patterns could not be loaded.",
-  failed: "Sandcastles could not be reached.",
-  "not-connected": "Connect Sandcastles in Claude to load patterns.",
-  "tier-blocked": "Your Sandcastles plan limits access to these patterns.",
-  empty: "Sandcastles returned no patterns.",
-  unavailable: "The Instagram scan is unavailable.",
+  ok: "trends are up to date.",
+  partial: "some trends could not be loaded. The kit tries again tomorrow.",
+  failed: "could not be reached. The kit tries again tomorrow.",
+  "not-connected": "not connected. Connect Sandcastles in Claude so your posts follow what is winning on Instagram.",
+  "tier-blocked": "your Sandcastles plan does not include these trends.",
+  empty: "no trends came back yet. Add a few accounts in your space to your Sandcastles watchlist.",
+  unavailable: "not available right now.",
 };
 
 function replyRows(reply, key) {
@@ -152,9 +152,8 @@ export async function refreshTrends(studio, { now = new Date(), deps = {}, pull 
                 own: { handle: "", posts: 0, best: [] } });
             }
           }
-          const { status, note } = read(file) || {};
-          const name = source === "sandcastles" ? "Sandcastles" : "Instagram";
-          messages.push(source === "sandcastles" ? note : `${name} trends are ${status?.replaceAll("-", " ") || "unavailable"}.`);
+          const { note } = read(file) || {};
+          messages.push(`${source === "sandcastles" ? "Sandcastles" : "Instagram"}: ${note || NOTES.unavailable}`);
         } finally { unlock(); }
       } catch { messages.push(source === "sandcastles" ? "Sandcastles trends could not be saved." : "Instagram trends could not be saved."); }
     }
