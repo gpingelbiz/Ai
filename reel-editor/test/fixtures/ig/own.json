@@ -1,0 +1,31 @@
+{
+  "data": {
+    "user": {
+      "edge_owner_to_timeline_media": {
+        "edges": [
+          { "node": {
+            "__typename": "GraphImage",
+            "taken_at_timestamp": 1797292800,
+            "edge_liked_by": { "count": 9 },
+            "edge_media_to_comment": { "count": 1 },
+            "edge_media_to_caption": { "edges": [{ "node": { "text": "Make room for practice" } }] }
+          } },
+          { "node": {
+            "__typename": "GraphSidecar",
+            "taken_at_timestamp": 1797206400,
+            "accessibility_caption": "May be an image of text that says Start small",
+            "edge_liked_by": { "count": 36 },
+            "edge_media_to_comment": { "count": 4 },
+            "edge_media_to_caption": { "edges": [{ "node": { "text": "Here is one small way to make a new habit feel easier to start today\nTry it tomorrow" } }] }
+          } },
+          { "node": {
+            "__typename": "GraphVideo",
+            "taken_at_timestamp": 1797120000,
+            "edge_media_preview_like": { "count": 20 },
+            "edge_media_to_caption": { "edges": [{ "node": { "text": "Take a breath first" } }] }
+          } }
+        ]
+      }
+    }
+  }
+}
