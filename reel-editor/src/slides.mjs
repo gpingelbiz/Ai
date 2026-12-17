@@ -684,8 +684,8 @@ function slideRules() {
     .article-main p { margin: var(--space-lg) 0 0; font-size: 44px; line-height: var(--brand-body-line-height); }
     .stills-main { position: absolute; inset: 0; display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); }
     .stills-main figure { position: relative; margin: 0; }
-    .stills-main img { display: block; width: 100%; height: 100%; object-fit: cover; }
-    .stills-main figcaption { position: absolute; left: 5%; right: 5%; bottom: var(--space-md); color: white; font-size: 54px; font-weight: 850; text-align: center; white-space: nowrap; -webkit-text-stroke: 6px black; paint-order: stroke fill; }
+    .stills-main img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center 22%; }
+    .stills-main figcaption { position: absolute; left: 5%; right: 5%; bottom: var(--space-md); color: white; font-size: 54px; font-weight: 850; line-height: 1.1; text-align: center; text-wrap: balance; -webkit-text-stroke: 6px black; paint-order: stroke fill; }
     @media (max-height: 1080px) {
       .slide { padding: var(--space-xl); }
       .slide-handle { left: var(--space-xl); bottom: var(--space-lg); }
