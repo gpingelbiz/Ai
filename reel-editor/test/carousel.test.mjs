@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { normalizeSlides, markGold, titleSize, carouselHTML, carouselText, slidesPrompt } from "../src/carousel.mjs";
+import fs from "node:fs";
+import path from "node:path";
+import { makeCarousel, normalizeSlides, markGold, titleSize, carouselHTML, carouselText, slidesPrompt } from "../src/carousel.mjs";
 
 const stills = [{ scene: "a laptop with a falling chart" }, { scene: "a fist on a desk" }];
 
@@ -64,4 +66,70 @@ test("slides: at most maxNew fresh images, cover first; the rest become text car
   const raw = Array.from({ length: 6 }, (_, i) => ({ title: `t${i}`, body: "", reuse: 0, scene: `scene ${i}` }));
   const s = normalizeSlides(raw, { count: 6, stills: [], maxNew: 2 });
   assert.deepEqual(s.map((x) => !!x.scene), [true, true, false, false, false, false]);
+});
+
+function carouselFixture(t) {
+  const dir = fs.mkdtempSync(path.join(process.cwd(), ".test-carousel-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const clean = path.join(dir, "clean.mp4");
+  const finished = path.join(dir, "finished.mp4");
+  const captions = Array.from({ length: 6 }, (_, i) => ({ text: `Caption ${i + 1}.`, start: i, end: i + 0.5 }));
+  const plan = { name: "example", video: { src: clean, duration: 6 }, masterOutput: finished, captions };
+  fs.writeFileSync(clean, "clean");
+  fs.writeFileSync(finished, "finished");
+  return { dir, clean, plan };
+}
+
+test("carousel defaults to subtitle stills from the pre-caption footage", async (t) => {
+  const { dir, clean, plan } = carouselFixture(t);
+  fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
+  const sources = [];
+  const files = await makeCarousel(dir, {}, {
+    claude: async () => JSON.stringify({ lines: plan.captions.map((group) => group.text) }),
+    run: async (_, args) => {
+      sources.push(args[args.indexOf("-i") + 1]);
+      fs.writeFileSync(args.at(-1), "frame");
+    },
+    renderSlides: async ({ slides }, { outDir }) => slides.map((slide, i) => {
+      assert.equal(slide.kind, "stills");
+      assert.ok(slide.images.every(({ image }) => fs.existsSync(image)));
+      const file = path.join(outDir, `${i + 1}.png`);
+      fs.writeFileSync(file, "slide");
+      return file;
+    }),
+  });
+  assert.deepEqual(sources, Array(6).fill(clean));
+  assert.deepEqual(files.map((file) => path.basename(file)), ["Slide 1.png", "Slide 2.png", "Slide 3.png"]);
+  assert.match(fs.readFileSync(path.join(path.dirname(files[0]), "carousel.txt"), "utf8"), /SLIDE 1\nCaption 1\nCaption 2\n/);
+  const deck = JSON.parse(fs.readFileSync(path.join(dir, "carousel", "slides.json"), "utf8"));
+  assert.equal(deck.slides.length, 3);
+  assert.equal(deck.slides[0].kind, "stills");
+});
+
+test("the cards preset and a missing clean cut both use the existing carousel path", async (t) => {
+  const { dir, clean, plan } = carouselFixture(t);
+  const preset = path.join(dir, "preset.json");
+  fs.writeFileSync(preset, JSON.stringify({ name: "example", carousel: { look: "cards" } }));
+  const cardSlides = [{ title: "Cover" }, { title: "Point" }, { title: "Close" }];
+  const cache = path.join(dir, "carousel");
+  fs.mkdirSync(cache);
+  fs.writeFileSync(path.join(cache, "slides.json"), JSON.stringify({ transcript: plan.captions.map((group) => group.text).join(" "), slides: cardSlides }));
+  const oldBin = process.env.REEL_CODEX_BIN;
+  process.env.REEL_CODEX_BIN = process.execPath;
+  t.after(() => { if (oldBin === undefined) delete process.env.REEL_CODEX_BIN; else process.env.REEL_CODEX_BIN = oldBin; });
+  const deps = {
+    claude: async () => assert.fail("The card layout should skip subtitle selection"),
+    run: async () => assert.fail("The card layout should skip frame extraction"),
+    snapshotSlides: async (project, count, out) => {
+      assert.equal(count, 3);
+      assert.match(fs.readFileSync(path.join(project, "index.html"), "utf8"), /class="slide clip cover"/);
+      fs.mkdirSync(out, { recursive: true });
+      return cardSlides.map(({ title }) => title);
+    },
+  };
+  fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify({ ...plan, style: { name: preset } }));
+  assert.deepEqual(await makeCarousel(dir, {}, deps), ["Cover", "Point", "Close"]);
+  fs.unlinkSync(clean);
+  fs.writeFileSync(path.join(dir, "plan.json"), JSON.stringify(plan));
+  assert.deepEqual(await makeCarousel(dir, {}, deps), ["Cover", "Point", "Close"]);
 });

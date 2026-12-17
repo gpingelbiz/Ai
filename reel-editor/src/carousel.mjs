@@ -1,11 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { codexExec, hasCodex, codexPausedUntil, imageInstructions, savedImage } from "./codex.mjs";
 import { loadPreset } from "./presets.mjs";
 import { hyperframesBin, renderEnv } from "./render.mjs";
 import { voiceFile } from "../scripts/write-caption.mjs";
 import { log, warn, readJSON, writeJSON, ensureDir, run, PKG_ROOT, fontFile } from "./util.mjs";
 import { signatureCSS, signatureHTML } from "./signature.mjs";
+import { makeSubtitleStills, timedCaption } from "./subtitle-stills.mjs";
 
 /**
  * An Instagram carousel from a finished reel: Codex writes the slides from the transcript (cover, one point per
@@ -229,8 +231,16 @@ ${body}
 `;
 }
 
+// Keep the composition that renderSlides normally builds in a temporary directory.
+const savedProject = new AsyncLocalStorage();
+
 /** Render each slide to a PNG with `hyperframes snapshot` (one 1-second scene per slide). */
 export async function snapshotSlides(projectDir, count, outDir) {
+  const saved = savedProject.getStore();
+  if (saved) {
+    fs.cpSync(path.join(projectDir, "assets"), path.join(saved, "assets"), { recursive: true });
+    fs.copyFileSync(path.join(projectDir, "index.html"), path.join(saved, "index.html"));
+  }
   const bin = hyperframesBin();
   const shots = ensureDir(path.join(projectDir, "shots"));
   for (const f of fs.readdirSync(shots)) fs.rmSync(path.join(shots, f), { force: true });
@@ -262,7 +272,7 @@ export function carouselText(slides, { hook }) {
  * Make the carousel for a finished reel's work dir. Writes <workDir>/carousel/ (slides.json, images, project)
  * and the PNGs plus carousel.txt into `out` (default <workDir>/carousel/slides). Returns the PNG paths.
  */
-export async function makeCarousel(workDir, { out, force = false, slides: count, images, families: familyOverride } = {}) {
+export async function makeCarousel(workDir, { out, force = false, slides: count, images, families: familyOverride } = {}, deps = {}) {
   workDir = path.resolve(workDir);
   const plan = readJSON(path.join(workDir, "plan.json"));
   const preset = plan.style?.name ? safePreset(plan.style.name) : null;
@@ -273,18 +283,49 @@ export async function makeCarousel(workDir, { out, force = false, slides: count,
   out = path.resolve(out || path.join(dir, "slides"));
   const transcript = (plan.captions || []).map((g) => g.text).join(" ").replace(/\s+/g, " ").trim();
   if (!transcript) throw new Error("this reel has no transcript to build slides from");
-  if (!hasCodex()) throw new Error("the carousel needs the Codex CLI (codex) signed in");
+  const slidesPath = path.join(dir, "slides.json");
+  const previous = !force && fs.existsSync(slidesPath) ? readJSON(slidesPath) : null;
+  const imgDir = ensureDir(path.join(dir, "images"));
   const hook = plan.hook?.text || "";
+  const video = settings.look === "cards" ? null : subtitleVideo(workDir, plan);
+  if (video) {
+    const timing = JSON.stringify(plan.captions.map(({ text, start, end }) => [text, start, end]));
+    const cachedLines = previous?.look === "stills" && previous.timing === timing ? previous.lines : null;
+    const { slides, lines } = await makeSubtitleStills(plan.captions, { video, duration: plan.video.duration, imgDir, cachedLines }, deps);
+    const { renderSlides } = await import("./slides.mjs");
+    const scratch = fs.mkdtempSync(path.join(dir, ".slide-render-"));
+    try {
+      const project = ensureDir(path.join(dir, "project"));
+      const rendered = await savedProject.run(project, () => (deps.renderSlides || renderSlides)({ width: W, height: H, slides }, {
+        brand: plan.style?.brand,
+        outDir: scratch,
+        signature: plan.style?.signature?.enabled !== false,
+        warnings: false,
+      }));
+      ensureDir(out);
+      const files = rendered.map((source, k) => {
+        const target = path.join(out, `Slide ${k + 1}.png`);
+        fs.copyFileSync(source, target);
+        return target;
+      });
+      writeJSON(slidesPath, { look: "stills", transcript, timing, lines, slides });
+      const textSlides = slides.map(({ images: [top, bottom] }) => ({ title: top.caption, body: bottom.caption }));
+      fs.writeFileSync(path.join(out, "carousel.txt"), carouselText(textSlides, { hook }));
+      log(`carousel: ${files.length} slides in ${out}`);
+      return files;
+    } finally {
+      fs.rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+  if (!hasCodex()) throw new Error("the carousel needs the Codex CLI (codex) signed in");
   const brollPath = path.join(workDir, "broll", "broll.json");
   const stills = fs.existsSync(brollPath) ? (readJSON(brollPath).shots || []).filter((s) => s.file && fs.existsSync(s.file)) : [];
 
-  const slidesPath = path.join(dir, "slides.json");
   // One Codex session writes the slides and draws the new images into images/ (files slide-<n>.png).
-  const imgDir = ensureDir(path.join(dir, "images"));
   const maxNew = Math.max(0, Math.min(6, parseInt(images ?? settings.newImages ?? 2, 10)));
   let slides;
-  if (!force && fs.existsSync(slidesPath) && readJSON(slidesPath).transcript === transcript) {
-    slides = readJSON(slidesPath).slides;
+  if (previous?.look !== "stills" && previous?.transcript === transcript) {
+    slides = previous.slides;
     log(`carousel: reusing the slides in ${slidesPath}`);
   } else {
     if (codexPausedUntil()) throw new Error(`Codex is paused after a rate limit until ${new Date(codexPausedUntil()).toLocaleTimeString()}`);
@@ -323,7 +364,7 @@ export async function makeCarousel(workDir, { out, force = false, slides: count,
   let files;
   let textSlides = slides;
   if (!placed.some((slide) => slide.kind)) {
-    files = await snapshotSlides(projectDir, placed.length, out);
+    files = await (deps.snapshotSlides || snapshotSlides)(projectDir, placed.length, out);
   } else {
     const scratch = ensureDir(path.join(dir, `.slide-render-${process.pid}`));
     try {
@@ -365,6 +406,21 @@ export async function makeCarousel(workDir, { out, force = false, slides: count,
   fs.writeFileSync(path.join(out, "carousel.txt"), carouselText(textSlides, { hook }));
   log(`carousel: ${files.length} slides in ${out}`);
   return files;
+}
+
+function subtitleVideo(workDir, plan) {
+  // finishEdit records the pre-caption footage here after cutting and any speaker reframing.
+  if (!plan.video?.src || !Number.isFinite(plan.video.duration)) return null;
+  const video = path.resolve(workDir, plan.video.src);
+  if (video.startsWith(path.join(workDir, "renders") + path.sep)
+    || (plan.masterOutput && video === path.resolve(workDir, plan.masterOutput))
+    || !fs.statSync(video, { throwIfNoEntry: false })?.isFile()) return null;
+  let consecutive = 0;
+  for (const group of plan.captions) {
+    consecutive = timedCaption(group, plan.video.duration) ? consecutive + 1 : 0;
+    if (consecutive === 6) return video;
+  }
+  return null;
 }
 
 function safePreset(name) {
