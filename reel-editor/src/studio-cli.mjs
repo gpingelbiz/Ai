@@ -24,6 +24,8 @@ export const STUDIO_USAGE = `Your reels and posts (your folders and posting sett
   reel studio init <dir> [--brand <Brand folder>] [--client "<name>"]   make a studio folder
   reel studio health [--studio <dir>]                                    check daily run, logins, failed posts and waiting reels
   reel studio status [--studio <dir>]                                    settings check, last posts, photo pool
+  reel studio trends status|pull [--force] [--studio <dir>]               see saved trends or pull them now
+  reel studio ig-scan [--own] [--json] [--studio <dir>]                    scan Instagram through Aside
   reel studio posts scan|make|wait|ready|serve|stop|done|fail|finish [--studio <dir>]
   reel studio publish scan|slot|claim|serve|info|trial|story|stop|done|fail|release [--studio <dir>]  commands for the Claude desktop publishing routine
   reel studio routine-receipt --nonce <n> --tasks '<json>' [--studio <dir>]  save the checked routine details
@@ -261,6 +263,29 @@ export async function studioCommand(args) {
     return;
   }
   if (cmd === "posts") return (await import("./studio-posts.mjs")).postsCommand(rest);
+  if (cmd === "trends") {
+    const { values, positionals } = opt(rest, { force: { type: "boolean" } });
+    if (values.help) return console.log(STUDIO_USAGE);
+    const [action] = positionals;
+    if (!["status", "pull"].includes(action)) throw new Error("Choose trends status or trends pull.");
+    const { readTrends, refreshTrends } = await import("./trends.mjs");
+    const paths = studioPaths(values.studio);
+    if (action === "pull") await refreshTrends(loadStudio(paths.root, { publishing: false }), { pull: true, force: values.force });
+    const entries = Object.entries(readTrends(paths)).map(([source, { status, pulled, fresh }]) => [source, { status, pulled, fresh }]);
+    return console.log(JSON.stringify(Object.fromEntries(entries), null, 2));
+  }
+  if (cmd === "ig-scan") {
+    const { values } = opt(rest, { own: { type: "boolean" }, json: { type: "boolean" } });
+    if (values.help) return console.log(STUDIO_USAGE);
+    let scanInstagram;
+    try { ({ scanInstagram } = await import("./ig-scan.mjs")); }
+    catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      return console.log("The Instagram scan is unavailable.");
+    }
+    const result = await scanInstagram(loadStudio(values.studio, { publishing: false }), { own: values.own });
+    return console.log(values.json ? JSON.stringify(result, null, 2) : result?.note || "Instagram scan finished.");
+  }
   if (cmd === "publish") {
     const { publishCommand } = await import("./studio-publish.mjs");
     return publishCommand(rest);
