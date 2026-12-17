@@ -1,5 +1,7 @@
 import { weblocXML } from "./music-source.mjs";
 
+export const SANDCASTLES_STUDIO_REASON = "how your kit knows which topics, hooks, carousel styles and post styles are winning on Instagram right now, so your posts follow what works instead of guessing";
+
 /**
  * What a client signs up for to get everything Greg's setup does, each with the page to subscribe on (every
  * address checked 2026-10-31). The kit's Start Here lists them with clickable links and the kit folder carries a
@@ -14,7 +16,7 @@ export const SIGNUPS = [
   { id: "elevenlabs", name: "ElevenLabs", url: "https://elevenlabs.io/pricing", what: "the most accurate transcription (your API key: Developers, API Keys)", studio: "Optional", reel: "Optional" },
   { id: "pixabay", name: "Pixabay (free)", url: "https://pixabay.com/api/docs/", what: "free stock video for Raw - Reel with B-roll (free account; your API key shows on that page once you log in)", studio: "Optional", reel: "Recommended" },
   { id: "runway", name: "Runway API", url: "https://dev.runwayml.com/", what: "short AI video clips as b-roll in Raw - Reel with Runway B-roll, about 30 cents a clip (buy credits and make an API key there)", studio: "Optional", reel: "Optional" },
-  { id: "sandcastles", name: "Sandcastles", url: "https://sandcastles.ai/#pricing", what: "captions and hooks that follow what is winning on short video right now (connect it in Claude)", studio: "Optional", reel: "Optional" },
+  { id: "sandcastles", name: "Sandcastles", url: "https://sandcastles.ai/#pricing", what: "captions and hooks that follow what is winning on short video right now (connect it in Claude)", whatStudio: `${SANDCASTLES_STUDIO_REASON} (connect it in Claude)`, studio: "Needed", reel: "Optional" },
 ];
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
