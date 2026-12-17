@@ -11,4 +11,4 @@ Ask the client for 3 to 6 accounts in their space. Save the handles they choose 
 
 Read `brand/brand-guide.md`. If it says NOT FILLED IN YET, show the client a draft based on what you learned. If it already has guidance, show the client what you would add. Write `brand/brand-guide.md` only after the client says yes.
 
-Use Aside only through `aside repl`, never `aside exec`. Read only. Never like, follow, comment or DM. Read a few pages at a slow pace.
+Use Aside only through `aside repl`. Never hand the work to Aside's own agent. Read only. Never like, follow, comment or DM. Read a few pages at a slow pace.
