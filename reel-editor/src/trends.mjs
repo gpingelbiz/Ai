@@ -23,13 +23,16 @@ const scoreOf = (row) => {
 
 export function reduceSandcastles(rows) {
   const hooks = [], formats = [], topics = [];
+  // The hooks, formats and topics calls return many of the same videos; keep each pattern once, at its best score.
+  const seen = new Set();
+  const add = (list, key, item) => { if (!seen.has(key)) { seen.add(key); list.push(item); } };
   for (const row of [...rows].sort((a, b) => scoreOf(b) - scoreOf(a))) {
     const score = scoreOf(row);
     const pattern = clean(row?.spoken_hook_madlib), type = clean(row?.format_type);
     const category = clean(row?.format_category), topic = clean(row?.topic);
-    if (pattern) hooks.push({ pattern, category: clean(row.spoken_hook_category), score });
-    if (type || category) formats.push({ type, category, score });
-    if (topic) topics.push({ topic, score });
+    if (pattern) add(hooks, `h:${pattern}`, { pattern, category: clean(row.spoken_hook_category), score });
+    if (type || category) add(formats, `f:${type}|${category}`, { type, category, score });
+    if (topic) add(topics, `t:${topic}`, { topic, score });
   }
   return { hooks, formats, topics };
 }

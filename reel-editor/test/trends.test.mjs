@@ -133,3 +133,13 @@ test("Sandcastles replies wrapped in a videos list are read", async () => {
   assert.equal(result.formats[0].category, "Demo");
   assert.equal(result.topics[0].topic, "Recovery");
 });
+
+test("Sandcastles reduction keeps each pattern once at its best score", () => {
+  const video = { spoken_hook_madlib: "Try [habit] first", format_category: "Demo", topic: "Strength" };
+  const data = reduceSandcastles([{ ...video, outlier_score: 2 }, { ...video, outlier_score: 5 }, { ...video, outlier_score: 5 }]);
+  assert.deepEqual(data, {
+    hooks: [{ pattern: "Try [habit] first", category: "", score: 5 }],
+    formats: [{ type: "", category: "Demo", score: 5 }],
+    topics: [{ topic: "Strength", score: 5 }],
+  });
+});
